@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "chart-moment.v1",
+  "snapshotId": "CM-XAUUSD-M5-20261128-1415",
+  "capturedAt": "2026-11-28T14:15:00Z",
+  "sourceApp": "trady-la-desk",
+  "provider": "OANDA Practice Feed",
+  "instrument": {
+    "symbol": "XAU/USD",
+    "displayName": "Spot Gold / US Dollar",
+    "assetClass": "commodities",
+    "venue": "OANDA",
+    "quoteCurrency": "USD",
+    "tickSize": 0.01,
+    "contractSize": 1,
+    "productType": "cfd"
+  },
+  "timezone": "UTC",
+  "decisionTimeUtc": "2026-11-28T14:15:00Z",
+  "primaryTimeframe": "M5",
+  "timeframes": {
+    "M5": {
+      "timeframe": "M5",
+      "visibleCandles": [
+        { "timeUtc": "2026-11-28T13:30:00Z", "open": 2738.4, "high": 2742.1, "low": 2737.9, "close": 2741.6, "isClosed": true },
+        { "timeUtc": "2026-11-28T13:35:00Z", "open": 2741.6, "high": 2746.8, "low": 2741.1, "close": 2746.2, "isClosed": true },
+        { "timeUtc": "2026-11-28T13:40:00Z", "open": 2746.2, "high": 2747.4, "low": 2744.0, "close": 2744.5, "isClosed": true },
+        { "timeUtc": "2026-11-28T13:45:00Z", "open": 2744.5, "high": 2745.1, "low": 2742.2, "close": 2742.7, "isClosed": true },
+        { "timeUtc": "2026-11-28T13:50:00Z", "open": 2742.7, "high": 2743.6, "low": 2739.4, "close": 2739.8, "isClosed": true },
+        { "timeUtc": "2026-11-28T13:55:00Z", "open": 2739.8, "high": 2741.9, "low": 2739.2, "close": 2741.4, "isClosed": true },
+        { "timeUtc": "2026-11-28T14:00:00Z", "open": 2741.4, "high": 2744.9, "low": 2741.0, "close": 2744.2, "isClosed": true },
+        { "timeUtc": "2026-11-28T14:05:00Z", "open": 2744.2, "high": 2745.6, "low": 2743.4, "close": 2743.9, "isClosed": true },
+        { "timeUtc": "2026-11-28T14:10:00Z", "open": 2743.9, "high": 2744.6, "low": 2742.6, "close": 2743.1, "isClosed": false, "isForming": true }
+      ],
+      "futureCandles": [
+        { "timeUtc": "2026-11-28T14:15:00Z", "open": 2743.1, "high": 2743.5, "low": 2737.2, "close": 2737.8, "isClosed": true },
+        { "timeUtc": "2026-11-28T14:20:00Z", "open": 2737.8, "high": 2738.4, "low": 2732.0, "close": 2732.4, "isClosed": true }
+      ],
+      "observedMarks": [
+        {
+          "id": "M5-P1",
+          "kind": "1",
+          "label": "Point 1 (Impulse Low)",
+          "candleTimeUtc": "2026-11-28T13:50:00Z",
+          "extremeCandleTimeUtc": "2026-11-28T13:50:00Z",
+          "confirmationCandleTimeUtc": "2026-11-28T13:50:00Z",
+          "price": 2739.4,
+          "timeframe": "M5",
+          "parentContext": "H1 bearish supply mitigation",
+          "ruleId": "L03-R02",
+          "ruleVersion": 1,
+          "evidenceText": "Bearish leg low after two-candle retracement off 2747.40 high."
+        },
+        {
+          "id": "M5-P2",
+          "kind": "2",
+          "label": "Point 2 (Confirmed Pullback High)",
+          "candleTimeUtc": "2026-11-28T14:00:00Z",
+          "extremeCandleTimeUtc": "2026-11-28T14:05:00Z",
+          "confirmationCandleTimeUtc": "2026-11-28T14:05:00Z",
+          "price": 2745.6,
+          "timeframe": "M5",
+          "parentContext": "M15 lower high",
+          "ruleId": "L03-R03",
+          "ruleVersion": 1,
+          "evidenceText": "Pullback candle inside bearish supply; awaiting body close below Point 1 (2739.40) for Point 3."
+        }
+      ]
+    }
+  },
+  "candidatePlan": {
+    "direction": "short",
+    "status": "WAIT",
+    "planningReferencePrice": 2743.9,
+    "stopPrice": 2747.2,
+    "tp1Price": 2732.0,
+    "opposingReferencePrice": 2755.95,
+    "notes": "WAIT for M5 body close below 2739.40 before entering short. 2755.95 stays an opposing upside reference only."
+  },
+  "linkedRuleIds": [
+    { "ruleId": "L03-R02", "ruleVersion": 1 },
+    { "ruleId": "L03-R03", "ruleVersion": 1 }
+  ],
+  "linkedLectureNumber": 3,
+  "linkedCardId": "L03-C03",
+  "linkedTimestamp": "15:33",
+  "operatorQuestion": "Is Point 3 confirmed yet on M5 at 2743.10, or must I wait for a body close below 2739.40?"
+}

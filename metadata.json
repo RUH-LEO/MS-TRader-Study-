@@ -1,0 +1,8 @@
+{
+  "name": "Remix MS Trader Study Desk",
+  "description": "Private study workbench for an 18-lecture Urdu-English trading course: inspect candle structure, test replay timing without hindsight, verify rules, and export approved codebook entries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

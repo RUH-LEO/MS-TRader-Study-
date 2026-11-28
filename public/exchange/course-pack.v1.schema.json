@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CoursePack v1",
+  "description": "Shared versioned exchange schema from MS Trader Study Desk to Trady La Desk.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "packId",
+    "packVersion",
+    "publishedAt",
+    "course",
+    "sourceApp",
+    "includesUnapprovedDrafts",
+    "lectures",
+    "rules",
+    "openQuestions"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "course-pack.v1" },
+    "packId": { "type": "string", "minLength": 1 },
+    "packVersion": { "type": "integer", "minimum": 1 },
+    "publishedAt": { "type": "string", "format": "date-time" },
+    "course": { "type": "string" },
+    "sourceApp": { "const": "ms-trader-study-desk" },
+    "includesUnapprovedDrafts": { "type": "boolean" },
+    "scopeLabel": { "type": "string" },
+    "approvedRuleCount": { "type": "integer", "minimum": 0 },
+    "totalRuleCount": { "type": "integer", "minimum": 0 },
+    "lectures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["lectureNumber", "lectureCode", "title", "titleVerified", "status", "recordings", "studyTopics"],
+        "properties": {
+          "lectureNumber": { "type": "integer", "minimum": 1, "maximum": 18 },
+          "lectureCode": { "type": "string" },
+          "title": { "type": "string" },
+          "titleVerified": { "type": "boolean" },
+          "status": { "enum": ["imported", "pending"] },
+          "recordings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["recordingId", "name"],
+              "properties": {
+                "recordingId": { "type": "string" },
+                "name": { "type": "string" },
+                "durationSeconds": { "type": "number" },
+                "durationLabel": { "type": "string" }
+              }
+            }
+          },
+          "studyTopics": { "type": "array" }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ruleId",
+          "ruleVersion",
+          "lectureNumber",
+          "lectureCode",
+          "topic",
+          "title",
+          "teacherTerminology",
+          "sourceType",
+          "approvalState",
+          "timestamp",
+          "seconds",
+          "timestampVerified",
+          "conditions",
+          "invalidation",
+          "timeframeApplicability",
+          "examples",
+          "exceptions",
+          "unresolvedQuestions"
+        ],
+        "properties": {
+          "ruleId": { "type": "string" },
+          "ruleVersion": { "type": "integer", "minimum": 1 },
+          "lectureNumber": { "type": "integer", "minimum": 1, "maximum": 18 },
+          "lectureCode": { "type": "string" },
+          "recordingId": { "type": "string" },
+          "recordingName": { "type": "string" },
+          "topic": { "type": "string" },
+          "title": { "type": "string" },
+          "teacherTerminology": { "type": "array", "items": { "type": "string" } },
+          "sourceType": {
+            "enum": [
+              "teacher-example",
+              "translated-paraphrase",
+              "operator-interpretation",
+              "research-hypothesis"
+            ]
+          },
+          "approvalState": { "enum": ["draft", "in-review", "approved"] },
+          "approvedAt": { "type": "string" },
+          "approvedWording": { "type": "string" },
+          "timestamp": { "type": "string" },
+          "seconds": { "type": ["integer", "null"], "minimum": 0 },
+          "timestampVerified": { "type": "boolean" },
+          "conditions": { "type": "string" },
+          "invalidation": { "type": "string" },
+          "timeframeApplicability": { "type": "array", "items": { "type": "string" } },
+          "extremeCandleRef": { "type": "string" },
+          "confirmationCandleRef": { "type": "string" },
+          "examples": { "type": "array" },
+          "exceptions": { "type": "array", "items": { "type": "string" } },
+          "unresolvedQuestions": { "type": "array" },
+          "disputedOrResearchNote": { "type": "string" }
+        }
+      }
+    },
+    "sbtModels": { "type": "array" },
+    "openQuestions": { "type": "array" }
+  }
+}

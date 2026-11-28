@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ChartMoment v1",
+  "description": "Shared frozen chart snapshot exchange schema from Trady La Desk to MS Trader Study Desk. Excludes broker credentials and account identifiers.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "snapshotId",
+    "capturedAt",
+    "sourceApp",
+    "provider",
+    "instrument",
+    "timezone",
+    "decisionTimeUtc",
+    "primaryTimeframe",
+    "timeframes",
+    "operatorQuestion"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "chart-moment.v1" },
+    "snapshotId": { "type": "string", "minLength": 1 },
+    "capturedAt": { "type": "string", "format": "date-time" },
+    "sourceApp": { "enum": ["trady-la-desk", "zeela", "study-desk-sample"] },
+    "provider": { "type": "string" },
+    "instrument": {
+      "type": "object",
+      "required": ["symbol", "displayName", "assetClass", "venue", "quoteCurrency"],
+      "properties": {
+        "symbol": { "type": "string" },
+        "displayName": { "type": "string" },
+        "assetClass": { "enum": ["commodities", "fx", "crypto", "equities", "other"] },
+        "venue": { "type": "string" },
+        "quoteCurrency": { "type": "string" },
+        "tickSize": { "type": "number" },
+        "contractSize": { "type": "number" },
+        "productType": { "enum": ["spot", "perpetual", "cfd", "equity", "proxy"] }
+      }
+    },
+    "timezone": { "type": "string" },
+    "decisionTimeUtc": { "type": "string", "format": "date-time" },
+    "primaryTimeframe": { "type": "string" },
+    "timeframes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["timeframe", "visibleCandles", "observedMarks"],
+        "properties": {
+          "timeframe": { "type": "string" },
+          "derived": { "type": "boolean" },
+          "visibleCandles": { "type": "array" },
+          "futureCandles": { "type": "array" },
+          "observedMarks": { "type": "array" }
+        }
+      }
+    },
+    "candidatePlan": { "type": "object" },
+    "linkedCoursePackId": { "type": "string" },
+    "linkedRuleIds": { "type": "array" },
+    "linkedLectureNumber": { "type": "integer", "minimum": 1, "maximum": 18 },
+    "linkedCardId": { "type": "string" },
+    "linkedRecordingId": { "type": "string" },
+    "linkedRecordingName": { "type": "string" },
+    "linkedTimestamp": { "type": "string" },
+    "operatorQuestion": { "type": "string" }
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "course-pack.v1",
+  "packId": "CP-v1-1-sample001",
+  "packVersion": 1,
+  "publishedAt": "2026-11-28T14:00:00.000Z",
+  "course": "MS Trader — 18-Lecture Trading Course",
+  "sourceApp": "ms-trader-study-desk",
+  "includesUnapprovedDrafts": false,
+  "scopeLabel": "Approved rules only (safe for Trady automated scanner mapping)",
+  "approvedRuleCount": 1,
+  "totalRuleCount": 1,
+  "lectures": [
+    {
+      "lectureNumber": 3,
+      "lectureCode": "L03",
+      "title": "Market Pattern and Retracement Criteria",
+      "titleVerified": true,
+      "status": "imported",
+      "recordings": [
+        {
+          "recordingId": "L03-REC-1",
+          "name": "Lecture_03_-_mobile.mp4",
+          "durationSeconds": 3120,
+          "durationLabel": "52:00"
+        }
+      ],
+      "studyTopics": [
+        {
+          "topicId": "L03-C03",
+          "title": "Two-candle retracement",
+          "timestamp": "15:25",
+          "seconds": 925,
+          "timestampVerified": true,
+          "recordingId": "L03-REC-1",
+          "recordingName": "Lecture_03_-_mobile.mp4",
+          "linkedRuleId": "L03-R03"
+        }
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "ruleId": "L03-R03",
+      "ruleVersion": 1,
+      "lectureNumber": 3,
+      "lectureCode": "L03",
+      "recordingId": "L03-REC-1",
+      "recordingName": "Lecture_03_-_mobile.mp4",
+      "topic": "Two-candle retracement",
+      "title": "Body-close break required on two-candle retracement",
+      "teacherTerminology": ["Two-candle retracement", "Body-close confirmation"],
+      "sourceType": "teacher-example",
+      "approvalState": "approved",
+      "approvedAt": "2026-11-28T13:55:00.000Z",
+      "approvedWording": "After a rise, two bearish candles qualify a retracement only when the second bearish candle closes with its body below the first bearish candle's low (wick-only breaks rejected at 15:33). Mirror for a fall.",
+      "timestamp": "15:33",
+      "seconds": 933,
+      "timestampVerified": true,
+      "conditions": "Candle 2 close < Candle 1 low (bearish pullback after rise); Candle 2 close > Candle 1 high (bullish pullback after fall).",
+      "invalidation": "Wick-only pierce without body close beyond Candle 1 extreme.",
+      "timeframeApplicability": ["Multi-timeframe (structure-based)"],
+      "extremeCandleRef": "Candle 1 low / high",
+      "confirmationCandleRef": "Candle 2 body close",
+      "examples": [
+        {
+          "exampleId": "L03-C03",
+          "title": "Two-candle retracement",
+          "timestamp": "15:33",
+          "seconds": 933,
+          "timestampVerified": true,
+          "recordingId": "L03-REC-1",
+          "recordingName": "Lecture_03_-_mobile.mp4",
+          "summary": "At 15:33 the instructor rejects a wick-only break and requires a body close."
+        }
+      ],
+      "exceptions": [],
+      "unresolvedQuestions": []
+    }
+  ],
+  "sbtModels": [],
+  "openQuestions": []
+}
