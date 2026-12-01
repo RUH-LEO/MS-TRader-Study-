@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createInitialStudyDeskState } from '../data/courseSeed';
 import {
   applyImportedFolderToLecture,
+  applyImportedReferenceCollection,
   approveRuleInState,
   buildApprovedCodebookExport,
   calculateStudyProgress,
@@ -13,10 +14,13 @@ import {
   mergePersistedState,
   parseTimestampSeconds,
   parseTranslationDraftLines,
+  reclassifyImportedTextFiles,
   resolveOpenQuestionInState,
   searchStudyDesk,
   serializeStudyState,
   updateRuleInState,
+  verifyLectureMediaAfterReload,
+  verifyReferenceCollectionsAfterReload,
 } from './studyLogic';
 
 test('seed catalog keeps unknown lectures as Lecture XX + Pending with all rules starting in draft', () => {
@@ -1103,6 +1107,267 @@ Separates internal M1 pullbacks from the primary H1 swing.`;
   assert.equal(Boolean(reloadedL18.assets.recordings?.[1].url), false);
   assert.equal(reloadedL18.assets.recordings?.[1].name, 'Lecture_18_Part2.mp4');
 });
+
+test('Lecture 03 refines L03-R03, L03-R05, and L03-R06 with side-by-side comparisons, drops Later Close, preserves OQ-01/OQ-02 and draft status, and upgrades legacy saved state safely', () => {
+  const seed = createInitialStudyDeskState();
+  const l03 = seed.lectures.find((l) => l.lectureNumber === 3)!;
+  const c03 = l03.topicCards.find((c) => c.id === 'L03-C03')!;
+  const c04 = l03.topicCards.find((c) => c.id === 'L03-C04')!;
+  const c05 = l03.topicCards.find((c) => c.id === 'L03-C05')!;
+
+  // No ambiguous "Later Close" anywhere on L03-C03
+  assert.equal(
+    c03.diagram.candles.some((c) => /later close/i.test(c.label ?? '')),
+    false,
+  );
+  assert.equal(
+    JSON.stringify(c03.comparisonExamples).includes('Later Close'),
+    false,
+  );
+
+  // L03-C03 side-by-side structure & delayed close reveal
+  const comp03 = c03.comparisonExamples!;
+  assert.ok(comp03);
+  assert.equal(comp03.ruleId, 'L03-R03');
+  assert.equal(comp03.openQuestionId, 'OQ-02');
+  assert.equal(comp03.panels[0].outcome, 'qualifies');
+  assert.equal(comp03.panels[1].outcome, 'unconfirmed');
+  assert.equal(comp03.steps.length, 3);
+  assert.equal(comp03.steps[0].decisionCandleClosed, false);
+  assert.equal(comp03.steps[1].decisionCandleClosed, false);
+  assert.equal(comp03.steps[2].decisionCandleClosed, true);
+  assert.ok(
+    comp03.panels.every((p) =>
+      p.stepSnapshots.every((s) =>
+        s.levels.some((lvl) => lvl.label.includes('Bear 1 Low (112.0)')),
+      ),
+    ),
+  );
+
+  // L03-C04 inside-bar cancellation & OQ-01
+  const comp04 = c04.comparisonExamples!;
+  assert.ok(comp04);
+  assert.equal(comp04.ruleId, 'L03-R05');
+  assert.equal(comp04.openQuestionId, 'OQ-01');
+  assert.equal(comp04.panels[0].outcome, 'qualifies');
+  assert.equal(comp04.panels[1].outcome, 'cancelled');
+  assert.equal(comp04.panels[1].timestamp, '22:28–22:58');
+
+  // L03-C05 engulfing extreme wick vs larger body failure
+  const comp05 = c05.comparisonExamples!;
+  assert.ok(comp05);
+  assert.equal(comp05.ruleId, 'L03-R06');
+  assert.equal(comp05.panels[0].outcome, 'qualifies');
+  assert.equal(comp05.panels[1].outcome, 'fails');
+  assert.equal(comp05.panels[1].timestamp, '26:21–26:34');
+
+  // All Lecture 03 rules remain draft for user review
+  const l03Rules = seed.rules.filter((r) => r.lectureNumber === 3);
+  assert.ok(l03Rules.every((r) => r.reviewState === 'draft'));
+  assert.ok(l03Rules.every((r) => r.approvedForCodebook === false));
+
+  // Legacy saved state containing stale Later Close candle upgrades cleanly while preserving notes & approvals
+  const approvedState = approveRuleInState(seed, 'L03-R01');
+  approvedState.progress.personalNotesByLecture[3] = 'Preserve my L03 note';
+  const legacySaved = JSON.parse(serializeStudyState(approvedState));
+  const savedL03 = legacySaved.lectures.find((l: { lectureNumber: number }) => l.lectureNumber === 3);
+  const savedC03 = savedL03.topicCards.find((c: { id: string }) => c.id === 'L03-C03');
+  savedC03.diagram.candles.push({
+    id: 'c6',
+    label: 'Later Close',
+    open: 112.5,
+    high: 112.8,
+    low: 110.2,
+    close: 110.8,
+    isFutureInQuiz: true,
+  });
+  delete savedC03.comparisonExamples;
+
+  const upgraded = mergePersistedState(seed, JSON.stringify(legacySaved));
+  const upgradedC03 = upgraded.lectures
+    .find((l) => l.lectureNumber === 3)!
+    .topicCards.find((c) => c.id === 'L03-C03')!;
+
+  assert.equal(
+    upgradedC03.diagram.candles.some((c) => c.label === 'Later Close'),
+    false,
+  );
+  assert.ok(upgradedC03.comparisonExamples);
+  assert.equal(upgraded.progress.personalNotesByLecture[3], 'Preserve my L03 note');
+  assert.equal(
+    upgraded.rules.find((r) => r.id === 'L03-R01')?.reviewState,
+    'approved',
+  );
+});
+
+test('explicit multi-TXT transcript selector, combined L18 Whisper timestamps, and SRT/VTT rejection audit work cleanly', () => {
+  const mkFile = (name: string) => new File(['sample'], name, { type: 'text/plain' });
+
+  // 1. Combined L18 transcript + Whisper SRT + extra draft TXT
+  const filesL18 = [
+    mkFile('Lecture 18 - Combined English transcript.txt'),
+    mkFile('Translation - working draft.txt'),
+    mkFile('Detailed study notes.txt'),
+    new File(['1\n00:00:01,000 --> 00:00:03,000\nHello'], 'Lecture 18 Part 1.srt', {
+      type: 'application/x-subrip',
+    }),
+  ];
+  const classified = classifyImportedFiles(filesL18);
+  assert.equal(classified.detectedLectureNumber, 18);
+  assert.equal(classified.translationDraftFile?.name, 'Lecture 18 - Combined English transcript.txt');
+  assert.equal(classified.detailedNotesFile?.name, 'Detailed study notes.txt');
+  assert.equal(classified.candidateTextFiles?.length, 3);
+  assert.equal(classified.unsupportedSubtitleFiles?.length, 1);
+  assert.ok(classified.unsupportedSubtitleFiles?.[0].reason.includes('.txt'));
+
+  const extraSkip = classified.fileAudit.find((a) => a.fileName === 'Translation - working draft.txt');
+  assert.equal(extraSkip?.disposition, 'skipped');
+
+  const srtReject = classified.fileAudit.find((a) => a.fileName === 'Lecture 18 Part 1.srt');
+  assert.equal(srtReject?.disposition, 'rejected');
+
+  // Reclassify explicitly: promote Translation - working draft.txt to Primary Transcript
+  const reclassified = reclassifyImportedTextFiles(classified, {
+    'Translation - working draft.txt': 'transcript',
+    'Lecture 18 - Combined English transcript.txt': 'skip',
+    'Detailed study notes.txt': 'notes',
+  });
+  assert.equal(reclassified.translationDraftFile?.name, 'Translation - working draft.txt');
+  assert.equal(reclassified.detailedNotesFile?.name, 'Detailed study notes.txt');
+
+  // 2. Parse L18 combined transcript preserving [Part 1]/[Part 2]/[Part 3] + Whisper timestamps
+  const combinedRaw = [
+    '## [Part 1] Macro fundamentals (Part 1)',
+    '[00:00:05.680 - 00:00:29.060] Welcome to fundamental macro analysis in Part 1.',
+    '',
+    '## [Part 2] Dollar correlation (Part 2)',
+    '[00:01:12.000 - 00:01:30.500] In Part 2 we examine interest rates and dollar strength.',
+    '',
+    '## [Part 3] Final review',
+    '[00:02:05.250 - 00:02:20.000] Part 3 wraps up risk discipline.',
+  ].join('\n');
+
+  const parsedLines = parseTranslationDraftLines(combinedRaw);
+  assert.equal(parsedLines.length, 3);
+  assert.equal(parsedLines[0].partLabel, 'Part 1');
+  assert.equal(parsedLines[0].timestamp, '00:05');
+  assert.equal(parsedLines[1].partLabel, 'Part 2');
+  assert.equal(parsedLines[1].timestamp, '01:12');
+  assert.equal(parsedLines[2].partLabel, 'Part 3');
+  assert.equal(parsedLines[2].timestamp, '02:05');
+});
+
+test('Fib photo 01-08 route to Lecture 15, non-duplicate re-import preserves approvals/notes, and reload verification flags missing IDB blobs', () => {
+  const fibFiles = Array.from({ length: 8 }, (_, i) => {
+    const f = new File([`img-${i + 1}`], `Fib photo 0${i + 1}.jpg`, { type: 'image/jpeg' });
+    return f;
+  });
+  const classifiedFib = classifyImportedFiles(fibFiles);
+  assert.equal(classifiedFib.detectedLectureNumber, 15);
+  assert.equal(classifiedFib.topicImageFiles.length, 8);
+  assert.equal(classifiedFib.contactSheetFiles ?? undefined, undefined);
+
+  let state = createInitialStudyDeskState();
+  state = applyImportedFolderToLecture(state, 15, {
+    sourceLabel: 'Fib & L15 Import',
+    topicImages: fibFiles.slice(0, 7).map((f) => ({ name: f.name, url: `blob:l15-${f.name}` })),
+    translationDraft: {
+      name: 'Lecture 15 - mobile - English draft.txt',
+      text: '[00:27:40.000 - 00:28:05.000] Three-click ABC trend-based extension explained.\n[00:33:01.000 - 00:34:38.000] Two-click projection beyond Point 3.',
+    },
+    fileAudit: classifiedFib.fileAudit,
+  });
+
+  state.progress.personalNotesByLecture[15] = 'Keep my L15 study note';
+  const r15 = state.rules.find((r) => r.lectureNumber === 15);
+  assert.ok(r15);
+  state = approveRuleInState(state, r15.id);
+
+  // Re-import overlapping Fib photos + new Fib photo 08 without duplicates or losing notes/approvals
+  state = applyImportedFolderToLecture(state, 15, {
+    sourceLabel: 'Fib Re-Import',
+    topicImages: fibFiles.map((f) => ({ name: f.name, url: `blob:l15-new-${f.name}` })),
+  });
+
+  const l15 = state.lectures.find((l) => l.lectureNumber === 15)!;
+  assert.equal(l15.assets.topicImages.length, 8);
+  assert.equal(state.progress.personalNotesByLecture[15], 'Keep my L15 study note');
+  assert.equal(state.rules.find((r) => r.id === r15.id)?.reviewState, 'approved');
+  assert.ok(state.openQuestions.some((q) => q.id === 'L15-Q01'));
+
+  // Cards distinguish Three-Click ABC Extension (27:40) vs Two-Click Beyond-Point-3 Projection (33:01)
+  assert.ok(l15.topicCards.some((c) => /three-click/i.test(c.title) && c.timestamp === '27:40'));
+  assert.ok(l15.topicCards.some((c) => /two-click/i.test(c.title) && c.timestamp === '33:01'));
+
+  // Reload verification passes when IDB returns all 8 blobs, and flags missingFiles when blobs are absent
+  const persisted = mergePersistedState(createInitialStudyDeskState(), serializeStudyState(state));
+  const persistedL15 = persisted.lectures.find((l) => l.lectureNumber === 15)!;
+  const failedReload = verifyLectureMediaAfterReload(persistedL15, undefined);
+  assert.equal(failedReload.assets.reloadVerification?.allSavedFilesOpenable, false);
+  assert.equal(failedReload.assets.reloadVerification?.missingFiles.length, 8);
+
+  const passedReload = verifyLectureMediaAfterReload(persistedL15, {
+    recordings: [],
+    topicImages: fibFiles.map((f) => ({ name: f.name, url: `blob:rehydrated-${f.name}` })),
+  });
+  assert.equal(passedReload.assets.reloadVerification?.allSavedFilesOpenable, true);
+  assert.equal(passedReload.assets.reloadVerification?.verifiedImageCount, 8);
+});
+
+test('Reference collections (Plan Z & Shared Course References) import cleanly separate from Lectures 01-18 and verify on reload', () => {
+  const pzClassified = classifyImportedFiles([
+    new File(['pz1'], 'Plan Z References/pz-01.png', { type: 'image/png' }),
+  ]);
+  assert.equal(pzClassified.targetCollection, 'plan-z');
+
+  let state = createInitialStudyDeskState();
+  state = applyImportedReferenceCollection(state, 'plan-z', {
+    sourceLabel: 'Plan Z Folder',
+    files: [
+      {
+        name: 'pz-01.png',
+        relativePath: 'Plan Z References/pz-01.png',
+        kind: 'image',
+        url: 'blob:pz-01',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'Plan Z Notes.txt',
+        relativePath: 'Plan Z References/Plan Z Notes.txt',
+        kind: 'text',
+        textContent: 'C to D short vs D to E bounce open questions.',
+        reopenStatus: 'text-saved',
+      },
+    ],
+    fileAudit: pzClassified.fileAudit,
+  });
+
+  // Lectures 01-18 imported count stays untouched (only L03 bundled)
+  assert.equal(calculateStudyProgress(state).importedLectureCount, 1);
+
+  const reloaded = mergePersistedState(createInitialStudyDeskState(), serializeStudyState(state));
+  const verifiedCols = verifyReferenceCollectionsAfterReload(
+    reloaded.referenceCollections,
+    new Map([
+      [
+        'plan-z',
+        [
+          {
+            name: 'pz-01.png',
+            relativePath: 'Plan Z References/pz-01.png',
+            kind: 'image',
+            url: 'blob:rehydrated-pz-01',
+          },
+        ],
+      ],
+    ]),
+  );
+  const planZ = verifiedCols.find((c) => c.id === 'plan-z')!;
+  assert.equal(planZ.files.find((f) => f.name === 'pz-01.png')?.reopenStatus, 'verified');
+  assert.equal(planZ.files.find((f) => f.name === 'Plan Z Notes.txt')?.reopenStatus, 'text-saved');
+});
+
+
 
 
 

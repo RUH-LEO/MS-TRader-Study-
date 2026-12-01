@@ -32,6 +32,7 @@ export interface CandlePoint {
   close: number;
   isFutureInQuiz?: boolean;
   isReference?: boolean;
+  isForming?: boolean;
   annotation?: string;
 }
 
@@ -60,6 +61,53 @@ export interface CandleDiagramSpec {
   levels: ChartLevelLine[];
   annotations: ChartAnnotationBadge[];
   quizPromptQuestion?: string;
+}
+
+export type SourceProvenanceCategory =
+  | 'original-frame'
+  | 'translated-notes'
+  | 'handwritten-annotation';
+
+export type ComparisonOutcome =
+  | 'qualifies'
+  | 'unconfirmed'
+  | 'cancelled'
+  | 'fails';
+
+export interface ComparisonPanelStep {
+  stepNumber: number;
+  candles: CandlePoint[];
+  levels: ChartLevelLine[];
+  annotations: ChartAnnotationBadge[];
+  pendingHint: string;
+}
+
+export interface ComparisonPanelSpec {
+  id: string;
+  label: string;
+  timestamp: string;
+  outcome: ComparisonOutcome;
+  outcomeLabel: string;
+  outcomeDetail: string;
+  comparisonLevelLabel: string;
+  sourceBasis: string;
+  stepSnapshots: ComparisonPanelStep[];
+}
+
+export interface ComparisonTimelineStep {
+  stepNumber: number;
+  label: string;
+  summary: string;
+  decisionCandleClosed: boolean;
+}
+
+export interface SideBySideComparisonSpec {
+  title: string;
+  ruleId: string;
+  openQuestionId?: string;
+  openQuestionNote: string;
+  steps: ComparisonTimelineStep[];
+  panels: [ComparisonPanelSpec, ComparisonPanelSpec];
 }
 
 export interface QuizOption {
@@ -111,6 +159,7 @@ export interface TopicCard {
   invalidation: string;
   linkedRuleId: string;
   diagram: CandleDiagramSpec;
+  comparisonExamples?: SideBySideComparisonSpec;
   imagePath?: string;
   customImageUrl?: string;
   customImageName?: string;
@@ -197,6 +246,18 @@ export interface TranslationLine {
   timestamp: string;
   text: string;
   recordingName?: string;
+  partLabel?: string;
+  timestampVerified?: boolean;
+}
+
+export type ImportFileDisposition = 'recognized' | 'skipped' | 'rejected' | 'ignored';
+
+export interface ImportedFileAuditEntry {
+  fileName: string;
+  relativePath: string;
+  disposition: ImportFileDisposition;
+  assignedRole: string;
+  reason: string;
 }
 
 export interface FileRecognitionStatus {
@@ -205,7 +266,7 @@ export interface FileRecognitionStatus {
   translationDraft: 'present' | 'missing';
   topicImages: 'present' | 'missing-optional';
   pdfGuide: 'present' | 'missing-optional';
-  studyIndex?: 'present' | 'missing-optional';
+  studyIndex?: 'present' | 'missing' | 'missing-optional';
 }
 
 export interface RecordingAsset {
@@ -217,6 +278,19 @@ export interface RecordingAsset {
   durationLabel?: string;
 }
 
+export interface ImportReloadVerification {
+  checkedAt: string;
+  allSavedFilesOpenable: boolean;
+  verifiedVideoCount: number;
+  expectedVideoCount: number;
+  verifiedImageCount: number;
+  expectedImageCount: number;
+  verifiedPdf: boolean;
+  expectedPdf: boolean;
+  missingFiles: string[];
+  note: string;
+}
+
 export interface ImportedAssetSummary {
   videoName?: string;
   videoUrl?: string;
@@ -226,11 +300,39 @@ export interface ImportedAssetSummary {
   topicImages: Array<{ name: string; url: string; path?: string }>;
   detailedNotesName?: string;
   translationDraftName?: string;
+  translationDraftRaw?: string;
+  translationDraftVerified?: boolean;
   studyIndexName?: string;
   studyIndexRaw?: string;
+  expectedVideoNames?: string[];
+  expectedImageNames?: string[];
+  expectedPdfName?: string;
+  reloadVerification?: ImportReloadVerification;
   importedAt: string;
   sourceLabel: string;
   recognition?: FileRecognitionStatus;
+  fileAudit?: ImportedFileAuditEntry[];
+}
+
+export type ReferenceCollectionId = 'plan-z' | 'shared-course';
+
+export interface ReferenceCollectionFileRecord {
+  name: string;
+  relativePath: string;
+  kind: 'image' | 'pdf' | 'text';
+  url?: string;
+  textContent?: string;
+  reopenStatus?: 'verified' | 'missing-blob' | 'text-saved';
+}
+
+export interface ReferenceCollectionRecord {
+  id: ReferenceCollectionId;
+  title: string;
+  description: string;
+  importedAt: string;
+  sourceLabel: string;
+  files: ReferenceCollectionFileRecord[];
+  fileAudit: ImportedFileAuditEntry[];
 }
 
 export interface LectureRecord {
@@ -340,6 +442,7 @@ export interface StudyDeskState {
   openQuestions: OpenQuestion[];
   glossary: GlossaryTerm[];
   progress: StudyProgressState;
+  referenceCollections?: ReferenceCollectionRecord[];
   markingAttempts?: MarkingAttempt[];
   tutorHistory?: TutorTurn[];
   coursePackHistory?: CoursePackHistoryEntry[];
@@ -449,17 +552,38 @@ export interface StudyIndexDocument {
   >;
 }
 
+export type TextImportRoleChoice = 'transcript' | 'notes' | 'skip';
+
+export interface CandidateTextFileEntry {
+  file: File;
+  fileName: string;
+  relativePath: string;
+  assignedRole: TextImportRoleChoice;
+  autoReason: string;
+}
+
 export interface ClassifiedFolderImport {
+  targetCollection?: 'lecture' | ReferenceCollectionId;
   detectedLectureNumber: number | null;
   detectedLectureTitle: string | null;
   videoFile: File | null;
   videoFiles: File[];
   pdfFile: File | null;
+  pdfFiles?: File[];
   topicImageFiles: File[];
+  contactSheetFiles?: File[];
   detailedNotesFile: File | null;
   translationDraftFile: File | null;
   studyIndexFile: File | null;
+  candidateTextFiles?: CandidateTextFileEntry[];
+  unsupportedSubtitleFiles?: Array<{
+    name: string;
+    relativePath: string;
+    ext: string;
+    reason: string;
+  }>;
   unrecognizedFiles: File[];
+  fileAudit: ImportedFileAuditEntry[];
 }
 
 export type TutorSourceType =
@@ -468,6 +592,33 @@ export type TutorSourceType =
   | 'our-interpretation'
   | 'research-rule'
   | 'unresolved-boundary';
+
+export type TutorEvidenceLayer =
+  | 'course-seed'
+  | 'imported-transcript'
+  | 'imported-notes'
+  | 'visual-frame'
+  | 'reference-collection';
+
+export interface AskCourseSourceAudit {
+  suppliedTextSources: Array<{
+    lectureCode: string;
+    fileName: string;
+    kind: 'imported-transcript' | 'imported-notes' | 'course-seed' | 'reference-text';
+    detail: string;
+  }>;
+  browserOnlyMedia: Array<{
+    lectureCode: string;
+    fileName: string;
+    kind: 'image' | 'pdf' | 'video';
+    howToInspect: string;
+  }>;
+  missingSources: Array<{
+    lectureCode: string;
+    label: string;
+    whereToAttach: string;
+  }>;
+}
 
 export interface LectureCoverageItem {
   lectureNumber: number;
@@ -481,11 +632,14 @@ export interface LectureCoverageItem {
   hasNotes: boolean;
   notesCharCount: number;
   hasTranslationDraft: boolean;
+  translationDraftVerified: boolean;
   translationLineCount: number;
   hasStudyIndex: boolean;
   topicCardCount: number;
   topicImageCount: number;
   hasPdfGuide: boolean;
+  recognizedFilesCount: number;
+  rejectedFilesCount: number;
   missingItems: string[];
 }
 
@@ -511,6 +665,9 @@ export interface TutorCitation {
   title: string;
   excerpt: string;
   sourceType: TutorSourceType;
+  evidenceSourceKind?: TutorEvidenceLayer;
+  sourceFileName?: string;
+  partLabel?: string;
   ruleId?: string;
   ruleReviewState?: RuleReviewState;
   cardId?: string;
@@ -559,6 +716,7 @@ export interface TutorTurn {
   glossaryNotes: Array<{ term: string; explanation: string }>;
   epistemicNotes: string[];
   coverageGaps: string[];
+  sourceAudit?: AskCourseSourceAudit;
   citations: TutorCitation[];
   suggestedOpenQuestion?: TutorQuestionSuggestion;
   savedOpenQuestionId?: string;

@@ -37,6 +37,7 @@ interface ChartMomentsViewProps {
     ok: boolean;
     error?: string;
     snapshotId?: string;
+    primaryTimeframe?: string;
     duplicateUpdated?: boolean;
     strippedKeys?: string[];
   };
@@ -142,6 +143,7 @@ export function ChartMomentsView({
     const res = onImportChartMoment(text);
     if (res.ok && res.snapshotId) {
       setSelectedSnapshotId(res.snapshotId);
+      if (res.primaryTimeframe) setActiveTimeframe(res.primaryTimeframe);
       setSelectedCandleIdx(null);
       setSavedDisagreementId(null);
       setImportFeedback({
@@ -157,6 +159,9 @@ export function ChartMomentsView({
         kind: 'error',
         message: res.error ?? 'Failed to import ChartMoment v1.',
       });
+    }
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
     }
   };
 
@@ -178,6 +183,7 @@ export function ChartMomentsView({
     const res = onImportChartMoment(pasteText);
     if (res.ok && res.snapshotId) {
       setSelectedSnapshotId(res.snapshotId);
+      if (res.primaryTimeframe) setActiveTimeframe(res.primaryTimeframe);
       setPasteText('');
       setPasteOpen(false);
       setImportFeedback({
@@ -482,10 +488,14 @@ export function ChartMomentsView({
                     {activeRecord.moment.instrument.symbol}
                   </span>
                   <span className="text-[#9aa3ad]">·</span>
-                  <span>{activeRecord.moment.provider}</span>
+                  <span className="font-mono font-semibold text-white">{effectiveTf}</span>
+                  <span className="text-[#9aa3ad]">·</span>
+                  <span>
+                    Provider: <strong className="font-mono text-white">{activeRecord.moment.provider}</strong>
+                  </span>
                   <span className="text-[#9aa3ad]">·</span>
                   <span className="font-mono tabular-nums text-[#cbd2d9]">
-                    Decision {formatUtcShort(activeRecord.moment.decisionTimeUtc)}
+                    Decision {activeRecord.moment.decisionTimeUtc}
                   </span>
                 </div>
 
@@ -703,7 +713,12 @@ export function ChartMomentsView({
                     const plotW = svgW - padL - padR;
                     const step = plotW / Math.max(1, visibleSlice.length);
                     const cx = padL + step * idx + step / 2;
-                    const bodyW = Math.max(8, Math.min(28, step * 0.56));
+                    const bodyW = Math.max(3, Math.min(28, step * 0.6));
+                    const labelStride = Math.max(1, Math.ceil(visibleSlice.length / 8));
+                    const showXAxisLabel =
+                      idx % labelStride === 0 ||
+                      (idx === visibleSlice.length - 1 &&
+                        (idx % labelStride >= Math.ceil(labelStride / 2) || visibleSlice.length <= 8));
                     const isBull = c.close >= c.open;
                     const isFuture = Boolean(
                       tfData?.futureCandles?.some((fc) => fc.timeUtc === c.timeUtc),
@@ -730,15 +745,15 @@ export function ChartMomentsView({
 
                     return (
                       <g
-                        key={c.timeUtc}
+                        key={`${c.timeUtc}-${idx}`}
                         onClick={() => handleCandleClick(c, idx)}
                         style={{ cursor: 'pointer' }}
                       >
                         {isSelected && (
                           <rect
-                            x={cx - step / 2 + 2}
+                            x={cx - step / 2 + 1}
                             y={padT}
-                            width={Math.max(4, step - 4)}
+                            width={Math.max(3, step - 2)}
                             height={svgH - padT - padB}
                             fill="rgba(87,194,179,0.08)"
                             stroke="rgba(87,194,179,0.35)"
@@ -750,7 +765,7 @@ export function ChartMomentsView({
                           y1={yHigh}
                           y2={yLow}
                           stroke={isFuture ? '#9aa3ad' : isBull ? '#4ec9b0' : '#e06c75'}
-                          strokeWidth={1.6}
+                          strokeWidth={visibleSlice.length > 40 ? 1.1 : 1.6}
                           strokeDasharray={isFuture ? '2 2' : undefined}
                         />
                         <rect
@@ -768,16 +783,18 @@ export function ChartMomentsView({
                           stroke={c.isForming ? '#f6c47e' : 'none'}
                           strokeWidth={c.isForming ? 1.5 : 0}
                         />
-                        <text
-                          x={cx}
-                          y={svgH - 12}
-                          textAnchor="middle"
-                          fill="#9aa3ad"
-                          fontSize={9}
-                          fontFamily="JetBrains Mono, monospace"
-                        >
-                          {formatUtcShort(c.timeUtc).replace(' UTC', '')}
-                        </text>
+                        {showXAxisLabel && (
+                          <text
+                            x={cx}
+                            y={svgH - 12}
+                            textAnchor="middle"
+                            fill="#9aa3ad"
+                            fontSize={9}
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            {formatUtcShort(c.timeUtc).replace(' UTC', '')}
+                          </text>
+                        )}
 
                         {userSlot && (
                           <text
@@ -982,33 +999,43 @@ export function ChartMomentsView({
                   </button>
                 </div>
 
-                {tfData?.futureCandles && tfData.futureCandles.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateMomentRecord(activeRecord.snapshotId, (prev) => ({
-                        ...prev,
-                        futureRevealed: !prev.futureRevealed,
-                      }))
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 font-semibold ${
-                      activeRecord.futureRevealed
-                        ? 'border-[#eba24b] bg-[#eba24b]/20 text-[#f6c47e]'
-                        : 'border-white/20 bg-charcoal-deep text-[#cbd2d9] hover:border-[#eba24b]'
-                    }`}
-                  >
-                    {activeRecord.futureRevealed ? (
-                      <EyeOff className="h-3.5 w-3.5" />
-                    ) : (
-                      <Eye className="h-3.5 w-3.5" />
-                    )}
-                    <span>
-                      {activeRecord.futureRevealed
-                        ? `Hide ${tfData.futureCandles.length} future candle(s)`
-                        : `Reveal ${tfData.futureCandles.length} future candle(s)`}
-                    </span>
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-mono text-[11px] text-[#cbd2d9] tabular-nums">
+                    Observed marks: <strong className="text-white">{tfData?.observedMarks?.length ?? 0}</strong> · Future candles:{' '}
+                    <strong className="text-[#f6c47e]">
+                      {activeRecord.futureRevealed ? 'Revealed' : 'Hidden'}
+                    </strong>{' '}
+                    ({tfData?.futureCandles?.length ?? 0} in snapshot)
+                  </span>
+
+                  {tfData?.futureCandles && tfData.futureCandles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateMomentRecord(activeRecord.snapshotId, (prev) => ({
+                          ...prev,
+                          futureRevealed: !prev.futureRevealed,
+                        }))
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 font-semibold ${
+                        activeRecord.futureRevealed
+                          ? 'border-[#eba24b] bg-[#eba24b]/20 text-[#f6c47e]'
+                          : 'border-white/20 bg-charcoal-deep text-[#cbd2d9] hover:border-[#eba24b]'
+                      }`}
+                    >
+                      {activeRecord.futureRevealed ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {activeRecord.futureRevealed
+                          ? `Hide ${tfData.futureCandles.length} future candle(s)`
+                          : `Reveal ${tfData.futureCandles.length} future candle(s)`}
+                      </span>
+                    </button>
+                  )}
+                </div>
               </div>
             </section>
 

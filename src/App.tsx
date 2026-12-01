@@ -17,7 +17,7 @@ import { AskCourseView } from './components/AskCourseView';
 import { ChartLightbox } from './components/ChartLightbox';
 import { ChartMomentsView } from './components/ChartMomentsView';
 import { CodebookExportModal } from './components/CodebookExportModal';
-import { FolderImportModal } from './components/FolderImportModal';
+import { FolderImportModal, type ImportTargetMode } from './components/FolderImportModal';
 import { GlossarySearchView } from './components/GlossarySearchView';
 import { HomeOverview } from './components/HomeOverview';
 import { LectureRail } from './components/LectureRail';
@@ -41,6 +41,8 @@ import type {
   MarkingAttempt,
   MarkingPointSlot,
   PointMarking,
+  ReferenceCollectionFileRecord,
+  ReferenceCollectionId,
   ReplayQuizSpec,
   SearchResultItem,
   StudyDeskState,
@@ -60,9 +62,12 @@ import {
 } from './utils/exchangeLogic';
 import {
   loadAllPersistedMediaFromIndexedDb,
+  loadAllPersistedReferenceMediaFromIndexedDb,
   saveLectureMediaToIndexedDb,
+  saveReferenceCollectionMediaToIndexedDb,
 } from './utils/mediaStorage';
 import {
+  buildAskCourseSourceAudit,
   buildFallbackTutorAnswer,
   formatCitationTimestampLabel,
   inspectCourseCoverage,
@@ -86,16 +91,18 @@ import {
 } from './utils/markingLogic';
 import {
   applyImportedFolderToLecture,
+  applyImportedReferenceCollection,
   approveRuleInState,
   calculateStudyProgress,
   formatTimestamp,
-  matchTopicImageForCard,
   mergePersistedState,
   parseTimestampSeconds,
   parseTranslationDraftLines,
   resolveOpenQuestionInState,
   serializeStudyState,
   updateRuleInState,
+  verifyLectureMediaAfterReload,
+  verifyReferenceCollectionsAfterReload,
 } from './utils/studyLogic';
 
 const STORAGE_KEY = 'ms-trader-study-desk-v1';
@@ -152,6 +159,7 @@ export default function App() {
   }>({ open: false, mode: 'diagram' });
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [importDefaultTarget, setImportDefaultTarget] = useState<ImportTargetMode>('lecture');
   const [deepLinkOrigin, setDeepLinkOrigin] = useState<{
     fromLabel: string;
     lectureCode: string;
@@ -177,79 +185,23 @@ export default function App() {
     }
   }, [state]);
 
-  // Hydrate locally imported media files (MP4, PDF, nested JPGs) from IndexedDB across page reload
+  // Hydrate locally imported media files (MP4, PDF, nested JPGs, and Reference Sets) from IndexedDB across page reload and verify openability
   useEffect(() => {
     let cancelled = false;
-    loadAllPersistedMediaFromIndexedDb().then((mediaMap) => {
-      if (cancelled || mediaMap.size === 0) return;
+    Promise.all([
+      loadAllPersistedMediaFromIndexedDb(),
+      loadAllPersistedReferenceMediaFromIndexedDb(),
+    ]).then(([mediaMap, refMediaMap]) => {
+      if (cancelled) return;
       setState((prev) => ({
         ...prev,
-        lectures: prev.lectures.map((lec) => {
-          const media = mediaMap.get(lec.lectureNumber);
-          if (!media) return lec;
-          const nextImages =
-            media.topicImages.length > 0
-              ? media.topicImages
-              : lec.assets.topicImages;
-          const nextRecordings =
-            media.recordings.length > 0
-              ? media.recordings.map((r, idx) => {
-                  const existing = lec.assets.recordings?.find(
-                    (er) => er.name === r.name,
-                  );
-                  return {
-                    id: existing?.id ?? `L${String(lec.lectureNumber).padStart(2, '0')}-REC-${idx + 1}`,
-                    name: r.name,
-                    url: r.url,
-                    path: r.relativePath,
-                    durationSeconds: existing?.durationSeconds,
-                    durationLabel: existing?.durationLabel,
-                  };
-                })
-              : lec.assets.recordings;
-          const primaryRec = nextRecordings?.[0];
-          const hasAnyVideo = Boolean(
-            (nextRecordings && nextRecordings.some((r) => r.url)) ||
-              media.video?.url ||
-              lec.assets.videoUrl,
-          );
-          return {
-            ...lec,
-            status: 'imported' as const,
-            assets: {
-              ...lec.assets,
-              videoName: primaryRec?.name ?? media.video?.name ?? lec.assets.videoName,
-              videoUrl: primaryRec?.url ?? media.video?.url ?? lec.assets.videoUrl,
-              recordings: nextRecordings,
-              pdfName: media.pdf?.name ?? lec.assets.pdfName,
-              pdfUrl: media.pdf?.url ?? lec.assets.pdfUrl,
-              topicImages: nextImages,
-              recognition: {
-                video: hasAnyVideo ? 'present' : 'missing',
-                detailedNotes: lec.detailedNotesRaw.trim()
-                  ? 'present'
-                  : 'missing',
-                translationDraft:
-                  lec.translationLines.length > 0 ? 'present' : 'missing',
-                topicImages:
-                  nextImages.length > 0 ? 'present' : 'missing-optional',
-                pdfGuide:
-                  media.pdf?.url || lec.assets.pdfUrl
-                    ? 'present'
-                    : 'missing-optional',
-                studyIndex: lec.assets.studyIndexName
-                  ? 'present'
-                  : 'missing-optional',
-              },
-            },
-            topicCards: lec.topicCards.map((card, idx) => {
-              const img = matchTopicImageForCard(card, idx, nextImages);
-              return img
-                ? { ...card, customImageUrl: img.url, customImageName: img.name }
-                : card;
-            }),
-          };
-        }),
+        lectures: prev.lectures.map((lec) =>
+          verifyLectureMediaAfterReload(lec, mediaMap.get(lec.lectureNumber)),
+        ),
+        referenceCollections: verifyReferenceCollectionsAfterReload(
+          prev.referenceCollections,
+          refMediaMap,
+        ),
       }));
     });
     return () => {
@@ -1034,6 +986,72 @@ export default function App() {
     targetLectureNumber: number,
     classified: ClassifiedFolderImport,
   ) => {
+    if (
+      classified.targetCollection === 'plan-z' ||
+      classified.targetCollection === 'shared-course'
+    ) {
+      const colId: ReferenceCollectionId = classified.targetCollection;
+      const pdfFiles =
+        classified.pdfFiles && classified.pdfFiles.length > 0
+          ? classified.pdfFiles
+          : classified.pdfFile
+            ? [classified.pdfFile]
+            : [];
+      await saveReferenceCollectionMediaToIndexedDb(colId, {
+        imageFiles: classified.topicImageFiles,
+        pdfFiles,
+      });
+
+      const refFiles: ReferenceCollectionFileRecord[] = [];
+      for (const imgFile of classified.topicImageFiles) {
+        const relPath =
+          (imgFile as File & { webkitRelativePath?: string }).webkitRelativePath ||
+          imgFile.name;
+        refFiles.push({
+          name: imgFile.name,
+          relativePath: relPath,
+          kind: 'image',
+          url: URL.createObjectURL(imgFile),
+          reopenStatus: 'verified',
+        });
+      }
+      for (const pFile of pdfFiles) {
+        const relPath =
+          (pFile as File & { webkitRelativePath?: string }).webkitRelativePath ||
+          pFile.name;
+        refFiles.push({
+          name: pFile.name,
+          relativePath: relPath,
+          kind: 'pdf',
+          url: URL.createObjectURL(pFile),
+          reopenStatus: 'verified',
+        });
+      }
+      for (const cand of classified.candidateTextFiles ?? []) {
+        const textContent = await cand.file.text();
+        refFiles.push({
+          name: cand.fileName,
+          relativePath: cand.relativePath,
+          kind: 'text',
+          textContent,
+          reopenStatus: 'text-saved',
+        });
+      }
+
+      setState((prev) => ({
+        ...applyImportedReferenceCollection(prev, colId, {
+          sourceLabel: `Local import (${new Date().toLocaleDateString()})`,
+          files: refFiles,
+          fileAudit: classified.fileAudit,
+        }),
+        progress: {
+          ...prev.progress,
+          lastView: 'home',
+        },
+      }));
+      return;
+    }
+
     const detailedText = classified.detailedNotesFile
       ? await classified.detailedNotesFile.text()
       : undefined;
@@ -1062,7 +1080,7 @@ export default function App() {
       id: `L${String(targetLectureNumber).padStart(2, '0')}-REC-${idx + 1}`,
       name: file.name,
       url: URL.createObjectURL(file),
-      path:
+      relativePath:
         (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
         file.name,
     }));
@@ -1117,6 +1135,7 @@ export default function App() {
                 text: studyIndexText,
               }
             : undefined,
+        fileAudit: classified.fileAudit,
       });
 
       const incomingDiffs = detailedText
@@ -1139,7 +1158,7 @@ export default function App() {
         progress: {
           ...next.progress,
           lastView: 'deep-study',
-          lastRecordingName: video?.name,
+          ...(video?.name ? { lastRecordingName: video.name } : {}),
         },
       };
     });
@@ -1199,14 +1218,18 @@ export default function App() {
       };
       const retrieval = retrieveCourseEvidence(state, question, ctx);
       const coverage = inspectCourseCoverage(state);
+      const sourceAudit = buildAskCourseSourceAudit(state, retrieval, ctx);
 
       let turn: TutorTurn | null = null;
       let fallbackNote: string | undefined;
 
       try {
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 12000);
         const res = await fetch('/api/ask-course', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             question,
             normalizedQuery: {
@@ -1242,6 +1265,7 @@ export default function App() {
                   recordings: l.recordings.map((r) => ({ name: r.name })),
                 })),
               coverageGaps: retrieval.coverageGaps,
+              sourceAudit,
             },
             evidenceItems: retrieval.citations.map((c) => ({
               id: c.id,
@@ -1251,6 +1275,9 @@ export default function App() {
               title: c.title,
               excerpt: c.excerpt,
               sourceType: c.sourceType,
+              evidenceSourceKind: c.evidenceSourceKind,
+              sourceFileName: c.sourceFileName,
+              partLabel: c.partLabel,
               ruleId: c.ruleId,
               ruleReviewState: c.ruleReviewState,
               recordingName: c.recordingName,
@@ -1260,7 +1287,7 @@ export default function App() {
               pdfName: c.pdfName,
             })),
           }),
-        });
+        }).finally(() => window.clearTimeout(timeoutId));
 
         if (res.ok) {
           const payload = (await res.json()) as {
@@ -1331,6 +1358,7 @@ export default function App() {
               glossaryNotes: mergedGlossary,
               epistemicNotes: mergedEpistemic,
               coverageGaps: retrieval.coverageGaps,
+              sourceAudit,
               citations: finalCitations,
               ...(retrieval.suggestedOpenQuestion
                 ? { suggestedOpenQuestion: retrieval.suggestedOpenQuestion }
@@ -1549,6 +1577,7 @@ export default function App() {
     return {
       ok: true,
       snapshotId: res.record.snapshotId,
+      primaryTimeframe: res.record.moment.primaryTimeframe,
       duplicateUpdated: res.duplicateUpdated,
       strippedKeys: res.record.strippedSensitiveKeys,
     };
@@ -1707,7 +1736,10 @@ export default function App() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setImportOpen(true)}
+              onClick={() => {
+                setImportDefaultTarget('lecture');
+                setImportOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-3 py-1.5 text-xs font-semibold text-ink whitespace-nowrap shrink-0 hover:bg-ivory-muted"
             >
               <FolderInput className="h-3.5 w-3.5 text-teal" />
@@ -1772,7 +1804,38 @@ export default function App() {
               handleSelectLecture(num);
               setView('deep-study');
             }}
-            onOpenImport={() => setImportOpen(true)}
+            onOpenImport={() => {
+              setImportDefaultTarget('lecture');
+              setImportOpen(true);
+            }}
+            onOpenReferenceImport={(colId) => {
+              setImportDefaultTarget(colId);
+              setImportOpen(true);
+            }}
+            onOpenReferenceFile={(colId, file) => {
+              const colTitle =
+                colId === 'plan-z'
+                  ? 'Plan Z References'
+                  : 'Shared Course References';
+              if (file.kind === 'pdf' && file.url) {
+                setLightboxState({
+                  open: true,
+                  mode: 'pdf',
+                  overrideTitle: `${colTitle} — ${file.name}`,
+                  overrideTimestamp: 'Reference PDF',
+                  overridePdfUrl: file.url,
+                });
+              } else if (file.kind === 'image' && file.url) {
+                setLightboxState({
+                  open: true,
+                  mode: 'diagram',
+                  overrideTitle: `${colTitle} — ${file.name}`,
+                  overrideTimestamp: 'Reference Image',
+                  overrideImageUrl: file.url,
+                  overrideImageName: file.name,
+                });
+              }
+            }}
           />
         )}
 
@@ -1867,6 +1930,11 @@ export default function App() {
                 videoRef={videoRef}
                 currentTimeSeconds={state.progress.lastVideoSeconds}
                 activeRecordingName={activeRecordingName}
+                personalNote={
+                  state.progress.personalNotesByLecture[
+                    activeLecture.lectureNumber
+                  ] ?? ''
+                }
                 onSelectRecording={handleSelectRecording}
                 videoRevealRequestNonce={videoRevealRequestNonce}
                 onTimeUpdate={(seconds) =>
@@ -1887,6 +1955,16 @@ export default function App() {
                 quizRevealed={quizRevealed}
                 onOpenLightbox={(mode) =>
                   setLightboxState({ open: true, mode })
+                }
+                onOpenImageItem={(img) =>
+                  setLightboxState({
+                    open: true,
+                    mode: 'diagram',
+                    overrideTitle: `${activeLecture.code} — ${img.name}`,
+                    overrideTimestamp: activeCard?.timestamp ?? 'Saved Frame',
+                    overrideImageUrl: img.url,
+                    overrideImageName: img.name,
+                  })
                 }
                 onVideoReady={handleVideoReady}
                 markingActive={markingActive}
@@ -2010,12 +2088,29 @@ export default function App() {
                   ] ?? ''
                 }
                 onSelectCard={handleSelectCard}
-                onSelectRule={(ruleId) =>
+                onSelectRule={(ruleId) => {
+                  const chosenRule = lectureRules.find((r) => r.id === ruleId);
+                  const targetCard = chosenRule?.relatedTopicCardId
+                    ? activeLecture.topicCards.find(
+                        (c) => c.id === chosenRule.relatedTopicCardId,
+                      )
+                    : undefined;
+                  if (targetCard) {
+                    setActiveQuiz(null);
+                    setQuizRevealed(false);
+                    setMarkingActive(false);
+                    setMarkingRevealed(false);
+                    setMarkingActiveAttempt(null);
+                  }
                   setState((prev) => ({
                     ...prev,
-                    progress: { ...prev.progress, lastRuleId: ruleId },
-                  }))
-                }
+                    progress: {
+                      ...prev.progress,
+                      lastRuleId: ruleId,
+                      ...(targetCard ? { lastCardId: targetCard.id } : {}),
+                    },
+                  }));
+                }}
                 onSwitchMode={setView}
                 onWatchExample={handleWatchExample}
                 onToggleCardComplete={handleToggleCardComplete}
@@ -2131,6 +2226,20 @@ export default function App() {
         }
         mode={lightboxState.mode}
         diagram={lightboxState.overrideImageUrl ? undefined : activeCard?.diagram}
+        comparisonExamples={
+          lightboxState.overrideImageUrl ? undefined : activeCard?.comparisonExamples
+        }
+        hasOriginalFrame={Boolean(
+          activeLecture.assets.videoUrl?.startsWith('blob:') ||
+            activeCard?.customImageUrl,
+        )}
+        originalFrameLabel={
+          activeCard?.customImageName ?? activeLecture.assets.videoName
+        }
+        personalNote={
+          state.progress.personalNotesByLecture[activeLecture.lectureNumber] ??
+          ''
+        }
         customImageUrl={lightboxState.overrideImageUrl ?? activeCard?.customImageUrl}
         customImageName={lightboxState.overrideImageName ?? activeCard?.customImageName}
         pdfUrl={lightboxState.overridePdfUrl ?? activeLecture.assets.pdfUrl}
@@ -2160,6 +2269,7 @@ export default function App() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         defaultLectureNumber={activeLecture.lectureNumber}
+        defaultTarget={importDefaultTarget}
         onConfirmImport={handleConfirmFolderImport}
       />
     </div>

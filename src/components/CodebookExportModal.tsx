@@ -324,35 +324,90 @@ export function CodebookExportModal({
 
               <div className="border-t border-ivory-line pt-3">
                 <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-                  Shared Exchange Schemas (Trady &amp; Study Desk)
+                  Trady Exchange Files (Schemas &amp; Sample)
                 </h3>
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  Download the shared schemas and <strong className="text-amber">TEST DATA</strong> sample fixture to import into Trady. Your personal rule approvals stay untouched.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const files: Array<{ url: string; filename: string; fallback?: string }> = [
+                      {
+                        url: '/exchange/course-pack.v1.schema.json',
+                        filename: 'course-pack.v1.schema.json',
+                        fallback: JSON.stringify(COURSE_PACK_V1_JSON_SCHEMA, null, 2),
+                      },
+                      {
+                        url: '/exchange/sample-course-pack.v1.json',
+                        filename: 'sample-course-pack.v1.json',
+                      },
+                      {
+                        url: '/exchange/chart-moment.v1.schema.json',
+                        filename: 'chart-moment.v1.schema.json',
+                        fallback: JSON.stringify(CHART_MOMENT_V1_JSON_SCHEMA, null, 2),
+                      },
+                    ];
+                    for (const file of files) {
+                      try {
+                        const res = await fetch(file.url);
+                        if (res.ok) {
+                          const txt = await res.text();
+                          triggerDownload(file.filename, txt);
+                        } else if (file.fallback) {
+                          triggerDownload(file.filename, file.fallback);
+                        }
+                      } catch {
+                        if (file.fallback) {
+                          triggerDownload(file.filename, file.fallback);
+                        }
+                      }
+                      await new Promise((resolve) => setTimeout(resolve, 160));
+                    }
+                  }}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded bg-charcoal px-3 py-2 text-xs font-semibold text-white hover:bg-charcoal-deep"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download exchange files (3)</span>
+                </button>
+
                 <div className="mt-2 flex flex-col gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      triggerDownload(
-                        'course-pack.v1.schema.json',
-                        JSON.stringify(COURSE_PACK_V1_JSON_SCHEMA, null, 2),
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-left text-xs font-medium text-ink hover:border-teal hover:text-teal"
+                  <a
+                    href="/exchange/course-pack.v1.schema.json"
+                    download="course-pack.v1.schema.json"
+                    className="inline-flex items-center justify-between gap-1.5 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-left text-xs font-medium text-ink hover:border-teal hover:text-teal"
                   >
-                    <FileCode2 className="h-3.5 w-3.5 text-teal" />
-                    <span>Download CoursePack v1 Schema (.json)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      triggerDownload(
-                        'chart-moment.v1.schema.json',
-                        JSON.stringify(CHART_MOMENT_V1_JSON_SCHEMA, null, 2),
-                      )
-                    }
-                    className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-left text-xs font-medium text-ink hover:border-teal hover:text-teal"
+                    <span className="inline-flex items-center gap-1.5">
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-teal" />
+                      <span className="font-mono text-[11px]">course-pack.v1.schema.json</span>
+                    </span>
+                    <Download className="h-3 w-3 shrink-0 text-ink-muted" />
+                  </a>
+                  <a
+                    href="/exchange/sample-course-pack.v1.json"
+                    download="sample-course-pack.v1.json"
+                    className="inline-flex items-center justify-between gap-1.5 rounded border border-amber/40 bg-amber-soft/30 px-2.5 py-1.5 text-left text-xs font-medium text-ink hover:border-amber"
                   >
-                    <FileCode2 className="h-3.5 w-3.5 text-teal" />
-                    <span>Download ChartMoment v1 Schema (.json)</span>
-                  </button>
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-amber" />
+                      <span className="truncate font-mono text-[11px]">sample-course-pack.v1.json</span>
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap font-mono text-[10px] font-semibold uppercase tracking-wide text-amber">
+                      Test data
+                    </span>
+                  </a>
+                  <a
+                    href="/exchange/chart-moment.v1.schema.json"
+                    download="chart-moment.v1.schema.json"
+                    className="inline-flex items-center justify-between gap-1.5 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-left text-xs font-medium text-ink hover:border-teal hover:text-teal"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-teal" />
+                      <span className="font-mono text-[11px]">chart-moment.v1.schema.json</span>
+                    </span>
+                    <Download className="h-3 w-3 shrink-0 text-ink-muted" />
+                  </a>
                 </div>
               </div>
             </div>

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialStudyDeskState } from '../data/courseSeed';
 import {
+  buildAskCourseSourceAudit,
   buildFallbackTutorAnswer,
   formatCitationTimestampLabel,
   inspectCourseCoverage,
@@ -10,7 +11,10 @@ import {
   retrieveCourseEvidence,
   saveTutorOpenQuestionToState,
 } from './courseTutorLogic';
-import { applyImportedFolderToLecture } from './studyLogic';
+import {
+  applyImportedFolderToLecture,
+  applyImportedReferenceCollection,
+} from './studyLogic';
 
 test('normalizeCourseQuery understands shorthand, typos, timeframes, and lecture references', () => {
   const q1 = normalizeCourseQuery('M1 sweeb inside H1 toward H4 supply breaker blok');
@@ -338,3 +342,74 @@ test('Lecture 03 wick-only check omits synthetic 112.0 fixture prices and resolv
     'L03-C02',
   );
 });
+
+test('buildAskCourseSourceAudit separates supplied transcripts/notes from browser-only images and missing lectures, and citations retain file/part provenance', () => {
+  let state = createInitialStudyDeskState();
+  state = applyImportedFolderToLecture(state, 15, {
+    sourceLabel: 'L15 Fib Fixture',
+    topicImages: [{ name: 'Fib photo 07.jpg', url: 'blob:fib7' }],
+    translationDraft: {
+      name: 'Lecture 15 - mobile - English draft.txt',
+      text: '[00:33:01.000 - 00:34:38.000] Two-click Fibonacci projection beyond Point 3.',
+    },
+  });
+  state = applyImportedFolderToLecture(state, 18, {
+    sourceLabel: 'L18 Combined Fixture',
+    topicImages: [],
+    translationDraft: {
+      name: 'Lecture 18 - Combined English transcript.txt',
+      text: '## [Part 2]\n[00:04:10.000 - 00:04:30.000] Dollar strength and macro catalyst alignment.',
+    },
+  });
+  state = applyImportedReferenceCollection(state, 'plan-z', {
+    sourceLabel: 'Plan Z Fixture',
+    files: [
+      {
+        name: 'plan-z-shot-01.png',
+        relativePath: 'Plan Z/plan-z-shot-01.png',
+        kind: 'image',
+        url: 'blob:pz1',
+        reopenStatus: 'verified',
+      },
+    ],
+    fileAudit: [],
+  });
+
+  const ret = retrieveCourseEvidence(
+    state,
+    'Compare L15 Fib two-click projection and L18 Part 2 macro catalyst, and check L12 plus Plan Z.',
+    { activeLectureNumber: 15 },
+  );
+  const audit = buildAskCourseSourceAudit(state, ret, { activeLectureNumber: 15 });
+
+  assert.ok(
+    audit.suppliedTextSources.some(
+      (s) => s.lectureCode === 'L15' && s.fileName === 'Lecture 15 - mobile - English draft.txt',
+    ),
+  );
+  assert.ok(
+    audit.suppliedTextSources.some(
+      (s) => s.lectureCode === 'L18' && s.fileName === 'Lecture 18 - Combined English transcript.txt',
+    ),
+  );
+  assert.ok(
+    audit.browserOnlyMedia.some(
+      (m) => m.lectureCode === 'L15' && m.fileName === 'Fib photo 07.jpg' && m.kind === 'image',
+    ),
+  );
+  assert.ok(
+    audit.browserOnlyMedia.some(
+      (m) => m.lectureCode === 'PLAN-Z' && m.fileName === 'plan-z-shot-01.png',
+    ),
+  );
+  assert.ok(audit.missingSources.some((m) => m.lectureCode === 'L12'));
+
+  const l18TranscriptCit = ret.citations.find(
+    (c) => c.lectureNumber === 18 && c.evidenceSourceKind === 'imported-transcript',
+  );
+  assert.ok(l18TranscriptCit);
+  assert.equal(l18TranscriptCit.sourceFileName, 'Lecture 18 - Combined English transcript.txt');
+  assert.equal(l18TranscriptCit.partLabel, 'Part 2');
+  assert.ok(formatCitationTimestampLabel(l18TranscriptCit).includes('Part 2'));
+});
+

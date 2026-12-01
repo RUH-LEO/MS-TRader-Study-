@@ -1,4 +1,5 @@
 import type {
+  AskCourseSourceAudit,
   CourseCoverageReport,
   LectureCoverageItem,
   LectureRecord,
@@ -8,6 +9,7 @@ import type {
   TopicCard,
   TutorChartBreakdown,
   TutorCitation,
+  TutorEvidenceLayer,
   TutorQuestionSuggestion,
   TutorSourceType,
   TutorTurn,
@@ -269,6 +271,10 @@ export function inspectCourseCoverage(state: StudyDeskState): CourseCoverageRepo
       coverageLevel = 'partial';
     }
 
+    const audit = lec.assets.fileAudit ?? [];
+    const recognizedFilesCount = audit.filter((a) => a.disposition === 'recognized').length;
+    const rejectedFilesCount = audit.filter((a) => a.disposition === 'rejected').length;
+
     return {
       lectureNumber: lec.lectureNumber,
       code: lec.code,
@@ -281,11 +287,14 @@ export function inspectCourseCoverage(state: StudyDeskState): CourseCoverageRepo
       hasNotes,
       notesCharCount,
       hasTranslationDraft,
+      translationDraftVerified: Boolean(lec.assets.translationDraftVerified),
       translationLineCount,
       hasStudyIndex,
       topicCardCount,
       topicImageCount,
       hasPdfGuide,
+      recognizedFilesCount,
+      rejectedFilesCount,
       missingItems,
     };
   });
@@ -319,12 +328,31 @@ export function sourceTypeLabel(sourceType: TutorSourceType): string {
   }
 }
 
-export function formatCitationTimestampLabel(cit: Pick<TutorCitation, 'timestamp' | 'timestampVerified' | 'recordingName'>): string {
+export function evidenceLayerLabel(layer?: TutorEvidenceLayer): string {
+  switch (layer) {
+    case 'imported-transcript':
+      return 'Transcript evidence';
+    case 'imported-notes':
+      return 'Detailed study notes';
+    case 'visual-frame':
+      return 'Visual evidence';
+    case 'reference-collection':
+      return 'Reference collection';
+    case 'course-seed':
+    default:
+      return 'Course seed notes';
+  }
+}
+
+export function formatCitationTimestampLabel(
+  cit: Pick<TutorCitation, 'timestamp' | 'timestampVerified' | 'recordingName' | 'partLabel'>,
+): string {
   const tsText =
     cit.timestampVerified && cit.timestamp && cit.timestamp.trim()
       ? cit.timestamp.trim()
       : 'Timestamp unverified';
-  return cit.recordingName ? `${cit.recordingName} · ${tsText}` : tsText;
+  const prefix = [cit.partLabel, cit.recordingName].filter(Boolean).join(' · ');
+  return prefix ? `${prefix} · ${tsText}` : tsText;
 }
 
 function extractPrimaryTimestampToken(ts?: string): string {
@@ -535,6 +563,23 @@ export function retrieveCourseEvidence(
       if (matchedTerms > 0 || (isCurrentCard && normalizedQuery.refersToCurrentChart)) {
         const tsVerified = card.timestampVerified !== false && Boolean(card.timestamp);
         const recName = card.recordingName ?? lecRecDefault;
+        const isSeedBundle = lec.assets.sourceLabel === 'Bundled Lecture 03 Folder';
+        const layer: TutorEvidenceLayer = card.customImageUrl
+          ? 'visual-frame'
+          : isSeedBundle
+            ? 'course-seed'
+            : lec.detailedNotesRaw.trim()
+              ? 'imported-notes'
+              : 'imported-transcript';
+        const matchingLinePart =
+          !lec.detailedNotesRaw.trim() && card.timestamp
+            ? lec.translationLines.find(
+                (tl) =>
+                  tl.partLabel &&
+                  parseTimestampSeconds(tl.timestamp) ===
+                    parseTimestampSeconds(card.watchExampleTimestamp ?? card.timestamp),
+              )?.partLabel
+            : undefined;
         candidates.push({
           id: `card-${card.id}`,
           kind: card.customImageUrl ? 'figure' : 'video',
@@ -546,6 +591,14 @@ export function retrieveCourseEvidence(
             ? getCardVisibleSummary(card, true)
             : `${card.shortExplanation} Visible: ${card.visibleNow} Wait/Confirm: ${card.waitingFor}`,
           sourceType: 'teacher-example',
+          evidenceSourceKind: layer,
+          sourceFileName:
+            card.customImageName ??
+            lec.assets.studyIndexName ??
+            lec.assets.detailedNotesName ??
+            lec.assets.translationDraftName ??
+            `${lec.code} Study Card`,
+          ...(matchingLinePart ? { partLabel: matchingLinePart } : {}),
           ruleId: card.linkedRuleId,
           cardId: card.id,
           ...(recName ? { recordingName: recName } : {}),
@@ -577,6 +630,14 @@ export function retrieveCourseEvidence(
             title: `${card.title} · ${m.label}`,
             excerpt: m.summary || m.label,
             sourceType: 'teacher-example',
+            evidenceSourceKind:
+              lec.assets.sourceLabel === 'Bundled Lecture 03 Folder'
+                ? 'course-seed'
+                : 'imported-notes',
+            sourceFileName:
+              lec.assets.studyIndexName ??
+              lec.assets.detailedNotesName ??
+              `${lec.code} Study Card`,
             cardId: card.id,
             recordingName: m.recordingName ?? card.recordingName ?? lecRecDefault,
             timestamp: mTsVerified ? m.timestamp : '',
@@ -623,6 +684,11 @@ export function retrieveCourseEvidence(
             title: linkedCard?.title ?? `${lec.code} Study Notes`,
             excerpt: para.slice(0, 320),
             sourceType: inferredType,
+            evidenceSourceKind:
+              lec.assets.sourceLabel === 'Bundled Lecture 03 Folder'
+                ? 'course-seed'
+                : 'imported-notes',
+            sourceFileName: lec.assets.detailedNotesName ?? 'Detailed study notes.txt',
             cardId: linkedCard?.id,
             recordingName: linkedCard?.recordingName ?? recName,
             timestamp: tsString,
@@ -659,11 +725,15 @@ export function retrieveCourseEvidence(
               : `${lec.code} Transcript / Translation Draft`,
             excerpt: combined.slice(0, 280),
             sourceType: 'translated-paraphrase',
+            evidenceSourceKind: 'imported-transcript',
+            sourceFileName:
+              lec.assets.translationDraftName ?? 'Translation - working draft.txt',
+            ...(line.partLabel ? { partLabel: line.partLabel } : {}),
             cardId: linkedCard?.id,
             recordingName: recName,
             timestamp: tsOk ? line.timestamp : '',
             timestampVerified: tsOk,
-            matchScore: score + lectureBonus,
+            matchScore: score + lectureBonus + (explicitLectureMention ? 6 : 1),
           });
         }
       }
@@ -686,6 +756,8 @@ export function retrieveCourseEvidence(
           title: `${lec.code} ${isResearch ? 'Research / Backtest Note' : 'Personal Study Note'}`,
           excerpt: personalNote.slice(0, 320),
           sourceType: isResearch ? 'research-rule' : 'our-interpretation',
+          evidenceSourceKind: 'imported-notes',
+          sourceFileName: `${lec.code} Personal Study Note`,
           recordingName: lecRecDefault,
           timestamp: '',
           timestampVerified: false,
@@ -705,13 +777,78 @@ export function retrieveCourseEvidence(
           lectureCode: lec.code,
           lectureTitle: lec.title,
           title: `Illustrated Guide (${lec.assets.pdfName})`,
-          excerpt: `Illustrated quick guide PDF attached to ${lec.code} (${lec.title}).`,
+          excerpt: `Illustrated quick guide PDF attached to ${lec.code} (${lec.title}). Stored in browser only — open to inspect pages visually.`,
           sourceType: 'teacher-example',
+          evidenceSourceKind: 'visual-frame',
+          sourceFileName: lec.assets.pdfName,
           pdfName: lec.assets.pdfName,
           pdfUrl: lec.assets.pdfUrl,
           timestamp: '',
           timestampVerified: false,
           matchScore: pdfHit.score + lectureBonus - 1,
+        });
+      }
+    }
+
+    // 5b. Imported topic/Fib images (browser-only visual files)
+    if (lec.assets.topicImages.length > 0) {
+      for (let idx = 0; idx < lec.assets.topicImages.length; idx++) {
+        const img = lec.assets.topicImages[idx];
+        const imgHit = scoreTextOverlap(`${lec.code} ${lec.title} ${img.name}`, normalizedQuery);
+        if (imgHit.score + lectureBonus >= 5) {
+          candidates.push({
+            id: `img-L${lec.lectureNumber}-${idx}`,
+            kind: 'figure',
+            lectureNumber: lec.lectureNumber,
+            lectureCode: lec.code,
+            lectureTitle: lec.title,
+            title: `${lec.code} Visual Frame · ${img.name}`,
+            excerpt: `Saved locally in browser for ${lec.code} (Ask Course cannot read raw pixels directly — click Open figure to inspect).`,
+            sourceType: 'teacher-example',
+            evidenceSourceKind: 'visual-frame',
+            sourceFileName: img.name,
+            figureName: img.name,
+            figureUrl: img.url,
+            timestamp: '',
+            timestampVerified: false,
+            matchScore: imgHit.score + lectureBonus - 1,
+          });
+        }
+      }
+    }
+  }
+
+  // 5c. Separate Reference Collections (Plan Z & Shared Course References)
+  for (const col of state.referenceCollections ?? []) {
+    if (col.files.length === 0) continue;
+    const colMatchesQuery =
+      (col.id === 'plan-z' && /plan\s*z|c\s*to\s*d|d\s*to\s*e|c→d|d→e/i.test(normalizedQuery.raw)) ||
+      (col.id === 'shared-course' && /shared|handout|sbt|sheet|question/i.test(normalizedQuery.raw));
+
+    for (let fIdx = 0; fIdx < col.files.length; fIdx++) {
+      const f = col.files[fIdx];
+      const hay = `${col.title} ${f.name} ${f.textContent ?? ''}`;
+      const hit = scoreTextOverlap(hay, normalizedQuery);
+      if (hit.score >= 5 || (colMatchesQuery && f.kind === 'text')) {
+        candidates.push({
+          id: `ref-${col.id}-${fIdx}`,
+          kind: f.kind === 'pdf' ? 'pdf' : f.kind === 'image' ? 'figure' : 'notes',
+          lectureNumber: 0,
+          lectureCode: col.id === 'plan-z' ? 'PLAN-Z' : 'SHARED',
+          lectureTitle: col.title,
+          title: `${col.title} · ${f.name}`,
+          excerpt:
+            f.kind === 'text' && f.textContent
+              ? f.textContent.slice(0, 300)
+              : `${f.name} is saved in ${col.title} (browser-only ${f.kind.toUpperCase()} — open from Home > Reference Collections to inspect visually).`,
+          sourceType: f.kind === 'text' ? 'translated-paraphrase' : 'teacher-example',
+          evidenceSourceKind: 'reference-collection',
+          sourceFileName: f.name,
+          ...(f.kind === 'image' && f.url ? { figureName: f.name, figureUrl: f.url } : {}),
+          ...(f.kind === 'pdf' && f.url ? { pdfName: f.name, pdfUrl: f.url } : {}),
+          timestamp: '',
+          timestampVerified: false,
+          matchScore: Math.max(hit.score, colMatchesQuery ? 5 : 0),
         });
       }
     }
@@ -755,6 +892,17 @@ export function retrieveCourseEvidence(
         title: `${rule.id} · ${rule.title}`,
         excerpt: `${rule.approvedWording || rule.plainMeaning} Condition: ${rule.observableCondition}`,
         sourceType,
+        evidenceSourceKind:
+          lec?.assets.sourceLabel === 'Bundled Lecture 03 Folder'
+            ? 'course-seed'
+            : !lec?.detailedNotesRaw.trim() && lec?.assets.translationDraftName
+              ? 'imported-transcript'
+              : 'imported-notes',
+        sourceFileName:
+          lec?.assets.studyIndexName ??
+          lec?.assets.detailedNotesName ??
+          lec?.assets.translationDraftName ??
+          `${rule.id} Draft Rule`,
         ruleId: rule.id,
         ruleReviewState: rule.reviewState,
         cardId: rule.relatedTopicCardId,
@@ -784,6 +932,8 @@ export function retrieveCourseEvidence(
         title: `Open Question ${q.id} · ${q.title}`,
         excerpt: `${q.question} (${q.status === 'unresolved' ? 'Still unresolved' : 'Resolved'})`,
         sourceType: 'unresolved-boundary',
+        evidenceSourceKind: 'course-seed',
+        sourceFileName: `Open Question ${q.id}`,
         ruleId: q.linkedRuleId,
         recordingName: q.recordingName ?? (lec ? defaultRecordingNameForLecture(lec) : undefined),
         timestamp: q.timestamp,
@@ -819,6 +969,8 @@ export function retrieveCourseEvidence(
         title: `Glossary · ${g.term}`,
         excerpt: `${g.definition} Distinction: ${g.distinctionNote}`,
         sourceType: 'teacher-example',
+        evidenceSourceKind: 'course-seed',
+        sourceFileName: `Course Glossary (${g.id})`,
         cardId: gCard?.id,
         recordingName: gCard?.recordingName ?? (lec ? defaultRecordingNameForLecture(lec) : undefined),
         timestamp: g.timestamp,
@@ -1054,6 +1206,151 @@ function buildChartBreakdownFromEvidence(
   return Object.keys(breakdown).length > 0 ? breakdown : undefined;
 }
 
+export function buildAskCourseSourceAudit(
+  state: StudyDeskState,
+  retrieval: RetrievedCourseEvidence | undefined,
+  context: TutorQueryContext,
+): AskCourseSourceAudit {
+  const targetLecNums = new Set<number>([context.activeLectureNumber]);
+  for (const m of retrieval?.normalizedQuery.mentionedLectures ?? []) {
+    targetLecNums.add(m);
+  }
+  for (const cit of retrieval?.citations ?? []) {
+    if (cit.lectureNumber >= 1) targetLecNums.add(cit.lectureNumber);
+  }
+  for (const lec of state.lectures) {
+    if (lec.status === 'imported') {
+      targetLecNums.add(lec.lectureNumber);
+    }
+  }
+
+  const suppliedTextSources: AskCourseSourceAudit['suppliedTextSources'] = [];
+  const browserOnlyMedia: AskCourseSourceAudit['browserOnlyMedia'] = [];
+  const missingSources: AskCourseSourceAudit['missingSources'] = [];
+
+  const sortedLecNums = Array.from(targetLecNums).sort((a, b) => a - b);
+  for (const lecNum of sortedLecNums) {
+    const lec = state.lectures.find((l) => l.lectureNumber === lecNum);
+    if (!lec) continue;
+    const isRequested =
+      lecNum === context.activeLectureNumber ||
+      (retrieval?.normalizedQuery.mentionedLectures.includes(lecNum) ?? false);
+
+    if (lec.translationLines.length > 0) {
+      suppliedTextSources.push({
+        lectureCode: lec.code,
+        fileName: lec.assets.translationDraftName ?? 'Translation working draft.txt',
+        kind: 'imported-transcript',
+        detail: `${lec.translationLines.length} timestamped lines (${lec.assets.translationDraftVerified ? 'verified' : 'unverified working draft'})`,
+      });
+    } else if (isRequested) {
+      missingSources.push({
+        lectureCode: lec.code,
+        label: 'English transcript (.txt)',
+        whereToAttach: `Import lecture folder -> assign .txt transcript to ${lec.code}`,
+      });
+    }
+
+    if (lec.detailedNotesRaw.trim()) {
+      suppliedTextSources.push({
+        lectureCode: lec.code,
+        fileName: lec.assets.detailedNotesName ?? 'Detailed study notes.txt',
+        kind:
+          lec.assets.sourceLabel === 'Bundled Lecture 03 Folder'
+            ? 'course-seed'
+            : 'imported-notes',
+        detail: `${lec.detailedNotesRaw.length.toLocaleString()} chars of study notes`,
+      });
+    } else if (isRequested && lec.status === 'imported') {
+      missingSources.push({
+        lectureCode: lec.code,
+        label: 'Detailed study notes (.txt)',
+        whereToAttach: `Import lecture folder -> assign Detailed study notes .txt to ${lec.code}`,
+      });
+    }
+
+    if (lec.status === 'pending' && isRequested) {
+      missingSources.push({
+        lectureCode: lec.code,
+        label: `${lec.code} folder (pending)`,
+        whereToAttach: `Import lecture folder -> select ${lec.code} folder or .txt transcript`,
+      });
+    }
+
+    for (const img of lec.assets.topicImages) {
+      browserOnlyMedia.push({
+        lectureCode: lec.code,
+        fileName: img.name,
+        kind: 'image',
+        howToInspect: `Saved in browser IndexedDB for ${lec.code}. Ask Course cannot read pixels directly—open in Deep Study image strip or click Open figure.`,
+      });
+    }
+
+    if (lec.assets.pdfName) {
+      browserOnlyMedia.push({
+        lectureCode: lec.code,
+        fileName: lec.assets.pdfName,
+        kind: 'pdf',
+        howToInspect: `PDF saved in browser only. Ask Course cannot extract PDF pages—open via Illustrated PDF button in ${lec.code}.`,
+      });
+    }
+
+    if (lec.assets.videoName) {
+      browserOnlyMedia.push({
+        lectureCode: lec.code,
+        fileName: lec.assets.videoName,
+        kind: 'video',
+        howToInspect: `Video saved in browser only—use timestamp jump clips in ${lec.code} to watch the frame.`,
+      });
+    }
+  }
+
+  for (const col of state.referenceCollections ?? []) {
+    if (col.files.length === 0) {
+      if (
+        (col.id === 'plan-z' &&
+          retrieval &&
+          /plan\s*z|c\s*to\s*d|d\s*to\s*e|c→d|d→e/i.test(retrieval.normalizedQuery.raw)) ||
+        (col.id === 'shared-course' &&
+          retrieval &&
+          /shared|handout|sbt/i.test(retrieval.normalizedQuery.raw))
+      ) {
+        missingSources.push({
+          lectureCode: col.id === 'plan-z' ? 'PLAN-Z' : 'SHARED',
+          label: col.title,
+          whereToAttach: `Import lecture folder -> Choose "${col.title}" target`,
+        });
+      }
+      continue;
+    }
+
+    const code = col.id === 'plan-z' ? 'PLAN-Z' : 'SHARED';
+    for (const f of col.files) {
+      if (f.kind === 'text') {
+        suppliedTextSources.push({
+          lectureCode: code,
+          fileName: f.name,
+          kind: 'reference-text',
+          detail: `Text sheet inside ${col.title}`,
+        });
+      } else {
+        browserOnlyMedia.push({
+          lectureCode: code,
+          fileName: f.name,
+          kind: f.kind,
+          howToInspect: `Saved in ${col.title} (browser only). Open from Home -> Reference Collections to inspect visually.`,
+        });
+      }
+    }
+  }
+
+  return {
+    suppliedTextSources,
+    browserOnlyMedia,
+    missingSources,
+  };
+}
+
 export function buildFallbackTutorAnswer(
   state: StudyDeskState,
   rawQuestion: string,
@@ -1061,6 +1358,7 @@ export function buildFallbackTutorAnswer(
   context: TutorQueryContext,
   serviceNote?: string,
 ): TutorTurn {
+  const sourceAudit = buildAskCourseSourceAudit(state, retrieval, context);
   const q = retrieval.normalizedQuery;
   const parts: string[] = [];
 
@@ -1179,6 +1477,7 @@ export function buildFallbackTutorAnswer(
     glossaryNotes: retrieval.glossaryNotes,
     epistemicNotes: retrieval.epistemicNotes,
     coverageGaps: retrieval.coverageGaps,
+    sourceAudit,
     citations: retrieval.citations,
     ...(retrieval.suggestedOpenQuestion
       ? { suggestedOpenQuestion: retrieval.suggestedOpenQuestion }

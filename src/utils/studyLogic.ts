@@ -1,14 +1,24 @@
-import { VERIFIED_LECTURE_METADATA } from '../data/courseSeed';
+import {
+  DEFAULT_REFERENCE_COLLECTIONS,
+  LECTURE_15_FIB_OPEN_QUESTION,
+  VERIFIED_LECTURE_METADATA,
+} from '../data/courseSeed';
 import type {
   ApprovedRuleSnapshot,
+  CandidateTextFileEntry,
   ClassifiedFolderImport,
   CodebookExportDocument,
   EvidenceStatus,
   FileRecognitionStatus,
   ImportedAssetSummary,
+  ImportedFileAuditEntry,
+  ImportReloadVerification,
   LectureRecord,
   OpenQuestion,
   RecordingAsset,
+  ReferenceCollectionFileRecord,
+  ReferenceCollectionId,
+  ReferenceCollectionRecord,
   RuleReviewState,
   SearchResultItem,
   StudyDeskState,
@@ -16,6 +26,7 @@ import type {
   StudyIndexDocument,
   StudyRule,
   TeachingMoment,
+  TextImportRoleChoice,
   TopicCard,
   TranslationLine,
 } from '../types/study';
@@ -88,6 +99,26 @@ function isIgnoredSystemFile(file: File): boolean {
   );
 }
 
+export function isContactSheetFilename(name: string, relPath = ''): boolean {
+  const hay = `${name} ${relPath}`.toLowerCase();
+  return /contact[\s_-]*sheet|thumb(?:nail)?s?[\s_-]*(?:sheet|grid)|sprite[\s_-]*sheet|preview[\s_-]*grid|overview[\s_-]*sheet|montage|collage|\bsheet[\s_-]*\d+/i.test(
+    hay,
+  );
+}
+
+export function isNonTitleAssetString(raw: string): boolean {
+  const cleaned = raw.trim();
+  if (!cleaned || cleaned.length < 3) return true;
+  if (isContactSheetFilename(cleaned)) return true;
+  if (/\.(?:jpg|jpeg|png|webp|gif|svg|mp4|webm|mov|m4v|pdf|json|txt|md|srt|vtt)$/i.test(cleaned)) {
+    return true;
+  }
+  const lower = cleaned.toLowerCase();
+  return /^(?:mobile|video|guide|illustrated quick guide|quick guide|detailed study notes|study notes|notes|translation|working draft|translation working draft|translation draft|draft|recording|recording review|recording review - translation draft|transcript|unverified transcript|media index|study index|index|topic pictures|pictures|images|downloads|lecture\s*\d*|lec\s*\d+|l\d{1,2}|part\s*\d+|rec\s*\d+|clip\s*\d+|seg(?:ment)?\s*\d+)$/i.test(
+    lower,
+  );
+}
+
 export function extractLectureNumberFromNames(names: string[]): number | null {
   for (const raw of names) {
     const match = raw.match(/(?:lecture|lec|l)\s*[-_ ]*0*(\d{1,2})(?!\d)/i);
@@ -96,7 +127,39 @@ export function extractLectureNumberFromNames(names: string[]): number | null {
       if (num >= 1 && num <= 18) return num;
     }
   }
+  if (names.some((raw) => /\bfib[\s_-]*photo/i.test(raw))) {
+    return 15;
+  }
   return null;
+}
+
+export function detectReferenceCollectionTarget(
+  names: string[],
+): 'lecture' | ReferenceCollectionId {
+  const joined = names.join(' ');
+  const hasExplicitLecture = /(?:lecture|lec)\s*[-_ ]*0*\d{1,2}\b/i.test(joined);
+  for (const raw of names) {
+    const topFolder = raw.split('/')[0] ?? raw;
+    if (/plan[\s_-]*z/i.test(topFolder)) {
+      return 'plan-z';
+    }
+    if (
+      /shared[\s_-]*course|shared[\s_-]*ref|course[\s_-]*ref/i.test(topFolder)
+    ) {
+      return 'shared-course';
+    }
+  }
+  if (!hasExplicitLecture) {
+    if (/\bplan[\s_-]*z\b/i.test(joined)) return 'plan-z';
+    if (
+      /\bshared[\s_-]*course[\s_-]*ref|\bsbt[\s_-]*handout|\bshared[\s_-]*ref/i.test(
+        joined,
+      )
+    ) {
+      return 'shared-course';
+    }
+  }
+  return 'lecture';
 }
 
 function cleanTitleCandidate(raw: string): string {
@@ -110,11 +173,7 @@ function cleanTitleCandidate(raw: string): string {
 }
 
 function isGenericAssetFilename(cleaned: string): boolean {
-  const lower = cleaned.toLowerCase();
-  if (!lower || lower.length < 3) return true;
-  return /^(mobile|video|guide|illustrated quick guide|quick guide|detailed study notes|study notes|notes|translation|working draft|translation working draft|draft|recording|lecture\s*\d*)$/i.test(
-    lower,
-  );
+  return isNonTitleAssetString(cleaned);
 }
 
 export function extractLectureTitleFromNotes(
@@ -132,7 +191,11 @@ export function extractLectureTitleFromNotes(
       const num = Number.parseInt(match[1], 10);
       if (lectureNumber && num !== lectureNumber) continue;
       const candidate = match[2].trim();
-      if (candidate && !/^pending$/i.test(candidate)) {
+      if (
+        candidate &&
+        !/^pending$/i.test(candidate) &&
+        !isNonTitleAssetString(candidate)
+      ) {
         return candidate;
       }
     }
@@ -141,34 +204,322 @@ export function extractLectureTitleFromNotes(
 }
 
 export function extractLectureTitleFromFilenames(files: File[]): string | null {
+  // 1. Prefer meaningful parent folder names first (never asset image/transcript filenames)
   for (const file of files) {
     const rel = getRelativePath(file);
     const segments = rel.split('/').filter(Boolean);
-    for (const seg of [file.name, ...segments.slice(0, -1)]) {
+    for (const seg of segments.slice(0, -1)) {
       const cleaned = cleanTitleCandidate(seg);
       if (!isGenericAssetFilename(cleaned)) {
         return cleaned;
       }
     }
   }
+
+  // 2. Fallback to descriptive video or PDF filenames only (never JPG/PNG contact sheets, JSON, or TXT drafts)
+  for (const file of files) {
+    const lower = file.name.toLowerCase();
+    if (
+      /\.(?:jpg|jpeg|png|webp|gif|svg|json|txt|md|srt|vtt)$/i.test(lower) ||
+      isContactSheetFilename(file.name, getRelativePath(file))
+    ) {
+      continue;
+    }
+    const strippedPart = cleanTitleCandidate(file.name)
+      .replace(/[-_ ]*(?:part|rec|clip)\s*\d+\b/gi, '')
+      .replace(/[-_ ]*mobile\b/gi, '')
+      .trim();
+    if (!isGenericAssetFilename(strippedPart)) {
+      return strippedPart;
+    }
+  }
   return null;
 }
 
-export function classifyImportedFiles(files: File[]): ClassifiedFolderImport {
-  const videoFiles: File[] = [];
-  let pdfFile: File | null = null;
-  const topicImageFiles: File[] = [];
+function scoreTranscriptCandidatePriority(fileName: string): number {
+  const lower = fileName.toLowerCase();
+  let score = 0;
+  if (lower.includes('combined')) score += 100;
+  if (lower.includes('english draft') || lower.includes('english_draft')) score += 60;
+  if (lower.includes('transcript')) score += 50;
+  if (lower.includes('recording review')) score += 45;
+  if (lower.includes('translation') || lower.includes('translat')) score += 35;
+  if (lower.includes('urdu')) score += 25;
+  if (lower.includes('draft')) score += 15;
+  if (lower.includes('detailed') || lower.includes('study note')) score -= 60;
+  return score;
+}
+
+function scoreNotesCandidatePriority(fileName: string): number {
+  const lower = fileName.toLowerCase();
+  let score = 0;
+  if (lower.includes('detailed') && lower.includes('note')) score += 100;
+  if (lower.includes('study note')) score += 80;
+  if (lower.includes('note')) score += 50;
+  if (lower.includes('summary') || lower.includes('rule')) score += 30;
+  if (lower.includes('translat') || lower.includes('transcript') || lower.includes('draft')) {
+    score -= 50;
+  }
+  return score;
+}
+
+function isPrimaryTranscriptFilename(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.includes('translat') ||
+    lower.includes('transcript') ||
+    lower.includes('draft') ||
+    lower.includes('urdu') ||
+    lower.includes('recording review')
+  );
+}
+
+function isNotesFilename(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.includes('note') ||
+    lower.includes('study') ||
+    lower.includes('detail') ||
+    lower.includes('rule') ||
+    lower.includes('summary')
+  );
+}
+
+function resolveTextFileCandidates(
+  entries: Array<{ file: File; relPath: string }>,
+  roleOverrides?: Record<string, TextImportRoleChoice>,
+): {
+  candidateTextFiles: CandidateTextFileEntry[];
+  detailedNotesFile: File | null;
+  translationDraftFile: File | null;
+  textAuditEntries: ImportedFileAuditEntry[];
+} {
+  if (entries.length === 0) {
+    return {
+      candidateTextFiles: [],
+      detailedNotesFile: null,
+      translationDraftFile: null,
+      textAuditEntries: [],
+    };
+  }
+
   let detailedNotesFile: File | null = null;
   let translationDraftFile: File | null = null;
+  const assignedMap = new Map<string, { role: TextImportRoleChoice; reason: string }>();
+
+  if (roleOverrides && Object.keys(roleOverrides).length > 0) {
+    let chosenTranscriptKey: string | null = null;
+    let chosenNotesKey: string | null = null;
+
+    for (const item of entries) {
+      const key = item.relPath || item.file.name;
+      const requested = roleOverrides[key] ?? roleOverrides[item.file.name] ?? 'skip';
+      if (requested === 'transcript' && !chosenTranscriptKey) {
+        chosenTranscriptKey = key;
+        translationDraftFile = item.file;
+        assignedMap.set(key, {
+          role: 'transcript',
+          reason: 'Selected by operator as Primary Transcript (working draft).',
+        });
+      } else if (requested === 'notes' && !chosenNotesKey) {
+        chosenNotesKey = key;
+        detailedNotesFile = item.file;
+        assignedMap.set(key, {
+          role: 'notes',
+          reason: 'Selected by operator as Detailed Study Notes.',
+        });
+      } else if (requested === 'transcript' && chosenTranscriptKey) {
+        assignedMap.set(key, {
+          role: 'skip',
+          reason: `Skipped because another file already holds the Primary Transcript role.`,
+        });
+      } else if (requested === 'notes' && chosenNotesKey) {
+        assignedMap.set(key, {
+          role: 'skip',
+          reason: `Skipped because another file already holds the Detailed Study Notes role.`,
+        });
+      } else {
+        assignedMap.set(key, {
+          role: 'skip',
+          reason: 'Skipped by operator selection.',
+        });
+      }
+    }
+  } else {
+    // Automatic assignment: keep Detailed Study Notes separate from Primary Transcript,
+    // and mark extra draft/note files as 'skip' so multiple transcripts can be chosen explicitly.
+    const sortedByNotes = [...entries].sort(
+      (a, b) => scoreNotesCandidatePriority(b.file.name) - scoreNotesCandidatePriority(a.file.name),
+    );
+    const explicitNotes = sortedByNotes.find(
+      (e) => isNotesFilename(e.file.name) && !isPrimaryTranscriptFilename(e.file.name),
+    );
+    const notesChoice =
+      explicitNotes ??
+      sortedByNotes.find((e) => !isPrimaryTranscriptFilename(e.file.name));
+
+    if (notesChoice) {
+      detailedNotesFile = notesChoice.file;
+      assignedMap.set(notesChoice.relPath || notesChoice.file.name, {
+        role: 'notes',
+        reason: isNotesFilename(notesChoice.file.name)
+          ? 'Recognized as structured lecture Detailed Study Notes.'
+          : 'Recognized as lecture study notes text.',
+      });
+    }
+
+    const remainingForTranscript = entries
+      .filter((e) => e.file !== detailedNotesFile)
+      .sort(
+        (a, b) =>
+          scoreTranscriptCandidatePriority(b.file.name) -
+          scoreTranscriptCandidatePriority(a.file.name),
+      );
+
+    const transcriptChoice =
+      remainingForTranscript.find((e) => isPrimaryTranscriptFilename(e.file.name)) ??
+      remainingForTranscript[0];
+
+    if (transcriptChoice) {
+      translationDraftFile = transcriptChoice.file;
+      assignedMap.set(transcriptChoice.relPath || transcriptChoice.file.name, {
+        role: 'transcript',
+        reason:
+          transcriptChoice.file.name.toLowerCase().includes('combined')
+            ? 'Recognized as Primary Combined English Transcript (preserves Part headings & Whisper timestamps; unverified draft).'
+            : isPrimaryTranscriptFilename(transcriptChoice.file.name)
+              ? 'Recognized as Primary Transcript (unverified translated draft).'
+              : 'Assigned as Primary Transcript.',
+      });
+    }
+
+    for (const item of entries) {
+      const key = item.relPath || item.file.name;
+      if (assignedMap.has(key)) continue;
+      if (translationDraftFile) {
+        assignedMap.set(key, {
+          role: 'skip',
+          reason: `Skipped automatically because "${translationDraftFile.name}" was selected as Primary Transcript. Use the text-role chooser if you want this file as Transcript or Study Notes.`,
+        });
+      } else {
+        assignedMap.set(key, {
+          role: 'skip',
+          reason: 'Skipped extra text file (use the text-role chooser to assign it).',
+        });
+      }
+    }
+  }
+
+  const candidateTextFiles: CandidateTextFileEntry[] = entries.map((item) => {
+    const key = item.relPath || item.file.name;
+    const assigned = assignedMap.get(key) ?? {
+      role: 'skip' as TextImportRoleChoice,
+      reason: 'Skipped.',
+    };
+    return {
+      file: item.file,
+      fileName: item.file.name,
+      relativePath: item.relPath,
+      assignedRole: assigned.role,
+      autoReason: assigned.reason,
+    };
+  });
+
+  const textAuditEntries: ImportedFileAuditEntry[] = candidateTextFiles.map((c) => ({
+    fileName: c.fileName,
+    relativePath: c.relativePath,
+    disposition: c.assignedRole === 'skip' ? 'skipped' : 'recognized',
+    assignedRole:
+      c.assignedRole === 'transcript'
+        ? 'Primary Transcript (unverified draft)'
+        : c.assignedRole === 'notes'
+          ? 'Detailed Study Notes'
+          : 'Skipped text file',
+    reason: c.autoReason,
+  }));
+
+  return {
+    candidateTextFiles,
+    detailedNotesFile,
+    translationDraftFile,
+    textAuditEntries,
+  };
+}
+
+export function reclassifyImportedTextFiles(
+  classified: ClassifiedFolderImport,
+  roleOverrides: Record<string, TextImportRoleChoice>,
+): ClassifiedFolderImport {
+  const candidates = classified.candidateTextFiles ?? [];
+  if (candidates.length === 0) return classified;
+
+  const {
+    candidateTextFiles,
+    detailedNotesFile,
+    translationDraftFile,
+    textAuditEntries,
+  } = resolveTextFileCandidates(
+    candidates.map((c) => ({ file: c.file, relPath: c.relativePath })),
+    roleOverrides,
+  );
+
+  const textFileSet = new Set(candidates.map((c) => c.relativePath));
+  const nonTextAudit = classified.fileAudit.filter(
+    (entry) => !textFileSet.has(entry.relativePath),
+  );
+
+  return {
+    ...classified,
+    detailedNotesFile,
+    translationDraftFile,
+    candidateTextFiles,
+    fileAudit: [...nonTextAudit, ...textAuditEntries],
+  };
+}
+
+export function classifyImportedFiles(
+  files: File[],
+  forcedTarget?: 'lecture' | ReferenceCollectionId,
+): ClassifiedFolderImport {
+  const videoFiles: File[] = [];
+  let pdfFile: File | null = null;
+  const pdfFiles: File[] = [];
+  const topicImageFiles: File[] = [];
+  const contactSheetFiles: File[] = [];
   let studyIndexFile: File | null = null;
+  const textCandidateEntries: Array<{ file: File; relPath: string }> = [];
+  const unsupportedSubtitleFiles: NonNullable<
+    ClassifiedFolderImport['unsupportedSubtitleFiles']
+  > = [];
   const unrecognizedFiles: File[] = [];
+  const fileAudit: ImportedFileAuditEntry[] = [];
 
   const candidateNames: string[] = [];
-  const validFiles = files.filter((f) => !isIgnoredSystemFile(f));
+  const validFiles: File[] = [];
+
+  for (const file of files) {
+    const relPath = getRelativePath(file);
+    if (isIgnoredSystemFile(file)) {
+      fileAudit.push({
+        fileName: file.name,
+        relativePath: relPath,
+        disposition: 'ignored',
+        assignedRole: 'System metadata',
+        reason: 'Ignored macOS/Windows system metadata file automatically.',
+      });
+      continue;
+    }
+    validFiles.push(file);
+    candidateNames.push(relPath);
+  }
+
+  const targetCollection =
+    forcedTarget ?? detectReferenceCollectionTarget(candidateNames);
+  const isReferenceCollection =
+    targetCollection === 'plan-z' || targetCollection === 'shared-course';
 
   for (const file of validFiles) {
     const relPath = getRelativePath(file);
-    candidateNames.push(relPath);
     const lower = file.name.toLowerCase();
 
     if (
@@ -177,12 +528,54 @@ export function classifyImportedFiles(files: File[]): ClassifiedFolderImport {
       lower.endsWith('.mov') ||
       lower.endsWith('.m4v')
     ) {
-      videoFiles.push(file);
+      if (isReferenceCollection) {
+        unrecognizedFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'skipped',
+          assignedRole: 'Video in reference folder',
+          reason:
+            'Skipped video file inside a reference-set import; import videos inside a Lecture 01–18 folder instead.',
+        });
+      } else {
+        videoFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'recognized',
+          assignedRole: 'Video recording',
+          reason: 'Recognized as lecture video recording.',
+        });
+      }
       continue;
     }
 
     if (lower.endsWith('.pdf')) {
-      if (!pdfFile) pdfFile = file;
+      if (isReferenceCollection || !pdfFile) {
+        if (!pdfFile) pdfFile = file;
+        pdfFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'recognized',
+          assignedRole: isReferenceCollection
+            ? 'Reference PDF / handout'
+            : 'Illustrated PDF guide',
+          reason: isReferenceCollection
+            ? 'Recognized as PDF handout / reference sheet.'
+            : 'Recognized as illustrated lecture PDF guide.',
+        });
+      } else {
+        unrecognizedFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'rejected',
+          assignedRole: 'Duplicate PDF (not loaded)',
+          reason: `Rejected because "${pdfFile.name}" was already assigned as the PDF guide for this lecture.`,
+        });
+      }
       continue;
     }
 
@@ -192,66 +585,197 @@ export function classifyImportedFiles(files: File[]): ClassifiedFolderImport {
       lower.endsWith('.png') ||
       lower.endsWith('.webp')
     ) {
-      topicImageFiles.push(file);
+      const isFibPhoto = /\bfib[\s_-]*photo/i.test(`${file.name} ${relPath}`);
+      if (!isReferenceCollection && !isFibPhoto && isContactSheetFilename(file.name, relPath)) {
+        contactSheetFiles.push(file);
+        unrecognizedFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'rejected',
+          assignedRole: 'Contact sheet / overview grid (excluded)',
+          reason:
+            'Rejected from topic picture cards and lecture title detection because filename is a contact sheet / thumbnail grid rather than an individual topic diagram.',
+        });
+      } else {
+        topicImageFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'recognized',
+          assignedRole: isReferenceCollection
+            ? 'Reference screenshot / visual card'
+            : isFibPhoto
+              ? 'Lecture 15 Fib reference frame'
+              : 'Topic picture frame',
+          reason: isReferenceCollection
+            ? 'Recognized as reference screenshot / visual question card.'
+            : isFibPhoto
+              ? 'Recognized as Lecture 15 Fibonacci reference frame (saved locally in browser).'
+              : 'Recognized as an individual topic diagram / frame image.',
+        });
+      }
       continue;
     }
 
     if (lower.endsWith('.json')) {
+      if (isReferenceCollection) {
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'recognized',
+          assignedRole: 'Reference manifest JSON',
+          reason: 'Recognized as reference set JSON file.',
+        });
+        continue;
+      }
       const isIgnoredConfigJson =
         /^(?:package|package-lock|tsconfig|eslint|prettier|vite)/i.test(lower);
-      if (!isIgnoredConfigJson) {
-        if (lower === 'index.json') {
+      const looksLikeIndex =
+        lower === 'index.json' ||
+        lower === 'media-index.json' ||
+        lower === 'media_index.json' ||
+        lower.includes('index') ||
+        lower.includes('media') ||
+        lower.includes('study') ||
+        lower.includes('lecture') ||
+        lower.includes('catalog') ||
+        lower.includes('manifest');
+
+      if (isIgnoredConfigJson) {
+        unrecognizedFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'rejected',
+          assignedRole: 'Workspace config JSON',
+          reason: 'Rejected because filename matches workspace build configuration rather than a lecture index.',
+        });
+      } else if (looksLikeIndex) {
+        const isPrimaryName =
+          lower === 'index.json' ||
+          lower === 'media-index.json' ||
+          lower === 'media_index.json';
+        if (!studyIndexFile) {
           studyIndexFile = file;
+          fileAudit.push({
+            fileName: file.name,
+            relativePath: relPath,
+            disposition: 'recognized',
+            assignedRole: 'Study / media index JSON',
+            reason: 'Recognized as lecture study / media index file (pending JSON schema validation).',
+          });
         } else if (
-          !studyIndexFile &&
-          (lower.includes('index') ||
-            lower.includes('study') ||
-            lower.includes('lecture'))
+          isPrimaryName &&
+          studyIndexFile.name.toLowerCase() !== 'index.json'
         ) {
+          const prevName = studyIndexFile.name;
+          const prevAudit = fileAudit.find(
+            (a) => a.fileName === prevName && a.disposition === 'recognized',
+          );
+          if (prevAudit) {
+            prevAudit.disposition = 'rejected';
+            prevAudit.assignedRole = 'Superseded JSON file';
+            prevAudit.reason = `Rejected because "${file.name}" takes precedence as primary lecture index.`;
+          }
+          unrecognizedFiles.push(studyIndexFile);
           studyIndexFile = file;
+          fileAudit.push({
+            fileName: file.name,
+            relativePath: relPath,
+            disposition: 'recognized',
+            assignedRole: 'Study / media index JSON',
+            reason: 'Recognized as primary lecture study / media index file.',
+          });
         } else {
           unrecognizedFiles.push(file);
+          fileAudit.push({
+            fileName: file.name,
+            relativePath: relPath,
+            disposition: 'rejected',
+            assignedRole: 'Extra index JSON (not loaded)',
+            reason: `Rejected because "${studyIndexFile.name}" was already assigned as the lecture index.`,
+          });
         }
       } else {
         unrecognizedFiles.push(file);
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'rejected',
+          assignedRole: 'Unrecognized JSON',
+          reason:
+            'Rejected because JSON filename does not indicate a study or media index (expected index.json, media-index.json, or *study*/*.lecture*.json).',
+        });
       }
       continue;
     }
 
     if (lower.endsWith('.txt') || lower.endsWith('.md')) {
-      if (
-        lower.includes('translat') ||
-        lower.includes('transcript') ||
-        lower.includes('draft') ||
-        lower.includes('urdu')
-      ) {
-        if (!translationDraftFile) {
-          translationDraftFile = file;
-        } else if (!detailedNotesFile) {
-          detailedNotesFile = file;
-        }
-      } else if (
-        lower.includes('note') ||
-        lower.includes('study') ||
-        lower.includes('detail') ||
-        lower.includes('rule')
-      ) {
-        if (!detailedNotesFile) {
-          detailedNotesFile = file;
-        } else if (!translationDraftFile) {
-          translationDraftFile = file;
-        }
-      } else if (!detailedNotesFile) {
-        detailedNotesFile = file;
-      } else if (!translationDraftFile) {
-        translationDraftFile = file;
+      if (isReferenceCollection) {
+        textCandidateEntries.push({ file, relPath });
+        fileAudit.push({
+          fileName: file.name,
+          relativePath: relPath,
+          disposition: 'recognized',
+          assignedRole: 'Reference text / notes',
+          reason: 'Recognized as reference text sheet or notes.',
+        });
       } else {
-        unrecognizedFiles.push(file);
+        textCandidateEntries.push({ file, relPath });
       }
       continue;
     }
 
+    if (lower.endsWith('.srt') || lower.endsWith('.vtt')) {
+      const ext = lower.slice(lower.lastIndexOf('.'));
+      const subReason = `Unsupported subtitle file (${ext}): MS Study Desk does not parse ${ext} files directly. Choose the matching .txt English transcript (for example "English draft.txt" or "Combined English transcript.txt").`;
+      unrecognizedFiles.push(file);
+      unsupportedSubtitleFiles.push({
+        name: file.name,
+        relativePath: relPath,
+        ext,
+        reason: subReason,
+      });
+      fileAudit.push({
+        fileName: file.name,
+        relativePath: relPath,
+        disposition: 'rejected',
+        assignedRole: `Unsupported subtitle (${ext})`,
+        reason: subReason,
+      });
+      continue;
+    }
+
     unrecognizedFiles.push(file);
+    const ext = lower.includes('.') ? lower.slice(lower.lastIndexOf('.')) : '(none)';
+    fileAudit.push({
+      fileName: file.name,
+      relativePath: relPath,
+      disposition: 'rejected',
+      assignedRole: `Unsupported file (${ext})`,
+      reason: `Rejected: unsupported file extension (${ext}) for import.`,
+    });
+  }
+
+  let detailedNotesFile: File | null = null;
+  let translationDraftFile: File | null = null;
+  let candidateTextFiles: CandidateTextFileEntry[] = [];
+
+  if (!isReferenceCollection && textCandidateEntries.length > 0) {
+    const resolved = resolveTextFileCandidates(textCandidateEntries);
+    candidateTextFiles = resolved.candidateTextFiles;
+    detailedNotesFile = resolved.detailedNotesFile;
+    translationDraftFile = resolved.translationDraftFile;
+    fileAudit.push(...resolved.textAuditEntries);
+  } else if (isReferenceCollection && textCandidateEntries.length > 0) {
+    candidateTextFiles = textCandidateEntries.map((item) => ({
+      file: item.file,
+      fileName: item.file.name,
+      relativePath: item.relPath,
+      assignedRole: 'notes',
+      autoReason: 'Reference text document.',
+    }));
   }
 
   videoFiles.sort((a, b) =>
@@ -268,39 +792,348 @@ export function classifyImportedFiles(files: File[]): ClassifiedFolderImport {
     }),
   );
 
-  const detectedLectureNumber = extractLectureNumberFromNames(candidateNames);
-  const detectedLectureTitle = extractLectureTitleFromFilenames(validFiles);
+  const detectedLectureNumber = isReferenceCollection
+    ? null
+    : extractLectureNumberFromNames(candidateNames);
+  const detectedLectureTitle = isReferenceCollection
+    ? null
+    : extractLectureTitleFromFilenames(validFiles) ??
+      (detectedLectureNumber
+        ? VERIFIED_LECTURE_METADATA[detectedLectureNumber]?.title ?? null
+        : null);
 
   return {
+    targetCollection,
     detectedLectureNumber,
     detectedLectureTitle,
     videoFile: videoFiles[0] ?? null,
     videoFiles,
     pdfFile,
+    ...(pdfFiles.length > 0 ? { pdfFiles } : {}),
     topicImageFiles,
+    ...(contactSheetFiles.length > 0 ? { contactSheetFiles } : {}),
     detailedNotesFile,
     translationDraftFile,
     studyIndexFile,
+    ...(candidateTextFiles.length > 0 ? { candidateTextFiles } : {}),
+    ...(unsupportedSubtitleFiles.length > 0 ? { unsupportedSubtitleFiles } : {}),
     unrecognizedFiles,
+    fileAudit,
   };
 }
 
-export function parseTranslationDraftLines(rawText: string): TranslationLine[] {
+export function validateClassifiedStudyIndex(
+  classified: ClassifiedFolderImport,
+  rawJson: string | null,
+): ClassifiedFolderImport {
+  if (!classified.studyIndexFile) return classified;
+  const idxFile = classified.studyIndexFile;
+  const relPath = getRelativePath(idxFile);
+
+  let rejectReason: string | null = null;
+  let parsedDoc: StudyIndexDocument | null = null;
+
+  if (!rawJson || !rawJson.trim()) {
+    rejectReason = 'Rejected: index JSON file is empty.';
+  } else {
+    try {
+      JSON.parse(rawJson);
+      parsedDoc = parseStudyIndexJson(rawJson);
+      if (!parsedDoc) {
+        rejectReason =
+          'Rejected: JSON does not contain recognizable topicCards/cards or recordings/parts/segments media-index entries.';
+      }
+    } catch {
+      rejectReason = 'Rejected: malformed JSON syntax — could not parse index file.';
+    }
+  }
+
+  if (rejectReason || !parsedDoc) {
+    const nextAudit = classified.fileAudit.map((entry) =>
+      entry.fileName === idxFile.name && entry.relativePath === relPath
+        ? {
+            ...entry,
+            disposition: 'rejected' as const,
+            assignedRole: 'Invalid / unsupported JSON index',
+            reason: rejectReason ?? 'Rejected: unrecognized index schema.',
+          }
+        : entry,
+    );
+    const nextUnrecognized = classified.unrecognizedFiles.some(
+      (f) => f.name === idxFile.name,
+    )
+      ? classified.unrecognizedFiles
+      : [...classified.unrecognizedFiles, idxFile];
+    return {
+      ...classified,
+      studyIndexFile: null,
+      unrecognizedFiles: nextUnrecognized,
+      fileAudit: nextAudit,
+    };
+  }
+
+  const nextAudit = classified.fileAudit.map((entry) =>
+    entry.fileName === idxFile.name && entry.relativePath === relPath
+      ? {
+          ...entry,
+          disposition: 'recognized' as const,
+          assignedRole:
+            parsedDoc.recordings && parsedDoc.recordings.length > 0
+              ? 'Study & media index JSON'
+              : 'Study index JSON',
+          reason: `Validated ${parsedDoc.topicCards.length} topic/segment entry(ies)${
+            parsedDoc.recordings && parsedDoc.recordings.length > 0
+              ? ` across ${parsedDoc.recordings.length} recording part(s)`
+              : ''
+          }.`,
+        }
+      : entry,
+  );
+
+  const cleanDocTitle =
+    parsedDoc.title && !isNonTitleAssetString(parsedDoc.title)
+      ? parsedDoc.title
+      : null;
+
+  return {
+    ...classified,
+    detectedLectureNumber:
+      classified.detectedLectureNumber ?? parsedDoc.lectureNumber ?? null,
+    detectedLectureTitle: cleanDocTitle ?? classified.detectedLectureTitle,
+    fileAudit: nextAudit,
+  };
+}
+
+function matchRecordingNameFromMarker(
+  markerText: string,
+  recordings: RecordingAsset[] = [],
+): string | undefined {
+  if (!markerText.trim()) return undefined;
+  const lowerMarker = markerText.toLowerCase();
+
+  // 1. Direct filename match inside marker text when recordings are loaded
+  const byExact = recordings.find((r) =>
+    lowerMarker.includes(r.name.toLowerCase()),
+  );
+  if (byExact) return byExact.name;
+
+  // 2. Match explicit Part N / Recording N / REC-N against loaded recordings
+  const partMatch = lowerMarker.match(
+    /\b(?:part|recording|rec|clip|video|segment)\s*[-_#:.]?\s*0*(\d{1,2})\b/i,
+  );
+  if (partMatch && recordings.length > 0) {
+    const partNum = Number.parseInt(partMatch[1], 10);
+    const byPartName = recordings.find((r) =>
+      new RegExp(`(?:part|rec|clip|p)\\s*[-_ ]*0*${partNum}(?!\\d)`, 'i').test(
+        r.name,
+      ),
+    );
+    if (byPartName) return byPartName.name;
+    if (partNum >= 1 && partNum <= recordings.length) {
+      return recordings[partNum - 1].name;
+    }
+  }
+
+  // 3. Even when MP4s are not loaded yet, capture an explicit ".mp4/.mov/.webm" header line
+  const mp4Match = markerText.match(/([^\s|\\/]+\.(?:mp4|mov|webm|m4v))\b/i);
+  if (mp4Match) {
+    return mp4Match[1].trim();
+  }
+
+  return undefined;
+}
+
+function extractPartLabelFromHeader(trimmed: string): string | undefined {
+  const bracketPart = trimmed.match(/\[(?:part|recording|rec)\s*0*(\d{1,2})\]/i);
+  if (bracketPart) {
+    return `Part ${Number.parseInt(bracketPart[1], 10)}`;
+  }
+  const headingPart = trimmed.match(
+    /^(?:#+|=+|-+|\()?\s*(?:part|recording)\s*0*(\d{1,2})\b/i,
+  );
+  if (headingPart && trimmed.length <= 120 && !/\d{1,2}:[0-5]\d\.\d{3}/.test(trimmed)) {
+    return `Part ${Number.parseInt(headingPart[1], 10)}`;
+  }
+  return undefined;
+}
+
+function isWhisperPreambleLine(trimmed: string): boolean {
+  if (/^Local Whisper\b/i.test(trimmed)) return true;
+  if (/^Times (?:are|refer to)\b/i.test(trimmed)) return true;
+  if (/^Video\s+\d{1,2}:[0-5]\d(?::[0-5]\d)?(?:\.\d{1,3})?\s*\|/i.test(trimmed)) return true;
+  if (/^Urdu-English speech\b/i.test(trimmed)) return true;
+  if (/^={3,}$|^-{3,}$/.test(trimmed)) return true;
+  if (
+    /^Lecture\s+0?\d{1,2}\s*(?:\||—|–|-)\s*/i.test(trimmed) &&
+    !/\d{1,2}:[0-5]\d/.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function parseTranslationDraftLines(
+  rawText: string,
+  recordings: RecordingAsset[] = [],
+): TranslationLine[] {
   const lines = rawText.split(/\r?\n/);
   const parsed: TranslationLine[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = trimmed.match(
-      /^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?(?:\s*[—–\-:|]|\s+)\s*(.+)$/,
+  let currentRecordingName: string | undefined = undefined;
+  let currentPartLabel: string | undefined = undefined;
+  let pendingTimestamp: string | null = null;
+  let pendingRecName: string | undefined = undefined;
+  let pendingPartLabel: string | undefined = undefined;
+
+  const detectSectionSwitch = (
+    trimmed: string,
+  ): { recordingName?: string; partLabel?: string } | null => {
+    const partLabel = extractPartLabelFromHeader(trimmed);
+    const matchedRec = matchRecordingNameFromMarker(trimmed, recordings);
+    const isStandaloneRecFile = /\.(?:mp4|mov|webm|m4v)$/i.test(trimmed);
+    const looksLikeHeading =
+      Boolean(partLabel) ||
+      isStandaloneRecFile ||
+      (/^(?:#+|=+|-+|\[|\()?(?:part|recording|rec|video|section|clip)\b/i.test(
+        trimmed,
+      ) &&
+        Boolean(matchedRec)) ||
+      (recordings.some((r) => trimmed.toLowerCase() === r.name.toLowerCase())) ||
+      (Boolean(matchedRec) && trimmed.length <= 96 && !/\d{1,2}:[0-5]\d/.test(trimmed));
+
+    if (!looksLikeHeading) return null;
+    return {
+      ...(matchedRec ? { recordingName: matchedRec } : {}),
+      ...(partLabel ? { partLabel } : {}),
+    };
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      pendingTimestamp = null;
+      pendingRecName = undefined;
+      pendingPartLabel = undefined;
+      continue;
+    }
+
+    const sectionSwitch = detectSectionSwitch(trimmed);
+    if (sectionSwitch) {
+      if (sectionSwitch.partLabel) {
+        currentPartLabel = sectionSwitch.partLabel;
+      }
+      if (sectionSwitch.recordingName) {
+        currentRecordingName = sectionSwitch.recordingName;
+      }
+      pendingTimestamp = null;
+      pendingRecName = currentRecordingName;
+      pendingPartLabel = currentPartLabel;
+      if (!/^\[\d{1,2}:[0-5]\d/.test(trimmed) && !/^\d{1,2}:[0-5]\d/.test(trimmed)) {
+        continue;
+      }
+    }
+
+    if (isWhisperPreambleLine(trimmed)) {
+      continue;
+    }
+
+    // Strip optional leading bullet or "[Part N]" prefix while capturing part tag
+    let working = trimmed.replace(/^[-*•]\s*/, '');
+    let lineRec = currentRecordingName;
+    let linePart = currentPartLabel;
+    const prefixPartMatch = working.match(
+      /^\[([^\]]*(?:part|recording|rec|\.mp4|\.mov|\.webm)[^\]]*)\]\s*(.+)$/i,
+    );
+    if (prefixPartMatch) {
+      lineRec =
+        matchRecordingNameFromMarker(prefixPartMatch[1], recordings) ?? lineRec;
+      linePart =
+        extractPartLabelFromHeader(`[${prefixPartMatch[1]}]`) ?? linePart;
+      working = prefixPartMatch[2].trim();
+    }
+
+    const normalizeParsedTs = (rawTs: string): string =>
+      /^00:([0-5]\d:[0-5]\d)$/.test(rawTs) ? rawTs.slice(3) : rawTs;
+
+    // Standalone timestamp line (supports Whisper .mmm ranges like "[00:00:05.680 - 00:00:29.060]")
+    const standaloneTs = working.match(
+      /^[\[(]?(\d{1,2}:[0-5]\d(?::[0-5]\d)?)(?:\.\d{1,3})?(?:\s*[-–—]\s*\d{1,2}:[0-5]\d(?::[0-5]\d)?(?:\.\d{1,3})?)?[\])|:\s]*$/,
+    );
+    if (standaloneTs) {
+      pendingTimestamp = normalizeParsedTs(standaloneTs[1]);
+      pendingRecName = lineRec;
+      pendingPartLabel = linePart;
+      continue;
+    }
+
+    // Timestamped line: "[00:00:05.680 - 00:00:29.060] text", "01:15 text", "[01:15] text", "01:15 - 02:00 | text"
+    const match = working.match(
+      /^[\[(]?(\d{1,2}:[0-5]\d(?::[0-5]\d)?)(?:\.\d{1,3})?(?:\s*[-–—]\s*\d{1,2}:[0-5]\d(?::[0-5]\d)?(?:\.\d{1,3})?)?[\])]?(?:\s*[—–\-:|]|\s+)\s*(.+)$/,
     );
     if (match) {
+      const text = match[2].trim();
+      const inlineRec = matchRecordingNameFromMarker(working, recordings) ?? lineRec;
+      if (text) {
+        parsed.push({
+          timestamp: normalizeParsedTs(match[1]),
+          text,
+          timestampVerified: true,
+          ...(inlineRec ? { recordingName: inlineRec } : {}),
+          ...(linePart ? { partLabel: linePart } : {}),
+        });
+      }
+      pendingTimestamp = null;
+      continue;
+    }
+
+    // Line immediately following a standalone timestamp line
+    if (pendingTimestamp) {
       parsed.push({
-        timestamp: match[1],
-        text: match[2].trim(),
+        timestamp: pendingTimestamp,
+        text: working,
+        timestampVerified: true,
+        ...(pendingRecName ? { recordingName: pendingRecName } : {}),
+        ...(pendingPartLabel ? { partLabel: pendingPartLabel } : {}),
+      });
+      pendingTimestamp = null;
+      continue;
+    }
+  }
+
+  // Fallback for unverified transcripts that contain readable review lines without leading timestamps
+  if (parsed.length === 0) {
+    let fallbackRec: string | undefined = undefined;
+    let fallbackPart: string | undefined = undefined;
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || isWhisperPreambleLine(trimmed)) continue;
+      if (
+        /^(?:lecture|recording review|unverified transcript)\b/i.test(trimmed) &&
+        trimmed.length < 72 &&
+        !/[.?!]/.test(trimmed)
+      ) {
+        const headerRec = matchRecordingNameFromMarker(trimmed, recordings);
+        const headerPart = extractPartLabelFromHeader(trimmed);
+        if (headerRec) fallbackRec = headerRec;
+        if (headerPart) fallbackPart = headerPart;
+        continue;
+      }
+      const sectionSwitch = detectSectionSwitch(trimmed);
+      if (sectionSwitch) {
+        if (sectionSwitch.recordingName) fallbackRec = sectionSwitch.recordingName;
+        if (sectionSwitch.partLabel) fallbackPart = sectionSwitch.partLabel;
+        continue;
+      }
+      const inlineTs = trimmed.match(/\b(\d{1,2}:[0-5]\d(?::[0-5]\d)?)\b/);
+      parsed.push({
+        timestamp: inlineTs ? inlineTs[1] : '',
+        timestampVerified: Boolean(inlineTs),
+        text: trimmed.replace(/^[-*•]\s*/, ''),
+        ...(fallbackRec ? { recordingName: fallbackRec } : {}),
+        ...(fallbackPart ? { partLabel: fallbackPart } : {}),
       });
     }
   }
+
   return parsed;
 }
 
@@ -678,6 +1511,10 @@ function mergeVerifiedMetadataIntoTopicBlocks(
 
     return {
       ...block,
+      timestamp: matchingMetaTopic.timestamp,
+      ...(matchingMetaTopic.endTimestamp && !block.endTimestamp
+        ? { endTimestamp: matchingMetaTopic.endTimestamp }
+        : {}),
       title: matchingMetaTopic.title,
       body: nextBody || matchingMetaTopic.summary,
       moments: updatedMoments,
@@ -903,13 +1740,104 @@ function resolveIndexTimestamp(
   return undefined;
 }
 
-function resolveRecordingNameFromItem(item: Record<string, unknown>): string | undefined {
-  const keys = ['recordingName', 'recording', 'videoFile', 'videoName', 'part'] as const;
+function resolveRecordingNameFromItem(
+  item: Record<string, unknown>,
+  recordings: Array<{ id?: string; name: string }> = [],
+): string | undefined {
+  const keys = [
+    'recordingName',
+    'recording',
+    'videoFile',
+    'videoName',
+    'fileName',
+    'filename',
+    'file',
+    'part',
+  ] as const;
   for (const k of keys) {
     const v = item[k];
-    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'string' && v.trim()) {
+      const trimmed = v.trim();
+      const matched =
+        recordings.find((r) => r.name.toLowerCase() === trimmed.toLowerCase()) ??
+        recordings.find((r) => r.id?.toLowerCase() === trimmed.toLowerCase());
+      return matched?.name ?? trimmed;
+    }
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 1) {
+      const idx = Math.floor(v) - 1;
+      if (recordings[idx]) return recordings[idx].name;
+    }
+  }
+  const partIdxVal = item.partIndex ?? item.recordingIndex;
+  if (typeof partIdxVal === 'number' && Number.isFinite(partIdxVal) && partIdxVal >= 1) {
+    const rec = recordings[Math.floor(partIdxVal) - 1];
+    if (rec) return rec.name;
   }
   return undefined;
+}
+
+function parseMediaIndexRecordingList(
+  parsed: Record<string, unknown>,
+): Array<{
+  id?: string;
+  name: string;
+  durationSeconds?: number;
+  durationLabel?: string;
+  rawItem: Record<string, unknown>;
+}> {
+  const rawArr = Array.isArray(parsed.recordings)
+    ? parsed.recordings
+    : Array.isArray(parsed.parts)
+      ? parsed.parts
+      : Array.isArray(parsed.videos)
+        ? parsed.videos
+        : Array.isArray(parsed.files)
+          ? parsed.files
+          : Array.isArray(parsed.media)
+            ? parsed.media
+            : [];
+  const results: Array<{
+    id?: string;
+    name: string;
+    durationSeconds?: number;
+    durationLabel?: string;
+    rawItem: Record<string, unknown>;
+  }> = [];
+  for (const entry of rawArr) {
+    if (typeof entry === 'string' && entry.trim()) {
+      results.push({ name: entry.trim(), rawItem: { name: entry.trim() } });
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const r = entry as Record<string, unknown>;
+    const rawName =
+      (typeof r.name === 'string' && r.name.trim()) ||
+      (typeof r.fileName === 'string' && r.fileName.trim()) ||
+      (typeof r.filename === 'string' && r.filename.trim()) ||
+      (typeof r.file === 'string' && r.file.trim()) ||
+      (typeof r.path === 'string' && r.path.split('/').pop()?.trim()) ||
+      '';
+    if (!rawName) continue;
+    const durSec =
+      parseFiniteSeconds(r.durationSeconds) ??
+      parseFiniteSeconds(r.duration_seconds) ??
+      parseFiniteSeconds(r.lengthSeconds);
+    const durLabel =
+      (typeof r.durationLabel === 'string' && r.durationLabel.trim()) ||
+      (typeof r.duration === 'string' && isValidFormattedTimestamp(r.duration)
+        ? r.duration.trim()
+        : durSec !== undefined
+          ? formatTimestamp(Math.round(durSec))
+          : undefined);
+    results.push({
+      ...(typeof r.id === 'string' && r.id.trim() ? { id: r.id.trim() } : {}),
+      name: rawName,
+      ...(durSec !== undefined ? { durationSeconds: durSec } : {}),
+      ...(durLabel ? { durationLabel: durLabel } : {}),
+      rawItem: r,
+    });
+  }
+  return results;
 }
 
 export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null {
@@ -918,27 +1846,131 @@ export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null 
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return null;
 
-    const rawCards = Array.isArray(parsed.topicCards)
-      ? parsed.topicCards
+    const mediaRecItems = parseMediaIndexRecordingList(parsed);
+    const recordings =
+      mediaRecItems.length > 0
+        ? mediaRecItems.map(({ id, name, durationSeconds, durationLabel }) => ({
+            ...(id ? { id } : {}),
+            name,
+            ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+            ...(durationLabel ? { durationLabel } : {}),
+          }))
+        : undefined;
+
+    let rawCards: Array<Record<string, unknown>> | null = Array.isArray(parsed.topicCards)
+      ? (parsed.topicCards as Array<Record<string, unknown>>)
       : Array.isArray(parsed.cards)
-        ? parsed.cards
+        ? (parsed.cards as Array<Record<string, unknown>>)
         : null;
+
+    // Support media-index schemas without explicit topicCards (e.g. segments, chapters, entries, items, timeline, per-recording nested segments)
+    if (!rawCards || rawCards.length === 0) {
+      const synthesized: Array<Record<string, unknown>> = [];
+
+      const nestedKeys = ['segments', 'chapters', 'topics', 'moments', 'timestamps', 'entries', 'events', 'markers'] as const;
+      for (let rIdx = 0; rIdx < mediaRecItems.length; rIdx++) {
+        const recItem = mediaRecItems[rIdx];
+        let addedForRec = false;
+        for (const k of nestedKeys) {
+          const arr = recItem.rawItem[k];
+          if (Array.isArray(arr) && arr.length > 0) {
+            arr.forEach((seg, sIdx) => {
+              if (!seg || typeof seg !== 'object') return;
+              const segObj = seg as Record<string, unknown>;
+              synthesized.push({
+                id:
+                  (typeof segObj.id === 'string' && segObj.id.trim()) ||
+                  `SEG-P${rIdx + 1}-${String(sIdx + 1).padStart(2, '0')}`,
+                title:
+                  (typeof segObj.title === 'string' && segObj.title.trim()) ||
+                  (typeof segObj.label === 'string' && segObj.label.trim()) ||
+                  (typeof segObj.topic === 'string' && segObj.topic.trim()) ||
+                  (typeof segObj.name === 'string' && segObj.name.trim()) ||
+                  `${recItem.name} — Segment ${sIdx + 1}`,
+                recordingName: recItem.name,
+                ...segObj,
+              });
+              addedForRec = true;
+            });
+          }
+        }
+        if (!addedForRec) {
+          // Allow part-level media-index entry (if no top-level segments exist later)
+          synthesized.push({
+            id: recItem.id || `PART-${String(rIdx + 1).padStart(2, '0')}`,
+            title:
+              (typeof recItem.rawItem.title === 'string' &&
+                recItem.rawItem.title.trim() &&
+                !isNonTitleAssetString(recItem.rawItem.title))
+                ? recItem.rawItem.title.trim()
+                : `Recording Part ${rIdx + 1}: ${recItem.name}`,
+            recordingName: recItem.name,
+            seconds: parseFiniteSeconds(recItem.rawItem.startSeconds) ?? 0,
+            ...(recItem.durationLabel ? { endTimestamp: recItem.durationLabel } : {}),
+            ...(typeof recItem.rawItem.summary === 'string'
+              ? { summary: recItem.rawItem.summary }
+              : recItem.durationLabel
+                ? { summary: `Recording segment ${recItem.name} (${recItem.durationLabel}).` }
+                : { summary: `Recording segment ${recItem.name}.` }),
+            _partFallback: true,
+          });
+        }
+      }
+
+      const topSegmentKeys = ['segments', 'chapters', 'entries', 'items', 'timeline', 'timestamps', 'topics'] as const;
+      const topSegments: Array<Record<string, unknown>> = [];
+      for (const key of topSegmentKeys) {
+        const arr = parsed[key];
+        if (Array.isArray(arr) && arr.length > 0) {
+          arr.forEach((entry, eIdx) => {
+            if (!entry || typeof entry !== 'object') return;
+            const obj = entry as Record<string, unknown>;
+            const recName = resolveRecordingNameFromItem(obj, recordings ?? []);
+            topSegments.push({
+              id:
+                (typeof obj.id === 'string' && obj.id.trim()) ||
+                `IDX-${String(eIdx + 1).padStart(2, '0')}`,
+              title:
+                (typeof obj.title === 'string' && obj.title.trim()) ||
+                (typeof obj.label === 'string' && obj.label.trim()) ||
+                (typeof obj.topic === 'string' && obj.topic.trim()) ||
+                (typeof obj.name === 'string' && obj.name.trim()) ||
+                `Segment ${eIdx + 1}`,
+              ...(recName ? { recordingName: recName } : {}),
+              ...obj,
+            });
+          });
+          break;
+        }
+      }
+
+      if (topSegments.length > 0) {
+        // Prefer explicit top-level segments over generic part-only fallbacks
+        const nonFallback = synthesized.filter((s) => !s._partFallback);
+        rawCards = nonFallback.length > 0 ? [...nonFallback, ...topSegments] : topSegments;
+      } else if (synthesized.length > 0) {
+        rawCards = synthesized;
+      }
+    }
+
     if (!rawCards) return null;
 
     const topicCards: StudyIndexCardInput[] = [];
     for (let i = 0; i < rawCards.length; i++) {
-      const item = rawCards[i] as Record<string, unknown>;
+      const item = rawCards[i];
       if (!item || typeof item !== 'object') continue;
       const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
       const title =
-        typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '';
+        (typeof item.title === 'string' && item.title.trim()) ||
+        (typeof item.label === 'string' && item.label.trim()) ||
+        '';
       const resolvedSeconds = extractFirstSecondsCandidate(item);
       const rawTsStr = extractFirstTimestampStringCandidate(item);
       const resolvedTs = resolveIndexTimestamp(rawTsStr, resolvedSeconds);
       if (!id || !title) continue;
 
       const resolvedEndTimestamp = resolveIndexTimestamp(
-        item.endTimestamp,
+        item.endTimestamp ?? item.endTime ?? item.end,
         item.endSeconds,
       );
       const resolvedWatchExampleTimestamp = resolveIndexTimestamp(
@@ -976,7 +2008,7 @@ export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null 
         (typeof item.description === 'string' && item.description) ||
         undefined;
 
-      const cardRecordingName = resolveRecordingNameFromItem(item);
+      const cardRecordingName = resolveRecordingNameFromItem(item, recordings ?? []);
 
       const rawMoments = Array.isArray(item.moments)
         ? item.moments
@@ -987,7 +2019,7 @@ export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null 
                 extractFirstTimestampStringCandidate(m),
                 mSec,
               );
-              const mRec = resolveRecordingNameFromItem(m);
+              const mRec = resolveRecordingNameFromItem(m, recordings ?? []) ?? cardRecordingName;
               return {
                 ...(typeof m.id === 'string' ? { id: m.id } : {}),
                 timestamp: mTs ?? '',
@@ -1057,7 +2089,7 @@ export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null 
               extractFirstTimestampStringCandidate(m),
               mSec,
             );
-            const mRec = resolveRecordingNameFromItem(m);
+            const mRec = resolveRecordingNameFromItem(m, recordings ?? []);
             return {
               ...(typeof m.id === 'string' ? { id: m.id } : {}),
               timestamp: mTs ?? '',
@@ -1082,7 +2114,7 @@ export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null 
               extractFirstTimestampStringCandidate(r),
               extractFirstSecondsCandidate(r),
             );
-            const recName = resolveRecordingNameFromItem(r);
+            const recName = resolveRecordingNameFromItem(r, recordings ?? []);
             return {
               ...r,
               ...(ruleTs ? { timestamp: ruleTs } : {}),
@@ -1091,30 +2123,21 @@ export function parseStudyIndexJson(rawText: string): StudyIndexDocument | null 
           }) as StudyIndexDocument['rules'])
       : undefined;
 
-    const recordings = Array.isArray(parsed.recordings)
-      ? parsed.recordings
-          .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-          .map((r) => ({
-            ...(typeof r.id === 'string' ? { id: r.id } : {}),
-            name: typeof r.name === 'string' ? r.name.trim() : '',
-            ...(typeof r.durationSeconds === 'number'
-              ? { durationSeconds: r.durationSeconds }
-              : {}),
-            ...(typeof r.durationLabel === 'string'
-              ? { durationLabel: r.durationLabel }
-              : {}),
-          }))
-          .filter((r) => Boolean(r.name))
-      : undefined;
+    const rawIndexTitle =
+      (typeof parsed.title === 'string' && parsed.title.trim()) ||
+      (typeof parsed.lectureTitle === 'string' && parsed.lectureTitle.trim()) ||
+      '';
+    const cleanTitle =
+      rawIndexTitle && !isNonTitleAssetString(rawIndexTitle)
+        ? rawIndexTitle
+        : undefined;
 
     return {
       ...(lectureNumber ? { lectureNumber } : {}),
       ...(typeof parsed.lectureCode === 'string'
         ? { lectureCode: parsed.lectureCode }
         : {}),
-      ...(typeof parsed.title === 'string' && parsed.title.trim()
-        ? { title: parsed.title.trim() }
-        : {}),
+      ...(cleanTitle ? { title: cleanTitle } : {}),
       ...(typeof parsed.subtitle === 'string' && parsed.subtitle.trim()
         ? { subtitle: parsed.subtitle.trim() }
         : {}),
@@ -2105,6 +3128,116 @@ function mergeRulesOnImport(
   return merged;
 }
 
+function mergeNamedAssets<T extends { name: string }>(
+  existing: T[],
+  incoming: T[],
+): T[] {
+  if (incoming.length === 0) return existing;
+  const byLowerName = new Map<string, T>();
+  for (const item of existing) {
+    byLowerName.set(item.name.toLowerCase(), item);
+  }
+  for (const item of incoming) {
+    byLowerName.set(item.name.toLowerCase(), item);
+  }
+  return Array.from(byLowerName.values());
+}
+
+function mergeExpectedNameList(
+  existing: string[] | undefined,
+  incoming: string[],
+): string[] | undefined {
+  const merged = Array.from(
+    new Map(
+      [...(existing ?? []), ...incoming].map((name) => [name.toLowerCase(), name]),
+    ).values(),
+  );
+  return merged.length > 0 ? merged : undefined;
+}
+
+function enhanceLecture15TopicCardsAndImages(
+  cards: TopicCard[],
+  topicImages: Array<{ name: string; url: string; path?: string }>,
+): TopicCard[] {
+  const fibPhotos = topicImages.filter((img) => /fib[\s_-]*photo/i.test(img.name));
+  if (fibPhotos.length === 0 && cards.length === 0) return cards;
+
+  const fibPhoto7 =
+    fibPhotos.find((img) => /0?7\b/.test(img.name)) ?? fibPhotos[fibPhotos.length - 1];
+
+  const hasRawImagePlaceholderCards =
+    cards.length > 0 && cards.every((c) => c.timestampVerified === false && !c.timestamp);
+
+  let workingCards = cards;
+  if (hasRawImagePlaceholderCards || cards.length === 0) {
+    const meta15 = VERIFIED_LECTURE_METADATA[15];
+    if (meta15) {
+      workingCards = meta15.topics.map((topic, idx) => {
+        const cardId = `L15-C${String(idx + 1).padStart(2, '0')}`;
+        const matchedFib =
+          topic.timestamp === '33:01' || topic.timestamp === '27:40'
+            ? fibPhoto7 ?? fibPhotos[idx]
+            : fibPhotos[idx];
+        return {
+          id: cardId,
+          lectureNumber: 15,
+          indexNumber: idx + 1,
+          totalInLecture: meta15.topics.length,
+          title: topic.title,
+          timestamp: topic.timestamp,
+          timestampVerified: true,
+          ...(topic.endTimestamp ? { endTimestamp: topic.endTimestamp } : {}),
+          watchExampleTimestamp: topic.timestamp,
+          shortExplanation: topic.summary,
+          replayCheckPrompt: `Pause at ${topic.timestamp} and verify "${topic.title}" against the Lecture 15 recording and Fib reference photos.`,
+          visibleNow: topic.summary,
+          waitingFor:
+            topic.timestamp === '27:40' || topic.timestamp === '33:01'
+              ? 'Keep Three-Click ABC Trend-Based Extension (27:40) strictly separate from Two-Click Beyond-Point-3 Projection (33:01–34:38); confirm unresolved TP1/TP2 priority and Plan Z C→D / D→E rules in L15-Q01.'
+              : 'Verify retracement depth ratios against the Lecture 15 chart before approving.',
+          invalidation:
+            'Do not blend three-click ABC extension ratios with two-click Point 3 projections without explicit teacher confirmation.',
+          linkedRuleId: `L15-R${String(idx + 1).padStart(2, '0')}`,
+          diagram: {
+            id: `diag-l15-${idx + 1}`,
+            title: topic.title,
+            subtitle: `Lecture 15 · ${topic.timestamp}${topic.endTimestamp ? `–${topic.endTimestamp}` : ''}`,
+            timeframeLabel: 'Lecture 15 Fibonacci Frame',
+            candles: [],
+            levels: [],
+            annotations: [],
+          },
+          ...(matchedFib
+            ? { customImageUrl: matchedFib.url, customImageName: matchedFib.name }
+            : {}),
+        };
+      });
+    }
+  } else if (fibPhoto7) {
+    workingCards = cards.map((card) => {
+      if (card.customImageUrl) return card;
+      if (
+        card.timestamp === '33:01' ||
+        card.timestamp === '27:40' ||
+        /projection|three-click|two-click|abc\s+extension/i.test(card.title)
+      ) {
+        return {
+          ...card,
+          customImageUrl: fibPhoto7.url,
+          customImageName: fibPhoto7.name,
+        };
+      }
+      return card;
+    });
+  }
+
+  return workingCards.map((c, idx) => ({
+    ...c,
+    indexNumber: idx + 1,
+    totalInLecture: workingCards.length,
+  }));
+}
+
 export function applyImportedFolderToLecture(
   state: StudyDeskState,
   targetLectureNumber: number,
@@ -2118,6 +3251,7 @@ export function applyImportedFolderToLecture(
     detailedNotes?: { name: string; text: string };
     translationDraft?: { name: string; text: string };
     studyIndex?: { name: string; text: string };
+    fileAudit?: ImportedFileAuditEntry[];
   },
 ): StudyDeskState {
   const existingLectureRules = state.rules.filter(
@@ -2132,23 +3266,15 @@ export function applyImportedFolderToLecture(
   const updatedLectures = state.lectures.map((lec) => {
     if (lec.lectureNumber !== targetLectureNumber) return lec;
 
-    const mergedImages =
-      payload.topicImages.length > 0 ? payload.topicImages : lec.assets.topicImages;
+    const mergedImages = mergeNamedAssets(lec.assets.topicImages, payload.topicImages).sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        }),
+    );
 
-    const nextNotes = payload.detailedNotes?.text ?? lec.detailedNotesRaw;
-    const nextTranslationLines = payload.translationDraft?.text
-      ? parseTranslationDraftLines(payload.translationDraft.text)
-      : lec.translationLines;
-
-    const nextStudyIndexName =
-      payload.studyIndex?.name ?? lec.assets.studyIndexName;
-    const nextStudyIndexRaw =
-      payload.studyIndex?.text ?? lec.assets.studyIndexRaw;
-    const parsedStudyIndex = nextStudyIndexRaw
-      ? parseStudyIndexJson(nextStudyIndexRaw)
-      : null;
-
-    const incomingRecordings: RecordingAsset[] | undefined =
+    const incomingRecordings: RecordingAsset[] =
       payload.recordings && payload.recordings.length > 0
         ? payload.recordings
         : payload.video
@@ -2159,25 +3285,95 @@ export function applyImportedFolderToLecture(
                 url: payload.video.url,
               },
             ]
-          : undefined;
+          : [];
 
-    const nextRecordings = incomingRecordings ?? lec.assets.recordings;
-    const primaryRec = nextRecordings?.[0];
+    const nextRecordings = mergeNamedAssets(
+      lec.assets.recordings ?? [],
+      incomingRecordings,
+    ).map((rec, idx) => ({
+      ...rec,
+      id: rec.id || `L${String(targetLectureNumber).padStart(2, '0')}-REC-${idx + 1}`,
+    }));
+    const primaryRec = nextRecordings[0];
+
+    const nextNotes = payload.detailedNotes?.text ?? lec.detailedNotesRaw;
+    const nextTranslationRaw =
+      payload.translationDraft?.text ?? lec.assets.translationDraftRaw ?? '';
+    const nextTranslationLines = payload.translationDraft?.text
+      ? parseTranslationDraftLines(payload.translationDraft.text, nextRecordings)
+      : lec.translationLines;
+
+    const nextStudyIndexName =
+      payload.studyIndex?.name ?? lec.assets.studyIndexName;
+    const nextStudyIndexRaw =
+      payload.studyIndex?.text ?? lec.assets.studyIndexRaw;
+    const parsedStudyIndex = nextStudyIndexRaw
+      ? parseStudyIndexJson(nextStudyIndexRaw)
+      : null;
+
+    const expectedVideoNames = mergeExpectedNameList(
+      lec.assets.expectedVideoNames,
+      nextRecordings.map((r) => r.name),
+    );
+    const expectedImageNames = mergeExpectedNameList(
+      lec.assets.expectedImageNames,
+      mergedImages.map((img) => img.name),
+    );
+    const expectedPdfName = payload.pdf?.name ?? lec.assets.pdfName ?? lec.assets.expectedPdfName;
+
+    const verifiedVideoCount = nextRecordings.filter((r) => Boolean(r.url)).length;
+    const verifiedImageCount = mergedImages.filter((img) => Boolean(img.url)).length;
+    const verifiedPdf = Boolean(payload.pdf?.url ?? lec.assets.pdfUrl);
+    const missingFiles: string[] = [];
+    for (const v of nextRecordings) {
+      if (!v.url) missingFiles.push(v.name);
+    }
+    for (const img of mergedImages) {
+      if (!img.url) missingFiles.push(img.name);
+    }
+    if (expectedPdfName && !verifiedPdf) {
+      missingFiles.push(expectedPdfName);
+    }
+
+    const reloadVerification: ImportReloadVerification = {
+      checkedAt: new Date().toISOString(),
+      allSavedFilesOpenable: missingFiles.length === 0,
+      verifiedVideoCount,
+      expectedVideoCount: expectedVideoNames?.length ?? nextRecordings.length,
+      verifiedImageCount,
+      expectedImageCount: expectedImageNames?.length ?? mergedImages.length,
+      verifiedPdf,
+      expectedPdf: Boolean(expectedPdfName),
+      missingFiles,
+      note:
+        missingFiles.length === 0
+          ? 'All saved lecture media and text files are openable in this browser session.'
+          : `${missingFiles.length} previously saved file(s) could not be reopened from browser storage.`,
+    };
 
     const nextAssets: ImportedAssetSummary = {
-      videoName: payload.video?.name ?? primaryRec?.name ?? lec.assets.videoName,
-      videoUrl: payload.video?.url ?? primaryRec?.url ?? lec.assets.videoUrl,
-      ...(nextRecordings && nextRecordings.length > 0
-        ? { recordings: nextRecordings }
-        : {}),
+      videoName: primaryRec?.name ?? payload.video?.name ?? lec.assets.videoName,
+      videoUrl: primaryRec?.url ?? payload.video?.url ?? lec.assets.videoUrl,
+      ...(nextRecordings.length > 0 ? { recordings: nextRecordings } : {}),
       pdfName: payload.pdf?.name ?? lec.assets.pdfName,
       pdfUrl: payload.pdf?.url ?? lec.assets.pdfUrl,
       topicImages: mergedImages,
       detailedNotesName: payload.detailedNotes?.name ?? lec.assets.detailedNotesName,
       translationDraftName:
         payload.translationDraft?.name ?? lec.assets.translationDraftName,
+      ...(nextTranslationRaw ? { translationDraftRaw: nextTranslationRaw } : {}),
+      translationDraftVerified: false,
       ...(nextStudyIndexName ? { studyIndexName: nextStudyIndexName } : {}),
       ...(nextStudyIndexRaw ? { studyIndexRaw: nextStudyIndexRaw } : {}),
+      ...(expectedVideoNames ? { expectedVideoNames } : {}),
+      ...(expectedImageNames ? { expectedImageNames } : {}),
+      ...(expectedPdfName ? { expectedPdfName } : {}),
+      reloadVerification,
+      ...(payload.fileAudit
+        ? { fileAudit: payload.fileAudit }
+        : lec.assets.fileAudit
+          ? { fileAudit: lec.assets.fileAudit }
+          : {}),
       importedAt: new Date().toISOString(),
       sourceLabel: payload.sourceLabel,
     };
@@ -2186,10 +3382,16 @@ export function applyImportedFolderToLecture(
     const notesTitle = nextNotes
       ? extractLectureTitleFromNotes(nextNotes, targetLectureNumber)
       : null;
+    const transcriptHeaderTitle = nextTranslationRaw
+      ? extractLectureTitleFromNotes(nextTranslationRaw, targetLectureNumber)
+      : null;
+    const metaTitle = VERIFIED_LECTURE_METADATA[targetLectureNumber]?.title ?? null;
     const verifiedTitle =
       parsedStudyIndex?.title ??
       notesTitle ??
+      transcriptHeaderTitle ??
       payload.detectedLectureTitle ??
+      metaTitle ??
       (lec.titleVerified ? lec.title : null);
 
     const hasPlayableMedia = Boolean(
@@ -2204,7 +3406,7 @@ export function applyImportedFolderToLecture(
         ? ('imported' as const)
         : lec.status;
 
-    const nextCards = parseNotesIntoTopicCards(
+    let nextCards = parseNotesIntoTopicCards(
       targetLectureNumber,
       nextNotes,
       mergedImages,
@@ -2212,8 +3414,12 @@ export function applyImportedFolderToLecture(
       nextTranslationLines,
       targetLectureNumber === 3 && lec.topicCards.length > 0 && !parsedStudyIndex,
       parsedStudyIndex,
-      nextRecordings ?? [],
+      nextRecordings,
     );
+    if (targetLectureNumber === 15) {
+      nextCards = enhanceLecture15TopicCardsAndImages(nextCards, mergedImages);
+    }
+
     const nextMoments = parsedStudyIndex
       ? nextCards
           .flatMap((c) => c.moments ?? [])
@@ -2242,14 +3448,14 @@ export function applyImportedFolderToLecture(
     }
 
     const subtitleParts: string[] = [];
-    if (nextRecordings && nextRecordings.length > 1) {
+    if (nextRecordings.length > 1) {
       subtitleParts.push(`${nextRecordings.length} MP4s loaded`);
     } else if (nextAssets.videoName) {
       subtitleParts.push('MP4 loaded');
     }
     if (nextCards.length > 0) subtitleParts.push(`${nextCards.length} topics`);
     if (mergedImages.length > 0) {
-      subtitleParts.push(`${mergedImages.length} JPGs`);
+      subtitleParts.push(`${mergedImages.length} images`);
     } else if (nextStatus === 'imported') {
       subtitleParts.push('No topic JPGs (optional)');
     }
@@ -2283,6 +3489,14 @@ export function applyImportedFolderToLecture(
         ...nextLectureRules,
       ];
 
+  let nextOpenQuestions = state.openQuestions;
+  if (
+    targetLectureNumber === 15 &&
+    !state.openQuestions.some((q) => q.id === LECTURE_15_FIB_OPEN_QUESTION.id)
+  ) {
+    nextOpenQuestions = [...state.openQuestions, LECTURE_15_FIB_OPEN_QUESTION];
+  }
+
   const targetLecture = updatedLectures.find(
     (l) => l.lectureNumber === targetLectureNumber,
   );
@@ -2296,6 +3510,7 @@ export function applyImportedFolderToLecture(
     ...state,
     lectures: updatedLectures,
     rules: nextRules,
+    openQuestions: nextOpenQuestions,
     progress: {
       ...state.progress,
       lastLectureNumber: targetLectureNumber,
@@ -2305,6 +3520,251 @@ export function applyImportedFolderToLecture(
       ...(firstRecordingName ? { lastRecordingName: firstRecordingName } : {}),
     },
   };
+}
+
+export function applyImportedReferenceCollection(
+  state: StudyDeskState,
+  collectionId: ReferenceCollectionId,
+  payload: {
+    sourceLabel: string;
+    files: ReferenceCollectionFileRecord[];
+    fileAudit: ImportedFileAuditEntry[];
+  },
+): StudyDeskState {
+  const baseCollections =
+    state.referenceCollections && state.referenceCollections.length > 0
+      ? state.referenceCollections
+      : DEFAULT_REFERENCE_COLLECTIONS.map((c) => ({ ...c, files: [], fileAudit: [] }));
+
+  const updatedCollections = baseCollections.map((col) => {
+    if (col.id !== collectionId) return col;
+    const byName = new Map<string, ReferenceCollectionFileRecord>();
+    for (const f of col.files) {
+      byName.set(f.name.toLowerCase(), f);
+    }
+    for (const f of payload.files) {
+      byName.set(f.name.toLowerCase(), f);
+    }
+    const mergedFiles = Array.from(byName.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+    );
+    return {
+      ...col,
+      importedAt: new Date().toISOString(),
+      sourceLabel: payload.sourceLabel,
+      files: mergedFiles,
+      fileAudit: payload.fileAudit,
+    };
+  });
+
+  return {
+    ...state,
+    referenceCollections: updatedCollections,
+  };
+}
+
+export function verifyLectureMediaAfterReload(
+  lec: LectureRecord,
+  hydratedMedia?: {
+    video?: { name: string; url: string };
+    recordings: Array<{ id: string; name: string; url: string; relativePath?: string }>;
+    pdf?: { name: string; url: string };
+    topicImages: Array<{ name: string; url: string; path?: string }>;
+  },
+): LectureRecord {
+  if (lec.status !== 'imported' && !hydratedMedia) return lec;
+
+  const isBundledUrl = (u?: string) => Boolean(u && u.startsWith('/'));
+
+  const nextImages =
+    hydratedMedia && hydratedMedia.topicImages.length > 0
+      ? mergeNamedAssets(lec.assets.topicImages, hydratedMedia.topicImages)
+      : lec.assets.topicImages;
+
+  const nextRecordings =
+    hydratedMedia && hydratedMedia.recordings.length > 0
+      ? hydratedMedia.recordings.map((r, idx) => {
+          const existing = lec.assets.recordings?.find(
+            (er) => er.name.toLowerCase() === r.name.toLowerCase(),
+          );
+          return {
+            id: existing?.id ?? `L${String(lec.lectureNumber).padStart(2, '0')}-REC-${idx + 1}`,
+            name: r.name,
+            url: r.url,
+            relativePath: r.relativePath,
+            durationSeconds: existing?.durationSeconds,
+            durationLabel: existing?.durationLabel,
+          };
+        })
+      : lec.assets.recordings;
+
+  const primaryRec = nextRecordings?.[0];
+  const nextVideoUrl =
+    primaryRec?.url ||
+    hydratedMedia?.video?.url ||
+    (isBundledUrl(lec.assets.videoUrl) ? lec.assets.videoUrl : undefined);
+  const nextPdfUrl =
+    hydratedMedia?.pdf?.url ||
+    (isBundledUrl(lec.assets.pdfUrl) ? lec.assets.pdfUrl : undefined);
+
+  const expectedVideoNames =
+    lec.assets.expectedVideoNames ??
+    (nextRecordings?.map((r) => r.name) ??
+      (lec.assets.videoName ? [lec.assets.videoName] : []));
+  const expectedImageNames =
+    lec.assets.expectedImageNames ?? nextImages.map((img) => img.name);
+  const expectedPdfName = lec.assets.expectedPdfName ?? lec.assets.pdfName;
+
+  const openableVideoSet = new Set(
+    (nextRecordings ?? [])
+      .filter((r) => Boolean(r.url))
+      .map((r) => r.name.toLowerCase()),
+  );
+  if (nextVideoUrl && lec.assets.videoName) {
+    openableVideoSet.add(lec.assets.videoName.toLowerCase());
+  }
+  const openableImgSet = new Set(
+    nextImages.filter((img) => Boolean(img.url)).map((img) => img.name.toLowerCase()),
+  );
+
+  const missingFiles: string[] = [];
+  let verifiedVideoCount = 0;
+  for (const name of expectedVideoNames) {
+    if (openableVideoSet.has(name.toLowerCase())) {
+      verifiedVideoCount++;
+    } else {
+      missingFiles.push(name);
+    }
+  }
+  let verifiedImageCount = 0;
+  for (const name of expectedImageNames) {
+    if (openableImgSet.has(name.toLowerCase())) {
+      verifiedImageCount++;
+    } else {
+      missingFiles.push(name);
+    }
+  }
+  const verifiedPdf = expectedPdfName ? Boolean(nextPdfUrl) : false;
+  if (expectedPdfName && !verifiedPdf) {
+    missingFiles.push(expectedPdfName);
+  }
+
+  const nextTranslationLines =
+    lec.translationLines.length === 0 && lec.assets.translationDraftRaw
+      ? parseTranslationDraftLines(lec.assets.translationDraftRaw, nextRecordings ?? [])
+      : lec.translationLines;
+
+  let nextCards = lec.topicCards.map((card, idx) => {
+    const img = matchTopicImageForCard(card, idx, nextImages);
+    return img
+      ? { ...card, customImageUrl: img.url, customImageName: img.name }
+      : card;
+  });
+  if (lec.lectureNumber === 15) {
+    nextCards = enhanceLecture15TopicCardsAndImages(nextCards, nextImages);
+  }
+
+  const nextAssets: ImportedAssetSummary = {
+    ...lec.assets,
+    videoName: primaryRec?.name ?? hydratedMedia?.video?.name ?? lec.assets.videoName,
+    videoUrl: nextVideoUrl,
+    ...(nextRecordings ? { recordings: nextRecordings } : {}),
+    pdfName: hydratedMedia?.pdf?.name ?? lec.assets.pdfName,
+    pdfUrl: nextPdfUrl,
+    topicImages: nextImages,
+    expectedVideoNames,
+    expectedImageNames,
+    ...(expectedPdfName ? { expectedPdfName } : {}),
+    reloadVerification: {
+      checkedAt: new Date().toISOString(),
+      allSavedFilesOpenable: missingFiles.length === 0,
+      verifiedVideoCount,
+      expectedVideoCount: expectedVideoNames.length,
+      verifiedImageCount,
+      expectedImageCount: expectedImageNames.length,
+      verifiedPdf,
+      expectedPdf: Boolean(expectedPdfName),
+      missingFiles,
+      note:
+        missingFiles.length === 0
+          ? 'Reload check passed: all saved media blobs and text sources reopened cleanly.'
+          : `Reload check: ${missingFiles.length} saved file(s) could not be reopened from browser IndexedDB (${missingFiles.join(', ')}).`,
+    },
+  };
+  nextAssets.recognition = buildFileRecognitionStatus(nextAssets);
+
+  return {
+    ...lec,
+    status:
+      lec.status === 'imported' ||
+      Boolean(nextVideoUrl) ||
+      nextImages.length > 0 ||
+      Boolean(lec.detailedNotesRaw.trim()) ||
+      nextTranslationLines.length > 0
+        ? ('imported' as const)
+        : 'pending',
+    assets: nextAssets,
+    translationLines: nextTranslationLines,
+    topicCards: nextCards,
+  };
+}
+
+export function verifyReferenceCollectionsAfterReload(
+  collections: ReferenceCollectionRecord[] | undefined,
+  hydratedRefMedia: Map<
+    ReferenceCollectionId,
+    Array<{ name: string; relativePath: string; kind: 'image' | 'pdf'; url: string }>
+  >,
+): ReferenceCollectionRecord[] {
+  const base =
+    collections && collections.length > 0
+      ? collections
+      : DEFAULT_REFERENCE_COLLECTIONS.map((c) => ({ ...c, files: [], fileAudit: [] }));
+
+  return base.map((col) => {
+    const mediaList = hydratedRefMedia.get(col.id) ?? [];
+    const byName = new Map(mediaList.map((m) => [m.name.toLowerCase(), m]));
+
+    const nextFiles: ReferenceCollectionFileRecord[] = col.files.map((f) => {
+      if (f.kind === 'text') {
+        return {
+          ...f,
+          reopenStatus: f.textContent !== undefined ? 'text-saved' : 'missing-blob',
+        };
+      }
+      const hydrated = byName.get(f.name.toLowerCase());
+      if (hydrated) {
+        return {
+          ...f,
+          url: hydrated.url,
+          reopenStatus: 'verified',
+        };
+      }
+      return {
+        ...f,
+        url: undefined,
+        reopenStatus: 'missing-blob',
+      };
+    });
+
+    const knownLower = new Set(nextFiles.map((f) => f.name.toLowerCase()));
+    for (const m of mediaList) {
+      if (!knownLower.has(m.name.toLowerCase())) {
+        nextFiles.push({
+          name: m.name,
+          relativePath: m.relativePath,
+          kind: m.kind,
+          url: m.url,
+          reopenStatus: 'verified',
+        });
+      }
+    }
+
+    return {
+      ...col,
+      files: nextFiles,
+    };
+  });
 }
 
 function makeApprovedSnapshot(
@@ -2773,9 +4233,10 @@ export function serializeStudyState(state: StudyDeskState): string {
         pdfUrl: lec.assets.pdfUrl?.startsWith('blob:')
           ? undefined
           : lec.assets.pdfUrl,
-        topicImages: lec.assets.topicImages.filter(
-          (img) => !img.url.startsWith('blob:'),
-        ),
+        topicImages: lec.assets.topicImages.map((img) => ({
+          ...img,
+          url: img.url.startsWith('blob:') ? '' : img.url,
+        })),
       },
       topicCards: lec.topicCards.map((card) => ({
         ...card,
@@ -2784,6 +4245,15 @@ export function serializeStudyState(state: StudyDeskState): string {
           : card.customImageUrl,
       })),
     })),
+    referenceCollections: (state.referenceCollections ?? DEFAULT_REFERENCE_COLLECTIONS).map(
+      (col) => ({
+        ...col,
+        files: col.files.map((f) => ({
+          ...f,
+          url: f.url?.startsWith('blob:') ? undefined : f.url,
+        })),
+      }),
+    ),
     markingAttempts: (state.markingAttempts ?? []).map((attempt) => ({
       ...attempt,
       ...(attempt.teacherSnapshot?.referenceImageUrl?.startsWith('blob:')
@@ -2883,8 +4353,9 @@ export function mergePersistedState(
                         waitingFor: matchSeed.waitingFor,
                       }
                     : {}),
-                  // Preserve updated course accuracy on L03-C03 unless user edited the linked rule
+                  // Preserve updated course accuracy on L03-C03..C05 unless user edited the linked rule
                   diagram: matchSeed.diagram,
+                  comparisonExamples: matchSeed.comparisonExamples,
                   quiz: matchSeed.quiz,
                   watchExampleTimestamp:
                     sc.watchExampleTimestamp ?? matchSeed.watchExampleTimestamp,
@@ -3036,11 +4507,27 @@ export function mergePersistedState(
       ...(parsed.openQuestions ?? []).filter((q) => !seedQuestionIds.has(q.id)),
     ];
 
+    const mergedReferenceCollections: ReferenceCollectionRecord[] = (
+      seed.referenceCollections ?? DEFAULT_REFERENCE_COLLECTIONS
+    ).map((seedCol) => {
+      const savedCol = (parsed.referenceCollections ?? []).find(
+        (c) => c.id === seedCol.id,
+      );
+      if (!savedCol) return seedCol;
+      return {
+        ...seedCol,
+        ...savedCol,
+        files: Array.isArray(savedCol.files) ? savedCol.files : [],
+        fileAudit: Array.isArray(savedCol.fileAudit) ? savedCol.fileAudit : [],
+      };
+    });
+
     return {
       lectures: mergedLectures,
       rules: mergedRules,
       openQuestions: mergedQuestions,
       glossary: seed.glossary,
+      referenceCollections: mergedReferenceCollections,
       progress: {
         ...seed.progress,
         ...(parsed.progress ?? {}),

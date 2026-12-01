@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   Clock,
   EyeOff,
   FileText,
+  FolderCheck,
   Image as ImageIcon,
   Layers,
   MessageSquarePlus,
@@ -26,8 +27,11 @@ import type {
   TutorTurn,
 } from '../types/study';
 import {
+  buildAskCourseSourceAudit,
+  evidenceLayerLabel,
   formatCitationTimestampLabel,
   inspectCourseCoverage,
+  retrieveCourseEvidence,
   sourceTypeLabel,
 } from '../utils/courseTutorLogic';
 
@@ -73,6 +77,7 @@ export function AskCourseView({
 }: AskCourseViewProps) {
   const [questionInput, setQuestionInput] = useState('');
   const [coverageExpanded, setCoverageExpanded] = useState(false);
+  const [sourceAuditExpanded, setSourceAuditExpanded] = useState(true);
 
   useEffect(() => {
     if (!focusedTurnId) return;
@@ -84,6 +89,26 @@ export function AskCourseView({
 
   const coverage: CourseCoverageReport = inspectCourseCoverage(state);
   const turns: TutorTurn[] = state.tutorHistory ?? [];
+
+  const liveSourceAudit = useMemo(() => {
+    const ctx = {
+      activeLectureNumber: activeLecture.lectureNumber,
+      activeCardId: activeCard?.id,
+      activeRecordingName,
+      replayMasked,
+    };
+    const previewRetrieval = questionInput.trim().length > 0
+      ? retrieveCourseEvidence(state, questionInput, ctx)
+      : undefined;
+    return buildAskCourseSourceAudit(state, previewRetrieval, ctx);
+  }, [
+    state,
+    questionInput,
+    activeLecture.lectureNumber,
+    activeCard?.id,
+    activeRecordingName,
+    replayMasked,
+  ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -164,7 +189,7 @@ export function AskCourseView({
             type="button"
             onClick={() => setCoverageExpanded((v) => !v)}
             aria-expanded={coverageExpanded}
-            className="inline-flex items-center gap-1.5 font-semibold text-teal whitespace-nowrap shrink-0 hover:underline"
+            className="inline-flex items-center gap-1.5 text-left font-semibold text-teal hover:underline sm:whitespace-nowrap"
           >
             <Layers className="h-3.5 w-3.5" />
             <span>
@@ -249,6 +274,104 @@ export function AskCourseView({
             </div>
           </div>
         )}
+
+        {/* Pre-Answer Source Access Check */}
+        <div
+          aria-label="Source Access Check Before Answering"
+          className="mt-4 rounded-lg border border-teal/35 bg-teal-soft/20 p-3.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-teal">
+              <FolderCheck className="h-4 w-4" />
+              <span>Source Access Check (Before Answering)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                {liveSourceAudit.suppliedTextSources.length} text source(s) supplied ·{' '}
+                {liveSourceAudit.browserOnlyMedia.length} browser-only media ·{' '}
+                {liveSourceAudit.missingSources.length} missing
+              </span>
+              <button
+                type="button"
+                onClick={() => setSourceAuditExpanded((v) => !v)}
+                className="font-semibold text-teal hover:underline"
+              >
+                {sourceAuditExpanded ? 'Hide details' : 'Show details'}
+              </button>
+            </div>
+          </div>
+
+          {sourceAuditExpanded && (
+            <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="rounded border border-ivory-line bg-white p-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-teal">
+                  Supplied to Answer ({liveSourceAudit.suppliedTextSources.length})
+                </p>
+                {liveSourceAudit.suppliedTextSources.length > 0 ? (
+                  <ul className="mt-1.5 max-h-32 space-y-1 overflow-y-auto text-[11px]">
+                    {liveSourceAudit.suppliedTextSources.map((s, idx) => (
+                      <li key={`${s.lectureCode}-${s.fileName}-${idx}`} className="text-ink">
+                        <span className="font-mono font-semibold text-teal">
+                          {s.lectureCode}
+                        </span>{' '}
+                        · <span className="font-mono">{s.fileName}</span>{' '}
+                        <span className="text-ink-muted">({s.detail})</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-[11px] text-ink-muted">
+                    No transcript or notes text loaded yet.
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded border border-ivory-line bg-white p-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink">
+                  Browser-Only Media ({liveSourceAudit.browserOnlyMedia.length})
+                </p>
+                {liveSourceAudit.browserOnlyMedia.length > 0 ? (
+                  <ul className="mt-1.5 max-h-32 space-y-1 overflow-y-auto text-[11px]">
+                    {liveSourceAudit.browserOnlyMedia.map((m, idx) => (
+                      <li key={`${m.lectureCode}-${m.fileName}-${idx}`} className="text-ink">
+                        <span className="font-mono font-semibold">{m.lectureCode}</span> ·{' '}
+                        <span className="font-mono">{m.fileName}</span>{' '}
+                        <span className="text-ink-muted">— {m.howToInspect}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-[11px] text-ink-muted">
+                    No images, PDFs, or videos stored locally yet.
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded border border-ivory-line bg-white p-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-amber">
+                  Missing / Attach Hint ({liveSourceAudit.missingSources.length})
+                </p>
+                {liveSourceAudit.missingSources.length > 0 ? (
+                  <ul className="mt-1.5 max-h-32 space-y-1 overflow-y-auto text-[11px]">
+                    {liveSourceAudit.missingSources.map((m, idx) => (
+                      <li key={`${m.lectureCode}-${m.label}-${idx}`} className="text-ink">
+                        <span className="font-mono font-semibold text-amber">
+                          {m.lectureCode}
+                        </span>{' '}
+                        · {m.label}{' '}
+                        <span className="text-ink-muted">({m.whereToAttach})</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-[11px] text-ink-muted">
+                    All requested lecture text slots are present. Mention another lecture (e.g. L15 or Plan Z) to check its files.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Question Form */}
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
@@ -369,6 +492,31 @@ export function AskCourseView({
                 <div className="mt-2.5 flex items-start gap-2 rounded border border-amber/35 bg-amber-soft/50 px-3 py-2 text-xs text-ink">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber" />
                   <span>{turn.serviceNote}</span>
+                </div>
+              )}
+
+              {turn.sourceAudit && (
+                <div className="mt-2.5 rounded border border-ivory-line bg-ivory/75 px-3 py-2 text-[11px] text-ink-muted">
+                  <span className="font-semibold text-ink">Sources checked: </span>
+                  <span className="font-mono text-teal">
+                    {turn.sourceAudit.suppliedTextSources.length} supplied text
+                  </span>
+                  {' · '}
+                  <span>
+                    {turn.sourceAudit.browserOnlyMedia.length} browser-only media (not pixel-read)
+                  </span>
+                  {turn.sourceAudit.missingSources.length > 0 && (
+                    <>
+                      {' · '}
+                      <span className="font-semibold text-amber">
+                        {turn.sourceAudit.missingSources.length} missing (
+                        {turn.sourceAudit.missingSources
+                          .map((m) => `${m.lectureCode} ${m.label}`)
+                          .join(', ')}
+                        )
+                      </span>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -511,6 +659,14 @@ export function AskCourseView({
                             <span className="font-mono font-semibold text-ink tabular-nums">
                               {cit.lectureCode}
                             </span>
+                            {cit.partLabel && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono font-semibold text-teal">
+                                  {cit.partLabel}
+                                </span>
+                              </>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span
                               className={`font-semibold ${
@@ -524,6 +680,14 @@ export function AskCourseView({
                             >
                               {sourceTypeLabel(cit.sourceType)}
                             </span>
+                            {cit.evidenceSourceKind && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-ink border border-ivory-line">
+                                  {evidenceLayerLabel(cit.evidenceSourceKind)}
+                                </span>
+                              </>
+                            )}
                             {cit.ruleId && cit.ruleReviewState && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -537,6 +701,11 @@ export function AskCourseView({
                           <p className="mt-1 font-semibold text-ink">
                             {cit.title}
                           </p>
+                          {cit.sourceFileName && (
+                            <p className="mt-0.5 font-mono text-[10px] text-ink-muted">
+                              File: {cit.sourceFileName}
+                            </p>
+                          )}
                           <p className="mt-1 line-clamp-3 leading-relaxed text-ink-muted">
                             {cit.excerpt}
                           </p>

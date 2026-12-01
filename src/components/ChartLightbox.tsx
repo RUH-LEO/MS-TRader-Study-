@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Maximize2, Minimize2, X, ZoomIn, ZoomOut } from 'lucide-react';
-import type { CandleDiagramSpec } from '../types/study';
+import type { CandleDiagramSpec, SideBySideComparisonSpec } from '../types/study';
 import { CandlestickDiagram } from './CandlestickDiagram';
+import { SideBySideComparison } from './SideBySideComparison';
 
 interface ChartLightboxProps {
   open: boolean;
@@ -10,6 +11,10 @@ interface ChartLightboxProps {
   timestamp: string;
   mode: 'diagram' | 'pdf';
   diagram?: CandleDiagramSpec;
+  comparisonExamples?: SideBySideComparisonSpec;
+  hasOriginalFrame?: boolean;
+  originalFrameLabel?: string;
+  personalNote?: string;
   customImageUrl?: string;
   customImageName?: string;
   pdfUrl?: string;
@@ -26,6 +31,10 @@ export function ChartLightbox({
   timestamp,
   mode,
   diagram,
+  comparisonExamples,
+  hasOriginalFrame = false,
+  originalFrameLabel,
+  personalNote,
   customImageUrl,
   customImageName,
   pdfUrl,
@@ -144,6 +153,18 @@ export function ChartLightbox({
               />
             </div>
           )
+        ) : comparisonExamples && !hideSpoilers && !markingMode ? (
+          <div className="mx-auto max-w-6xl overflow-hidden rounded border border-white/15">
+            <SideBySideComparison
+              comparison={comparisonExamples}
+              hasOriginalFrame={hasOriginalFrame}
+              originalFrameLabel={originalFrameLabel}
+              originalImageUrl={customImageUrl}
+              originalImageName={customImageName}
+              personalNote={personalNote}
+              zoomScale={zoom}
+            />
+          </div>
         ) : customImageUrl && !hideSpoilers ? (
           <div className="flex min-h-full items-center justify-center">
             <img

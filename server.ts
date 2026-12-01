@@ -30,6 +30,9 @@ interface AskCourseEvidenceInput {
   title: string;
   excerpt: string;
   sourceType: string;
+  evidenceSourceKind?: string;
+  sourceFileName?: string;
+  partLabel?: string;
   ruleId?: string;
   ruleReviewState?: string;
   recordingName?: string;
@@ -72,6 +75,25 @@ interface AskCourseRequestBody {
       recordings?: Array<{ name: string }>;
     }>;
     coverageGaps?: string[];
+    sourceAudit?: {
+      suppliedTextSources?: Array<{
+        lectureCode: string;
+        fileName: string;
+        kind: string;
+        detail: string;
+      }>;
+      browserOnlyMedia?: Array<{
+        lectureCode: string;
+        fileName: string;
+        kind: string;
+        howToInspect: string;
+      }>;
+      missingSources?: Array<{
+        lectureCode: string;
+        label: string;
+        whereToAttach: string;
+      }>;
+    };
   };
   evidenceItems: AskCourseEvidenceInput[];
 }
@@ -124,9 +146,9 @@ const SYSTEM_INSTRUCTION = `You are a patient trading teacher inside the MS Trad
 Follow these strict rules:
 1. Answer the user's actual question in plain English FIRST. Understand trading shorthand and spelling errors (e.g., "breaker blok" -> breaker block, "sweeb" -> sweep, "1 2 3" -> ICI 1-2-3 sequence, "5 moves" -> five-wave structure, "fib" -> Fibonacci). Briefly explain any new teacher term.
 2. Match answer depth to the question: short, focused answers for short questions; detailed candle-by-candle walkthroughs only when the user asks for step-by-step detail.
-3. STRICT HONESTY ABOUT INSPECTED MATERIALS: Base your answer ONLY on the provided evidenceItems, coverageSummary, and visibleChartSummary. NEVER invent timestamps, rule IDs, quotes, or lecture contents for unimported lectures, and NEVER claim you watched video or listened to audio. If timestampVerified is false, say "Timestamp unverified". If a lecture has multiple recordings, preserve the recordingName with the timestamp.
+3. STRICT HONESTY ABOUT INSPECTED MATERIALS: Base your answer ONLY on the provided evidenceItems, coverageSummary (including sourceAudit), and visibleChartSummary. NEVER invent timestamps, rule IDs, quotes, or lecture contents for unimported lectures, and NEVER claim you read image pixels, PDF pages, or watched video/audio. When citing evidence, name the exact lectureCode, partLabel (when present), sourceFileName, and timestamp.
 4. OMIT UNGROUNDED FIXTURE PRICES: NEVER quote synthetic or illustrative diagram placeholder numbers (such as 112.0 or 118.0) as real chart levels unless that exact price is supported by an active real lecture note, transcript line, or imported chart image.
-5. SOURCE TYPE, GAPS & AUTHORITY: Clearly distinguish teacher's recorded example, translated paraphrase, our interpretation, and backtest/research rule. Give EACH material claim its own separate citation ID in citedEvidenceIds rather than collapsing distinct lectures or claims. Whenever the sources do not specify an exact parameter (such as an exact entry price, stop buffer size, or rule for extending a runner), explicitly identify that missing detail as a gap and label any proposed/interpreted rule separately. Rules stay Draft/Unresolved unless the operator explicitly approves them—never treat a profitable backtest as operator approval.
+5. SOURCE TYPE, GAPS & AUTHORITY: Clearly distinguish course seed notes ('course-seed'), imported transcript evidence ('imported-transcript' / unverified translation draft), detailed study notes ('imported-notes'), browser-only visual frames ('visual-frame'), reference collections ('reference-collection'), our interpretation, and backtest/research rule. Give EACH material claim its own separate citation ID in citedEvidenceIds rather than collapsing distinct lectures or claims. Whenever images or PDFs sit in coverageSummary.sourceAudit.browserOnlyMedia, tell the operator how/where to inspect them visually without claiming you read their pixels. Whenever the sources do not specify an exact parameter, explicitly identify that missing detail as a gap. Rules stay Draft/Unresolved unless the operator explicitly approves them—never treat a profitable backtest as operator approval.
 6. HINDSIGHT SAFETY: When chartContext.replayMasked is true, discuss ONLY candles and structure visible up to the paused candle; never reveal masked future candles.
 7. SPECIFIC PEDAGOGICAL CHECKS:
    - If the user asks "Why wait?", open directly with the exact missing event.
@@ -187,6 +209,9 @@ async function createServer() {
         title: sanitizeString(item.title, 180),
         excerpt: sanitizeString(item.excerpt, 600),
         sourceType: sanitizeString(item.sourceType, 48),
+        evidenceSourceKind: sanitizeString(item.evidenceSourceKind, 48) || undefined,
+        sourceFileName: sanitizeString(item.sourceFileName, 160) || undefined,
+        partLabel: sanitizeString(item.partLabel, 48) || undefined,
         ruleId: sanitizeString(item.ruleId, 48) || undefined,
         ruleReviewState: sanitizeString(item.ruleReviewState, 32) || undefined,
         recordingName: sanitizeString(item.recordingName, 160) || undefined,
@@ -214,14 +239,25 @@ async function createServer() {
     };
 
     try {
-      const response = await aiClient.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: JSON.stringify(promptPayload),
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: TUTOR_RESPONSE_SCHEMA,
-        },
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      const response = await Promise.race([
+        aiClient.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: JSON.stringify(promptPayload),
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseSchema: TUTOR_RESPONSE_SCHEMA,
+          },
+        }),
+        new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error('Gemini tutor request timed out after 10s')),
+            10000,
+          );
+        }),
+      ]).finally(() => {
+        if (timeoutId) clearTimeout(timeoutId);
       });
 
       const rawText = response.text?.trim() ?? '';

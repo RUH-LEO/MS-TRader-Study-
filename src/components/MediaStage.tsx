@@ -1,15 +1,19 @@
 import { type KeyboardEvent, type RefObject, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
+  ClipboardList,
   Crosshair,
   EyeOff,
   FileText,
   HelpCircle,
+  Image as ImageIcon,
   Maximize2,
   MessageSquare,
   MinusCircle,
   Play,
   RotateCcw,
+  XCircle,
 } from 'lucide-react';
 import type {
   CandlePoint,
@@ -21,6 +25,7 @@ import type {
 } from '../types/study';
 import { formatTimestamp, parseTimestampSeconds } from '../utils/studyLogic';
 import { CandlestickDiagram } from './CandlestickDiagram';
+import { SideBySideComparison } from './SideBySideComparison';
 import { StillFrameMarker } from './StillFrameMarker';
 
 interface MediaStageProps {
@@ -29,6 +34,7 @@ interface MediaStageProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   currentTimeSeconds: number;
   activeRecordingName?: string;
+  personalNote?: string;
   onSelectRecording?: (recordingName: string) => void;
   videoRevealRequestNonce: number;
   onTimeUpdate: (seconds: number) => void;
@@ -44,6 +50,7 @@ interface MediaStageProps {
   activeQuiz: ReplayQuizSpec | null;
   quizRevealed: boolean;
   onOpenLightbox: (mode: 'diagram' | 'pdf') => void;
+  onOpenImageItem?: (img: { name: string; url: string }) => void;
   onVideoReady?: (video: HTMLVideoElement) => void;
   markingActive?: boolean;
   markingRevealed?: boolean;
@@ -74,6 +81,7 @@ export function MediaStage({
   videoRef,
   currentTimeSeconds,
   activeRecordingName,
+  personalNote,
   onSelectRecording,
   videoRevealRequestNonce,
   onTimeUpdate,
@@ -85,6 +93,7 @@ export function MediaStage({
   activeQuiz,
   quizRevealed,
   onOpenLightbox,
+  onOpenImageItem,
   onVideoReady,
   markingActive = false,
   markingRevealed = false,
@@ -107,9 +116,15 @@ export function MediaStage({
 }: MediaStageProps) {
   const [stageTab, setStageTab] = useState<'both' | 'diagram' | 'video'>('both');
   const [videoLoadError, setVideoLoadError] = useState(false);
+  const [receiptOpen, setReceiptOpen] = useState(false);
   const quizMasked = Boolean(activeQuiz && !quizRevealed);
   const markingMasked = Boolean(markingActive && !markingRevealed);
   const anyMasked = quizMasked || markingMasked;
+  const reloadStatus = lecture.assets.reloadVerification;
+  const fileAudit = lecture.assets.fileAudit ?? [];
+  const acceptedAuditCount = fileAudit.filter((a) => a.disposition === 'recognized').length;
+  const skippedAuditCount = fileAudit.filter((a) => a.disposition === 'skipped').length;
+  const rejectedAuditCount = fileAudit.filter((a) => a.disposition === 'rejected').length;
 
   const recordings =
     lecture.assets.recordings && lecture.assets.recordings.length > 0
@@ -129,6 +144,15 @@ export function MediaStage({
     recordings.find((r) => r.name === activeRecordingName) ?? recordings[0];
   const activeVideoUrl = activeRecording?.url || lecture.assets.videoUrl;
   const activeDurationLabel = activeRecording?.durationLabel ?? lecture.durationLabel;
+  const hasAttachedVideo = Boolean(activeVideoUrl && !videoLoadError);
+  const hasOriginalFrame = Boolean(hasAttachedVideo || activeCard?.customImageUrl);
+  const originalFrameLabel =
+    [
+      hasAttachedVideo ? activeRecording?.name || lecture.assets.videoName : undefined,
+      activeCard?.customImageName,
+    ]
+      .filter(Boolean)
+      .join(' · ') || undefined;
 
   useEffect(() => {
     setVideoLoadError(false);
@@ -157,7 +181,9 @@ export function MediaStage({
 
   const hasDiagramOrImage = Boolean(
     activeCard &&
-      (activeCard.customImageUrl || activeCard.diagram.candles.length > 0),
+      (activeCard.customImageUrl ||
+        activeCard.comparisonExamples ||
+        activeCard.diagram.candles.length > 0),
   );
   const canCheckMarking =
     lecture.lectureNumber === 3 &&
@@ -450,7 +476,28 @@ export function MediaStage({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {lecture.status === 'imported' && (
+                <button
+                  type="button"
+                  onClick={() => setReceiptOpen((v) => !v)}
+                  aria-expanded={receiptOpen}
+                  className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    reloadStatus && !reloadStatus.allSavedFilesOpenable
+                      ? 'border-[#eba24b]/60 bg-[#eba24b]/15 text-[#f6c47e]'
+                      : receiptOpen
+                        ? 'border-[#57c2b3] bg-[#57c2b3]/20 text-white'
+                        : 'border-white/20 text-[#e8eaed] hover:bg-white/10'
+                  }`}
+                >
+                  <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    Import receipt
+                    {fileAudit.length > 0 ? ` (${acceptedAuditCount}/${fileAudit.length})` : ''}
+                  </span>
+                </button>
+              )}
+
               {lecture.assets.pdfUrl && !anyMasked && (
                 <button
                   type="button"
@@ -474,6 +521,88 @@ export function MediaStage({
               )}
             </div>
           </div>
+
+          {/* Expandable Per-Lecture Import Receipt & Reload Verification */}
+          {lecture.status === 'imported' &&
+            (receiptOpen || (reloadStatus && !reloadStatus.allSavedFilesOpenable)) && (
+              <div
+                aria-label={`${lecture.code} Import Receipt and Reload Check`}
+                className="border-b border-white/10 bg-charcoal-deep px-4 py-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {reloadStatus && !reloadStatus.allSavedFilesOpenable ? (
+                      <AlertTriangle className="h-4 w-4 text-[#f3b664]" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 text-[#57c2b3]" />
+                    )}
+                    <span className="font-semibold text-white">
+                      {lecture.code} Import Receipt &amp; Reload Verification
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-[#cbd2d9] tabular-nums">
+                    Transcript: {lecture.assets.translationDraftName ?? 'None'} · Images saved:{' '}
+                    {lecture.assets.topicImages.length}
+                    {fileAudit.length > 0
+                      ? ` · Accepted ${acceptedAuditCount} · Skipped ${skippedAuditCount} · Rejected ${rejectedAuditCount}`
+                      : ''}
+                  </span>
+                </div>
+
+                {reloadStatus && (
+                  <p
+                    className={`mt-1.5 text-[11px] ${
+                      reloadStatus.allSavedFilesOpenable
+                        ? 'text-[#57c2b3]'
+                        : 'text-[#f6c47e]'
+                    }`}
+                  >
+                    {reloadStatus.note} (Videos {reloadStatus.verifiedVideoCount}/{reloadStatus.expectedVideoCount}, Images {reloadStatus.verifiedImageCount}/{reloadStatus.expectedImageCount}
+                    {reloadStatus.expectedPdf
+                      ? `, PDF ${reloadStatus.verifiedPdf ? '1/1' : '0/1'}`
+                      : ''}
+                    )
+                  </p>
+                )}
+
+                {fileAudit.length > 0 ? (
+                  <ul className="mt-2.5 max-h-40 space-y-1 overflow-y-auto pr-1">
+                    {fileAudit.map((entry, idx) => (
+                      <li
+                        key={`${entry.relativePath}-${idx}`}
+                        className="flex items-start gap-2 rounded border border-white/10 bg-charcoal px-2.5 py-1.5"
+                      >
+                        {entry.disposition === 'recognized' ? (
+                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#57c2b3]" />
+                        ) : entry.disposition === 'skipped' ? (
+                          <MinusCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f3b664]" />
+                        ) : (
+                          <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#f28b82]" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="truncate font-mono text-[11px] font-semibold text-white">
+                              {entry.fileName}
+                            </span>
+                            <span className="font-mono text-[10px] uppercase text-[#cbd2d9]">
+                              {entry.disposition} · {entry.assignedRole}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#9aa3ad]">{entry.reason}</p>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-[11px] text-[#9aa3ad]">
+                    Summary: {lecture.assets.sourceLabel} · Notes:{' '}
+                    {lecture.assets.detailedNotesName ?? 'None'} · Transcript:{' '}
+                    {lecture.assets.translationDraftName ?? 'None'} · Images:{' '}
+                    {lecture.assets.topicImages.length}
+                  </p>
+                )}
+              </div>
+            )}
 
           {lecture.status === 'pending' ? (
             <div className="flex min-h-[240px] flex-col items-center justify-center gap-2 bg-charcoal-deep px-6 py-10 text-center">
@@ -499,22 +628,36 @@ export function MediaStage({
             />
           ) : hasDiagramOrImage && activeCard ? (
             <div>
-              <CandlestickDiagram
-                diagram={activeCard.diagram}
-                customImageUrl={activeCard.customImageUrl}
-                customImageName={activeCard.customImageName}
-                quizMasked={quizMasked}
-                markingMode={markingActive}
-                markingRevealed={markingRevealed}
-                isDemoFixture={markingIsDemoFixture}
-                focusedCandleIdx={markingFocusedCandleIdx}
-                onFocusedCandleChange={onMarkingFocusCandleChange}
-                onSelectCandle={onMarkingSelectCandle}
-                userMarks={markingUserMarks}
-                botMarks={markingBotMarks}
-                teacherMarks={markingTeacherMarks}
-                onDiagramKeyDown={onMarkingDiagramKeyDown}
-              />
+              {!anyMasked && !markingActive && activeCard.comparisonExamples ? (
+                <SideBySideComparison
+                  comparison={activeCard.comparisonExamples}
+                  hasOriginalFrame={hasOriginalFrame}
+                  originalFrameLabel={originalFrameLabel}
+                  originalImageUrl={activeCard.customImageUrl}
+                  originalImageName={activeCard.customImageName}
+                  personalNote={personalNote}
+                  onWatchExample={(ts) =>
+                    handleOpenWatchExample(ts, activeCard.recordingName)
+                  }
+                />
+              ) : (
+                <CandlestickDiagram
+                  diagram={activeCard.diagram}
+                  customImageUrl={activeCard.customImageUrl}
+                  customImageName={activeCard.customImageName}
+                  quizMasked={quizMasked}
+                  markingMode={markingActive}
+                  markingRevealed={markingRevealed}
+                  isDemoFixture={markingIsDemoFixture}
+                  focusedCandleIdx={markingFocusedCandleIdx}
+                  onFocusedCandleChange={onMarkingFocusCandleChange}
+                  onSelectCandle={onMarkingSelectCandle}
+                  userMarks={markingUserMarks}
+                  botMarks={markingBotMarks}
+                  teacherMarks={markingTeacherMarks}
+                  onDiagramKeyDown={onMarkingDiagramKeyDown}
+                />
+              )}
               {activeCard.moments && activeCard.moments.length > 0 && !anyMasked && (
                 <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 bg-charcoal-deep px-4 py-2">
                   <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#9aa3ad]">
@@ -706,6 +849,45 @@ export function MediaStage({
               </div>
             </div>
           )}
+
+          {/* Clickable Saved Images / Fib Reference Frames Strip */}
+          {lecture.status === 'imported' &&
+            lecture.assets.topicImages.length > 0 &&
+            !anyMasked && (
+              <div className="border-t border-white/10 bg-charcoal-deep px-4 py-2.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-[0.06em] text-[#9aa3ad]">
+                    <ImageIcon className="h-3.5 w-3.5 text-[#57c2b3]" />
+                    <span>
+                      Saved Lecture Images ({lecture.assets.topicImages.length})
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-[#9aa3ad]">
+                    Click any frame to open in viewer
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {lecture.assets.topicImages.map((img) => (
+                    <button
+                      key={img.name}
+                      type="button"
+                      disabled={!img.url}
+                      onClick={() => onOpenImageItem?.({ name: img.name, url: img.url })}
+                      className={`inline-flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[11px] transition-colors ${
+                        activeCard?.customImageName === img.name
+                          ? 'border-[#57c2b3] bg-[#57c2b3]/20 text-white'
+                          : img.url
+                            ? 'border-white/15 bg-charcoal text-[#e8eaed] hover:border-[#57c2b3] hover:text-white'
+                            : 'border-white/10 bg-charcoal text-[#9aa3ad] opacity-60'
+                      }`}
+                    >
+                      <ImageIcon className="h-3 w-3 text-[#57c2b3]" />
+                      <span>{img.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
           {/* Lecture-scoped timestamp jump strip (only this lecture's own timestamps) */}
           {lecture.status === 'imported' && clipItems.length > 0 && !anyMasked && (

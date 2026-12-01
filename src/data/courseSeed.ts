@@ -2,6 +2,7 @@ import type {
   GlossaryTerm,
   LectureRecord,
   OpenQuestion,
+  ReferenceCollectionRecord,
   StudyDeskState,
   StudyRule,
   TopicCard,
@@ -50,6 +51,89 @@ export const VERIFIED_LECTURE_METADATA: Record<number, VerifiedLectureMetadata> 
       { timestamp: '32:08', label: 'Reveal' },
     ],
   },
+  15: {
+    lectureNumber: 15,
+    title: 'Fibonacci retracements, corrections and extensions',
+    topics: [
+      {
+        timestamp: '13:49',
+        title: 'Deep Retracement on MSS (0.50–0.618)',
+        summary:
+          'When retracing a Market Structure Shift (MSS), watch the deeper 0.50–0.618 Fibonacci zone using the impulse leg anchor.',
+        keywords: ['mss', 'deep retracement', '0.5', '0.618'],
+      },
+      {
+        timestamp: '17:33',
+        title: 'Shallow Continuation Retracement on BOS (0.236–0.382)',
+        summary:
+          'For trend continuation Break of Structure (BOS), corrections typically remain shallower at 0.236–0.382.',
+        keywords: ['bos', 'shallow', 'continuation', '0.236', '0.382'],
+      },
+      {
+        timestamp: '27:40',
+        endTimestamp: '28:05',
+        title: 'Three-Click ABC Trend-Based Extension',
+        summary:
+          'Three-click Trend-Based Fib Extension across A → B → C (27:30–28:05) showing 1, 1.41, 1.618, and 2 ratio levels. Keep distinct from the Two-Click Beyond-Point-3 Projection.',
+        keywords: ['three-click', 'trend-based', 'abc', 'extension', '27:40', '1.41', '1.618'],
+      },
+      {
+        timestamp: '33:01',
+        endTimestamp: '34:38',
+        title: 'Two-Click Beyond-Point-3 Projection',
+        summary:
+          'Two-click Fib retracement projection measured beyond Point 3 (33:01–34:38) referencing 1.38 / 1.418 and 1.618 levels. Keep distinct from the Three-Click ABC Extension; exact TP1/TP2 assignment remains open in L15-Q01.',
+        keywords: ['two-click', 'projection', 'point 3', '33:01', '34:38', '1.38', '1.418', 'fib photo 07'],
+      },
+    ],
+    moments: [
+      { timestamp: '13:18', label: 'MSS Deep Retracement' },
+      { timestamp: '17:33', label: 'BOS Shallow Retracement' },
+      { timestamp: '27:40', label: 'Three-Click ABC Extension' },
+      { timestamp: '33:01', label: 'Two-Click Beyond-Point-3 Projection' },
+    ],
+  },
+  18: {
+    lectureNumber: 18,
+    title: 'Fundamental Analysis, Macro Economics & Final Review',
+    topics: [],
+  },
+};
+
+export const DEFAULT_REFERENCE_COLLECTIONS: ReferenceCollectionRecord[] = [
+  {
+    id: 'plan-z',
+    title: 'Plan Z References',
+    description:
+      'Reference screenshots and visual question cards (e.g. 49 screenshots & 4 question cards), stored separately from Lectures 01–18.',
+    importedAt: '',
+    sourceLabel: 'Not yet imported',
+    files: [],
+    fileAudit: [],
+  },
+  {
+    id: 'shared-course',
+    title: 'Shared Course References',
+    description:
+      'Shared teacher-frame sheets, SBT handouts, and cross-lecture question sheets stored separately from Lectures 01–18.',
+    importedAt: '',
+    sourceLabel: 'Not yet imported',
+    files: [],
+    fileAudit: [],
+  },
+];
+
+export const LECTURE_15_FIB_OPEN_QUESTION: OpenQuestion = {
+  id: 'L15-Q01',
+  lectureNumber: 15,
+  timestamp: '27:40 / 33:01–34:38',
+  title: 'L15 Fib Tool Anchors, Ratios & Plan Z C→D / D→E Answer Still Needed',
+  question:
+    'For Fib Photo 07 and Plan Z, which specific ratios (1.38 / 1.418 vs 1.618) and exact anchor clicks govern the Three-Click ABC Extension (27:40) vs Two-Click Beyond-Point-3 Projection (33:01–34:38), and what does the teacher require for the Plan Z C→D short and D→E bounce?',
+  whyItMatters:
+    'L15 27:40 demonstrates the Three-Click ABC Trend-Based Extension while 33:01–34:38 demonstrates the Two-Click Beyond-Point-3 Projection, but explicit TP1/TP2 priority and Plan Z C→D short / D→E bounce rules still need the teacher’s answer.',
+  status: 'unresolved',
+  resolutionWording: '',
 };
 
 export const LECTURE_03_VIDEO_URL =
@@ -196,39 +280,197 @@ const LECTURE_03_TOPIC_CARDS: TopicCard[] = [
     timestamp: '15:25',
     watchExampleTimestamp: '15:33',
     shortExplanation:
-      'In a rising market, the second bearish candle must close its body below the first bearish candle’s low for the two-candle retracement rule. A wick-only break leaves the two-candle test unconfirmed; evaluate the inside-bar rule independently.',
+      'In a rising market, the second bearish candle must close its body strictly below the first bearish candle’s low for the two-candle retracement rule. A wick-only break that closes back above leaves the two-candle test unconfirmed; exact equality stays open in OQ-02.',
     replayCheckPrompt:
-      'Replay the second candle one step at a time. At what point can you distinguish a trade below the boundary from a close below it?',
+      'Step Candle 2 one stage at a time: while Candle 2 is still forming below Bear 1’s low, the result stays hidden. Only when Candle 2 closes can you tell a qualifying close from a wick-only rejection.',
     visibleNow:
-      'Rising impulse followed by a first bearish candle and a second bearish candle probing downward.',
+      'Rising impulse followed by Bear 1 establishing the comparison line at Bear 1’s low, with Candle 2 testing below it.',
     waitingFor:
-      'The second bearish candle to CLOSE its body strictly below the first bearish candle’s low wick.',
+      'Candle 2 to CLOSE strictly below Bear 1’s low; exact equality (Close === Bear 1 Low) stays unresolved in OQ-02.',
     invalidation:
-      'A wick-only break leaves the two-candle retracement test unconfirmed; evaluate the inside-bar rule independently against the mother-candle range.',
+      'If Candle 2 wicks below Bear 1’s low and closes back above it, the two-candle test is unconfirmed; evaluate the inside-bar rule independently on the Mother Candle boundaries.',
     linkedRuleId: 'L03-R03',
     diagram: {
       id: 'diag-l03-c03',
-      title: 'Two-Candle Retracement vs. Wick-Only Break',
-      subtitle: '15:33 rule check & 31:55 chart replay test (illustrative schematic)',
-      timeframeLabel: 'Illustrative Schematic · 15:33 / 31:55',
+      title: 'Wick-Only Break vs. Bear 1 Low (31:55 Decision Pause)',
+      subtitle: '15:33 rule check & 31:55 chart replay test (illustrative study schematic)',
+      timeframeLabel: 'Illustrative Study Schematic · 15:33 / 31:55',
       candles: [
         { id: 'c1', open: 104, high: 110.5, low: 103.5, close: 109.8 },
         { id: 'c2', open: 109.8, high: 116, low: 109.2, close: 115.2 },
         { id: 'c3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
         { id: 'c4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
         { id: 'c5', label: 'Bear 2 (Wick)', open: 113.2, high: 114.2, low: 110.6, close: 112.5 },
-        { id: 'c6', label: 'Later Close', open: 112.5, high: 113.0, low: 109.8, close: 110.4, isFutureInQuiz: true },
       ],
       levels: [
-        { id: 'ref-low', price: 112.0, label: 'Bear 1 Low Wick', style: 'dashed', tone: 'amber' },
-        { id: 'mc-open', price: 118.4, label: 'MC Open', style: 'solid', tone: 'neutral', hideInQuiz: true },
+        { id: 'ref-low', price: 112.0, label: 'Comparison Line: Bear 1 Low (112.0)', style: 'dashed', tone: 'amber' },
+        { id: 'mc-open', price: 118.4, label: 'MC Open (118.4)', style: 'solid', tone: 'neutral', hideInQuiz: true },
       ],
       annotations: [
-        { candleId: 'c4', text: '1st Bearish', position: 'above' },
-        { candleId: 'c5', text: 'Wick < Low, close > Low', position: 'below', hideInQuiz: true },
-        { candleId: 'c6', text: 'Confirmed close < Low', position: 'above', hideInQuiz: true },
+        { candleId: 'c4', text: 'Bear 1 sets Low 112.0', position: 'above' },
+        { candleId: 'c5', text: 'Wick 110.6 < 112.0, Close 112.5 > 112.0', position: 'below', hideInQuiz: true },
       ],
-      quizPromptQuestion: 'Has the two-candle retracement started at Candle 5?',
+      quizPromptQuestion: 'Has the two-candle retracement started at Bear 2?',
+    },
+    comparisonExamples: {
+      title: 'L03-R03 Side-by-Side Comparison · Qualifying Close vs. Wick-Only Rejection',
+      ruleId: 'L03-R03',
+      openQuestionId: 'OQ-02',
+      openQuestionNote:
+        'OQ-02 (36:19): Exact equality where Close[2] === Bear 1 Low (112.0) to the tick remains unresolved — only a strict close below (< 112.0) qualifies here.',
+      steps: [
+        {
+          stepNumber: 1,
+          label: 'Step 1: Bear 1 Closes',
+          summary:
+            'Bear 1 closes (O 118.4 · L 112.0 · C 113.2) and draws the exact comparison line at Bear 1 Low = 112.0. Candle 2 has not printed yet — outcome hidden.',
+          decisionCandleClosed: false,
+        },
+        {
+          stepNumber: 2,
+          label: 'Step 2: Candle 2 Forming (Below 112.0)',
+          summary:
+            'While Candle 2 is still forming, price trades below 112.0 (Low 110.6). Both setups look identical intrabar — keep the result hidden until Candle 2 closes.',
+          decisionCandleClosed: false,
+        },
+        {
+          stepNumber: 3,
+          label: 'Step 3: Candle 2 Closes — Reveal Result',
+          summary:
+            'Candle 2 closes: Left closes strictly below 112.0 (110.4 < 112.0, qualifies); Right wicks to 110.6 and closes back above at 112.5 (two-candle test unconfirmed).',
+          decisionCandleClosed: true,
+        },
+      ],
+      panels: [
+        {
+          id: 'l03-r03-qualifying',
+          label: 'Example A · Qualifying Second Bearish Close',
+          timestamp: '15:25',
+          outcome: 'qualifies',
+          outcomeLabel: 'Qualifies · Two-Candle Retracement Confirmed',
+          outcomeDetail:
+            'Bear 2 closed its body strictly below Bear 1 Low (110.4 < 112.0). Mark the impulse High (119.5) and wait for structure confirmation.',
+          comparisonLevelLabel: 'Bear 1 Low = 112.0',
+          sourceBasis:
+            'Detailed Study Notes & Translation Draft (15:25): Two bearish candles after a rise where the second closes strictly below the first bearish candle’s low.',
+          stepSnapshots: [
+            {
+              stepNumber: 1,
+              pendingHint: 'Bear 1 closed with Low = 112.0. Waiting for Candle 2.',
+              candles: [
+                { id: 'a1', open: 104.0, high: 110.5, low: 103.5, close: 109.8 },
+                { id: 'a2', open: 109.8, high: 116.0, low: 109.2, close: 115.2 },
+                { id: 'a3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
+                { id: 'a4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
+              ],
+              levels: [
+                { id: 'a-lvl-1', price: 112.0, label: 'Bear 1 Low (112.0)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'a4', text: 'Bear 1 Low = 112.0', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 2,
+              pendingHint: 'Candle 2 forming below 112.0 — result hidden until close.',
+              candles: [
+                { id: 'a1', open: 104.0, high: 110.5, low: 103.5, close: 109.8 },
+                { id: 'a2', open: 109.8, high: 116.0, low: 109.2, close: 115.2 },
+                { id: 'a3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
+                { id: 'a4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
+                { id: 'a5', label: 'Bear 2 (Forming)', open: 113.2, high: 113.8, low: 110.6, close: 111.5, isForming: true },
+              ],
+              levels: [
+                { id: 'a-lvl-1', price: 112.0, label: 'Bear 1 Low (112.0)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'a5', text: 'Forming < 112.0', position: 'below' },
+              ],
+            },
+            {
+              stepNumber: 3,
+              pendingHint: 'Candle 2 closed at 110.4 (< 112.0).',
+              candles: [
+                { id: 'a1', open: 104.0, high: 110.5, low: 103.5, close: 109.8 },
+                { id: 'a2', open: 109.8, high: 116.0, low: 109.2, close: 115.2 },
+                { id: 'a3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
+                { id: 'a4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
+                { id: 'a5', label: 'Bear 2 (Close)', open: 113.2, high: 113.8, low: 109.8, close: 110.4 },
+              ],
+              levels: [
+                { id: 'a-lvl-1', price: 112.0, label: 'Bear 1 Low (112.0)', style: 'dashed', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'a5', text: 'Close 110.4 < 112.0', position: 'below' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'l03-r03-wick-only',
+          label: 'Example B · Wick-Only Break Closing Back Above',
+          timestamp: '15:33 / 31:55',
+          outcome: 'unconfirmed',
+          outcomeLabel: 'Unconfirmed · Wick-Only Break (Closes Back Above)',
+          outcomeDetail:
+            'Bear 2 wicked to 110.6 (< 112.0) but closed back above Bear 1 Low at 112.5 (> 112.0). Two-candle test stays unconfirmed; track Inside Bar on Mother Candle boundaries instead.',
+          comparisonLevelLabel: 'Bear 1 Low = 112.0',
+          sourceBasis:
+            'Translation Draft & Quiz (15:33 & 31:55–32:22): Wick-only penetration rejected; Candle 2 closing above Bear 1 Low does not confirm the two-candle test.',
+          stepSnapshots: [
+            {
+              stepNumber: 1,
+              pendingHint: 'Bear 1 closed with Low = 112.0. Waiting for Candle 2.',
+              candles: [
+                { id: 'b1', open: 104.0, high: 110.5, low: 103.5, close: 109.8 },
+                { id: 'b2', open: 109.8, high: 116.0, low: 109.2, close: 115.2 },
+                { id: 'b3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
+                { id: 'b4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
+              ],
+              levels: [
+                { id: 'b-lvl-1', price: 112.0, label: 'Bear 1 Low (112.0)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'b4', text: 'Bear 1 Low = 112.0', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 2,
+              pendingHint: 'Candle 2 forming below 112.0 — result hidden until close.',
+              candles: [
+                { id: 'b1', open: 104.0, high: 110.5, low: 103.5, close: 109.8 },
+                { id: 'b2', open: 109.8, high: 116.0, low: 109.2, close: 115.2 },
+                { id: 'b3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
+                { id: 'b4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
+                { id: 'b5', label: 'Bear 2 (Forming)', open: 113.2, high: 114.2, low: 110.6, close: 111.5, isForming: true },
+              ],
+              levels: [
+                { id: 'b-lvl-1', price: 112.0, label: 'Bear 1 Low (112.0)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'b5', text: 'Forming < 112.0', position: 'below' },
+              ],
+            },
+            {
+              stepNumber: 3,
+              pendingHint: 'Candle 2 closed at 112.5 (> 112.0).',
+              candles: [
+                { id: 'b1', open: 104.0, high: 110.5, low: 103.5, close: 109.8 },
+                { id: 'b2', open: 109.8, high: 116.0, low: 109.2, close: 115.2 },
+                { id: 'b3', label: 'High', open: 115.2, high: 119.5, low: 114.6, close: 118.4, isReference: true },
+                { id: 'b4', label: 'Bear 1', open: 118.4, high: 118.8, low: 112.0, close: 113.2, isReference: true },
+                { id: 'b5', label: 'Bear 2 (Wick)', open: 113.2, high: 114.2, low: 110.6, close: 112.5 },
+              ],
+              levels: [
+                { id: 'b-lvl-1', price: 112.0, label: 'Bear 1 Low (112.0)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'b5', text: 'Wick 110.6, Close 112.5 > 112.0', position: 'below' },
+              ],
+            },
+          ],
+        },
+      ],
     },
     quiz: {
       id: 'L03-Q01',
@@ -281,34 +523,199 @@ const LECTURE_03_TOPIC_CARDS: TopicCard[] = [
     shortExplanation:
       'Evaluate the inside-bar rule independently against the first counter-candle (Mother Candle) range: closing beyond the directional wick qualifies retracement, while closing through the disputed opposite boundary (open vs. high wick) cancels it.',
     replayCheckPrompt:
-      'Follow the candidate from 19:43, then compare the cancellation at 22:28–22:58. Preserve both boundaries until one side resolves.',
+      'Follow the candidate from 19:43, then compare the cancellation at 22:28–22:58. Preserve both boundaries until a candle closes beyond one side.',
     visibleNow:
-      'Bearish Mother Candle with its opening price and low wick, containing multiple inner candles.',
+      'Bearish Mother Candle with its directional low wick and opposite upper boundary (open vs. high wick), containing inner candles.',
     waitingFor:
-      'Either a bearish close below the Mother Candle low wick (confirms retracement) or a bullish close above the opposite boundary (cancels candidate).',
+      'Either a bearish close below the Mother Candle low wick to confirm retracement or a bullish close above the opposite boundary to cancel.',
     invalidation:
-      'A body close above the Mother Candle’s opposite boundary (22:28–22:58) cancels the candidate; note the open question between Open vs. High wick when a prominent upper wick exists.',
+      'A body close above the Mother Candle’s opposite boundary (22:28–22:58) cancels the candidate; note the open question between Open vs. High wick (OQ-01).',
     linkedRuleId: 'L03-R05',
     diagram: {
       id: 'diag-l03-c04',
       title: 'Mother Candle Boundaries & Cancellation',
-      subtitle: '19:43–20:43 qualification vs. 22:28–22:58 opposite close cancellation (illustrative schematic)',
-      timeframeLabel: 'Mother Range · 22:05',
+      subtitle: '19:43–20:43 qualification vs. 22:28–22:58 opposite close cancellation (illustrative study schematic)',
+      timeframeLabel: 'Mother Range · 19:43 / 22:28',
       candles: [
         { id: 'c1', open: 111, high: 118.5, low: 110.5, close: 118.0 },
         { id: 'c2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
         { id: 'c3', label: 'IB 1', open: 113.5, high: 116.5, low: 112.4, close: 115.2 },
         { id: 'c4', label: 'IB 2', open: 115.2, high: 117.4, low: 113.0, close: 116.8 },
-        { id: 'c5', label: 'Cancel >Open', open: 116.8, high: 120.0, low: 116.4, close: 119.6, isFutureInQuiz: true },
+        { id: 'c5', label: 'Cancel >Opp', open: 116.8, high: 120.2, low: 116.4, close: 119.6, isFutureInQuiz: true },
       ],
       levels: [
-        { id: 'm-open', price: 118.0, label: 'MC Open', style: 'dashed', tone: 'amber' },
-        { id: 'm-high', price: 119.2, label: 'MC High Wick (Open Q)', style: 'dashed', tone: 'neutral' },
-        { id: 'm-low', price: 112.0, label: 'MC Low Wick', style: 'solid', tone: 'teal' },
+        { id: 'm-open', price: 118.0, label: 'MC Open (118.0 · OQ-01)', style: 'dashed', tone: 'amber' },
+        { id: 'm-high', price: 119.2, label: 'MC High Wick (119.2 · OQ-01)', style: 'dashed', tone: 'neutral' },
+        { id: 'm-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'teal' },
       ],
       annotations: [
         { candleId: 'c2', text: 'Mother Candle', position: 'above' },
-        { candleId: 'c5', text: 'Opposite break cancels', position: 'above', hideInQuiz: true },
+        { candleId: 'c5', text: 'Opposite close cancels', position: 'above', hideInQuiz: true },
+      ],
+    },
+    comparisonExamples: {
+      title: 'L03-R05 Inside-Bar Mother Range · Mother-Low Qualification vs. Opposite Cancellation',
+      ruleId: 'L03-R05',
+      openQuestionId: 'OQ-01',
+      openQuestionNote:
+        'OQ-01 (19:43 / 22:28): Disputed opposite cancellation boundary (MC Open 118.0 vs. MC High Wick 119.2 when a prominent upper wick exists) remains unresolved; Example B closes above both (119.6).',
+      steps: [
+        {
+          stepNumber: 1,
+          label: 'Step 1: Mother Candle Closed (19:43)',
+          summary:
+            'Bearish Mother Candle closes (O 118.0 · H 119.2 · L 112.0 · C 113.5), locking MC Low Wick (112.0) below and opposite boundary (Open 118.0 / High 119.2) above.',
+          decisionCandleClosed: false,
+        },
+        {
+          stepNumber: 2,
+          label: 'Step 2: Inside Bars & Probing Candle Forming',
+          summary:
+            'Inner candles stay inside the Mother Candle range; a resolving candle is currently forming at a boundary — outcome stays hidden until it closes.',
+          decisionCandleClosed: false,
+        },
+        {
+          stepNumber: 3,
+          label: 'Step 3: Resolution Candle Closes — Reveal Result',
+          summary:
+            'Left closes below MC Low Wick (111.0 < 112.0, qualifies retracement); Right closes above the opposite boundary (119.6 > 119.2, cancels the Mother candidate).',
+          decisionCandleClosed: true,
+        },
+      ],
+      panels: [
+        {
+          id: 'l03-r05-qualifies',
+          label: 'Example A · Bearish Close Below Mother Low',
+          timestamp: '19:43–20:43',
+          outcome: 'qualifies',
+          outcomeLabel: 'Qualifies · Inside-Bar Retracement Confirmed',
+          outcomeDetail:
+            'After inside bars held inside the Mother range, a bearish candle closed strictly below MC Low Wick (111.0 < 112.0), qualifying retracement.',
+          comparisonLevelLabel: 'MC Low Wick = 112.0',
+          sourceBasis:
+            'Detailed Study Notes & Translation Draft (19:43–20:43 / 22:05): Inside bars accumulate inside the Mother Candle range; a bearish close below Mother Low qualifies retracement.',
+          stepSnapshots: [
+            {
+              stepNumber: 1,
+              pendingHint: 'Mother Candle boundaries set (Low 112.0, Open 118.0, High 119.2).',
+              candles: [
+                { id: 'ma1', open: 111.0, high: 118.5, low: 110.5, close: 118.0 },
+                { id: 'ma2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
+              ],
+              levels: [
+                { id: 'ma-open', price: 118.0, label: 'MC Open (118.0)', style: 'dashed', tone: 'amber' },
+                { id: 'ma-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'ma2', text: 'Mother sets 112.0–118.0', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 2,
+              pendingHint: 'Inside bars holding; resolving candle forming near 112.0.',
+              candles: [
+                { id: 'ma1', open: 111.0, high: 118.5, low: 110.5, close: 118.0 },
+                { id: 'ma2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
+                { id: 'ma3', label: 'IB 1', open: 113.5, high: 116.5, low: 112.4, close: 115.2 },
+                { id: 'ma4', label: 'IB 2', open: 115.2, high: 116.8, low: 112.6, close: 113.4 },
+                { id: 'ma5', label: 'Forming', open: 113.4, high: 114.0, low: 110.8, close: 111.6, isForming: true },
+              ],
+              levels: [
+                { id: 'ma-open', price: 118.0, label: 'MC Open (118.0)', style: 'dashed', tone: 'amber' },
+                { id: 'ma-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'ma5', text: 'Forming < 112.0', position: 'below' },
+              ],
+            },
+            {
+              stepNumber: 3,
+              pendingHint: 'Bearish candle closed at 111.0 (< 112.0).',
+              candles: [
+                { id: 'ma1', open: 111.0, high: 118.5, low: 110.5, close: 118.0 },
+                { id: 'ma2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
+                { id: 'ma3', label: 'IB 1', open: 113.5, high: 116.5, low: 112.4, close: 115.2 },
+                { id: 'ma4', label: 'IB 2', open: 115.2, high: 116.8, low: 112.6, close: 113.4 },
+                { id: 'ma5', label: 'Break < MC Low', open: 113.4, high: 114.0, low: 110.4, close: 111.0 },
+              ],
+              levels: [
+                { id: 'ma-open', price: 118.0, label: 'MC Open (118.0)', style: 'dashed', tone: 'neutral' },
+                { id: 'ma-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'ma5', text: 'Close 111.0 < 112.0', position: 'below' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'l03-r05-cancelled',
+          label: 'Example B · Opposite Boundary Cancellation',
+          timestamp: '22:28–22:58',
+          outcome: 'cancelled',
+          outcomeLabel: 'Cancelled · Opposite Close Invalidates Candidate',
+          outcomeDetail:
+            'Before breaking MC Low (112.0), a bullish candle closed above the opposite Mother boundary (119.6 > 118.0 Open / 119.2 High). This inside-bar candidate is cancelled.',
+          comparisonLevelLabel: 'Opposite Boundary: 118.0 Open / 119.2 High',
+          sourceBasis:
+            'Detailed Study Notes & Translation Draft (22:28–22:58): If inside-bar action rotates upward and closes through the opposite boundary first, the candidate cancels.',
+          stepSnapshots: [
+            {
+              stepNumber: 1,
+              pendingHint: 'Mother Candle boundaries set (Low 112.0, Open 118.0, High 119.2).',
+              candles: [
+                { id: 'mb1', open: 111.0, high: 118.5, low: 110.5, close: 118.0 },
+                { id: 'mb2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
+              ],
+              levels: [
+                { id: 'mb-high', price: 119.2, label: 'MC High Wick (119.2)', style: 'dashed', tone: 'neutral' },
+                { id: 'mb-open', price: 118.0, label: 'MC Open (118.0)', style: 'dashed', tone: 'amber' },
+                { id: 'mb-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'mb2', text: 'Mother sets range', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 2,
+              pendingHint: 'Inside bars rotated up; bullish candle forming near opposite boundary.',
+              candles: [
+                { id: 'mb1', open: 111.0, high: 118.5, low: 110.5, close: 118.0 },
+                { id: 'mb2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
+                { id: 'mb3', label: 'IB 1', open: 113.5, high: 116.5, low: 112.4, close: 115.2 },
+                { id: 'mb4', label: 'IB 2', open: 115.2, high: 117.4, low: 113.0, close: 116.8 },
+                { id: 'mb5', label: 'Forming', open: 116.8, high: 120.2, low: 116.4, close: 119.4, isForming: true },
+              ],
+              levels: [
+                { id: 'mb-high', price: 119.2, label: 'MC High Wick (119.2)', style: 'dashed', tone: 'neutral' },
+                { id: 'mb-open', price: 118.0, label: 'MC Open (118.0)', style: 'dashed', tone: 'amber' },
+                { id: 'mb-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'mb5', text: 'Forming > Opp', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 3,
+              pendingHint: 'Bullish candle closed at 119.6 (> MC Open & High).',
+              candles: [
+                { id: 'mb1', open: 111.0, high: 118.5, low: 110.5, close: 118.0 },
+                { id: 'mb2', label: 'Mother', open: 118.0, high: 119.2, low: 112.0, close: 113.5, isReference: true },
+                { id: 'mb3', label: 'IB 1', open: 113.5, high: 116.5, low: 112.4, close: 115.2 },
+                { id: 'mb4', label: 'IB 2', open: 115.2, high: 117.4, low: 113.0, close: 116.8 },
+                { id: 'mb5', label: 'Cancel > Opp', open: 116.8, high: 120.2, low: 116.4, close: 119.6 },
+              ],
+              levels: [
+                { id: 'mb-high', price: 119.2, label: 'MC High Wick (119.2)', style: 'dashed', tone: 'amber' },
+                { id: 'mb-open', price: 118.0, label: 'MC Open (118.0)', style: 'dashed', tone: 'amber' },
+                { id: 'mb-low', price: 112.0, label: 'MC Low Wick (112.0)', style: 'solid', tone: 'neutral' },
+              ],
+              annotations: [
+                { candleId: 'mb5', text: 'Close 119.6 > Opp', position: 'above' },
+              ],
+            },
+          ],
+        },
       ],
     },
   },
@@ -321,34 +728,182 @@ const LECTURE_03_TOPIC_CARDS: TopicCard[] = [
     timestamp: '27:05',
     watchExampleTimestamp: '25:16',
     shortExplanation:
-      'A single counter-candle whose body closes beyond the preceding impulse candle’s opposite extreme wick qualifies the retracement immediately without needing a second counter-candle.',
+      'A single counter-candle whose body closes beyond the preceding impulse candle’s opposite extreme wick qualifies retracement immediately without waiting for a second counter-candle; engulfing the body while leaving the prior extreme wick unclosed fails.',
     replayCheckPrompt:
-      'Pause at 26:21–26:34. Identify the previous candle’s extreme and the counter-candle close. A larger body alone can leave the previous wick intact.',
+      'Pause at 26:21–26:34. Compare the counter-candle close against the prior candle’s extreme wick. A larger body alone can leave the previous wick intact.',
     visibleNow:
-      'Strong impulse candle followed by a single large counter-candle testing the prior candle’s extreme wick.',
+      'Strong bearish impulse candle whose upper extreme wick marks the threshold line.',
     waitingFor:
-      'The counter-candle body to close strictly past the preceding candle’s opposite extreme wick.',
+      'The single bullish counter-candle body to CLOSE strictly past the prior candle’s upper extreme wick.',
     invalidation:
-      'Having a big body that fails to close past the preceding candle’s extreme wick leaves the engulfing condition unmet.',
+      'Having a larger body that engulfs the prior body yet closes below the preceding candle’s extreme wick (26:21–26:34) fails the engulfing condition.',
     linkedRuleId: 'L03-R06',
     diagram: {
       id: 'diag-l03-c05',
       title: 'Single-Candle Engulfing Qualification',
-      subtitle: '25:16–26:34 · Body must close beyond prior extreme wick',
-      timeframeLabel: 'Engulfing Rule · 27:05',
+      subtitle: '25:16–26:34 · Body must close beyond prior extreme wick (illustrative study schematic)',
+      timeframeLabel: 'Engulfing Rule · 25:16 / 26:21',
       candles: [
         { id: 'c1', open: 118, high: 119, low: 113, close: 114 },
         { id: 'c2', label: 'Bear Imp', open: 114, high: 115.0, low: 108.5, close: 109.5, isReference: true },
         { id: 'c3', label: 'Bull Engulf', open: 109.2, high: 116.4, low: 108.8, close: 115.8 },
-        { id: 'c4', open: 115.8, high: 117.5, low: 114.2, close: 116.9, isFutureInQuiz: true },
       ],
       levels: [
-        { id: 'prev-high', price: 115.0, label: 'Prior Candle High Wick (115.0)', style: 'dashed', tone: 'teal' },
+        { id: 'prev-high', price: 115.0, label: 'Comparison Line: Prior High Wick (115.0)', style: 'dashed', tone: 'teal' },
         { id: 'imp-low', price: 108.5, label: 'Marked Swing Low (108.5)', style: 'solid', tone: 'neutral', hideInQuiz: true },
       ],
       annotations: [
-        { candleId: 'c2', text: 'Lowest wick marked', position: 'below', hideInQuiz: true },
+        { candleId: 'c2', text: 'Lowest wick 108.5', position: 'below', hideInQuiz: true },
         { candleId: 'c3', text: 'Closes > 115.0 wick', position: 'above' },
+      ],
+    },
+    comparisonExamples: {
+      title: 'L03-R06 Engulfing-Bar Principle · Extreme-Wick Close vs. Larger-Body Failure',
+      ruleId: 'L03-R06',
+      openQuestionNote:
+        'Detailed Notes (26:21–26:34): Always test the counter-candle close against the preceding candle’s extreme wick (High[i-1] or Low[i-1]), not just its body.',
+      steps: [
+        {
+          stepNumber: 1,
+          label: 'Step 1: Prior Impulse Candle Closed',
+          summary:
+            'Bear Imp closes (O 114.0 · C 109.5 · L 108.5), setting the exact comparison line at its upper extreme wick (115.0 on Left; prominent 116.5 wick on Right).',
+          decisionCandleClosed: false,
+        },
+        {
+          stepNumber: 2,
+          label: 'Step 2: Bullish Counter-Candle Forming',
+          summary:
+            'A strong bullish counter-candle pushes higher, but it has not closed yet — keep the engulfing result hidden until close.',
+          decisionCandleClosed: false,
+        },
+        {
+          stepNumber: 3,
+          label: 'Step 3: Counter-Candle Closes — Reveal Result',
+          summary:
+            'Left closes above Prior High Wick (115.8 > 115.0, qualifies immediately); Right has a bigger body (109.2→115.0) yet leaves the 116.5 wick intact (fails).',
+          decisionCandleClosed: true,
+        },
+      ],
+      panels: [
+        {
+          id: 'l03-r06-qualifies',
+          label: 'Example A · Close Past Prior Extreme Wick',
+          timestamp: '25:16 / 27:05',
+          outcome: 'qualifies',
+          outcomeLabel: 'Qualifies · Single-Candle Engulfing Confirmed',
+          outcomeDetail:
+            'Bull Engulf closed at 115.8 strictly above Prior High Wick (115.0). Mark lowest wick (108.5) and accept retracement without waiting for a second green candle.',
+          comparisonLevelLabel: 'Prior High Wick = 115.0',
+          sourceBasis:
+            'Detailed Study Notes & Translation Draft (25:16 / 27:05): One bullish counter-candle closes through the preceding bearish candle’s high wick.',
+          stepSnapshots: [
+            {
+              stepNumber: 1,
+              pendingHint: 'Bear Imp closed with upper extreme wick = 115.0.',
+              candles: [
+                { id: 'ea1', open: 118.0, high: 119.0, low: 113.0, close: 114.0 },
+                { id: 'ea2', label: 'Bear Imp', open: 114.0, high: 115.0, low: 108.5, close: 109.5, isReference: true },
+              ],
+              levels: [
+                { id: 'ea-lvl', price: 115.0, label: 'Prior High Wick (115.0)', style: 'dashed', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'ea2', text: 'High wick = 115.0', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 2,
+              pendingHint: 'Bullish counter-candle forming — awaiting close vs. 115.0.',
+              candles: [
+                { id: 'ea1', open: 118.0, high: 119.0, low: 113.0, close: 114.0 },
+                { id: 'ea2', label: 'Bear Imp', open: 114.0, high: 115.0, low: 108.5, close: 109.5, isReference: true },
+                { id: 'ea3', label: 'Forming', open: 109.2, high: 116.0, low: 108.8, close: 114.6, isForming: true },
+              ],
+              levels: [
+                { id: 'ea-lvl', price: 115.0, label: 'Prior High Wick (115.0)', style: 'dashed', tone: 'teal' },
+              ],
+              annotations: [
+                { candleId: 'ea3', text: 'Forming', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 3,
+              pendingHint: 'Bull Engulf closed at 115.8 (> 115.0).',
+              candles: [
+                { id: 'ea1', open: 118.0, high: 119.0, low: 113.0, close: 114.0 },
+                { id: 'ea2', label: 'Bear Imp', open: 114.0, high: 115.0, low: 108.5, close: 109.5, isReference: true },
+                { id: 'ea3', label: 'Bull Engulf', open: 109.2, high: 116.4, low: 108.8, close: 115.8 },
+              ],
+              levels: [
+                { id: 'ea-lvl', price: 115.0, label: 'Prior High Wick (115.0)', style: 'dashed', tone: 'teal' },
+                { id: 'ea-low', price: 108.5, label: 'Swing Low (108.5)', style: 'solid', tone: 'neutral' },
+              ],
+              annotations: [
+                { candleId: 'ea3', text: 'Close 115.8 > 115.0', position: 'above' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'l03-r06-fails',
+          label: 'Example B · Larger Body Fails to Close Past Prior Wick',
+          timestamp: '26:21–26:34',
+          outcome: 'fails',
+          outcomeLabel: 'Fails · Larger Body Leaves Prior Wick Unclosed',
+          outcomeDetail:
+            'Large Bull has a bigger body (109.2→115.0) than Bear Imp (114.0→109.5), but its close (115.0) stops below Bear Imp’s upper extreme wick (116.5). Not a qualifying engulfing retracement.',
+          comparisonLevelLabel: 'Prior High Wick = 116.5',
+          sourceBasis:
+            'Detailed Study Notes (26:21–26:34): Pause and compare the counter-candle close against the prior extreme wick; a larger body alone leaves the previous wick intact.',
+          stepSnapshots: [
+            {
+              stepNumber: 1,
+              pendingHint: 'Bear Imp closed with prominent upper extreme wick = 116.5.',
+              candles: [
+                { id: 'eb1', open: 118.0, high: 119.0, low: 113.0, close: 114.0 },
+                { id: 'eb2', label: 'Bear Imp', open: 114.0, high: 116.5, low: 108.5, close: 109.5, isReference: true },
+              ],
+              levels: [
+                { id: 'eb-lvl', price: 116.5, label: 'Prior High Wick (116.5)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'eb2', text: 'Upper wick = 116.5', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 2,
+              pendingHint: 'Large bullish candle forming — awaiting close vs. 116.5.',
+              candles: [
+                { id: 'eb1', open: 118.0, high: 119.0, low: 113.0, close: 114.0 },
+                { id: 'eb2', label: 'Bear Imp', open: 114.0, high: 116.5, low: 108.5, close: 109.5, isReference: true },
+                { id: 'eb3', label: 'Forming', open: 109.2, high: 116.0, low: 108.9, close: 114.6, isForming: true },
+              ],
+              levels: [
+                { id: 'eb-lvl', price: 116.5, label: 'Prior High Wick (116.5)', style: 'dashed', tone: 'amber' },
+              ],
+              annotations: [
+                { candleId: 'eb3', text: 'Forming', position: 'above' },
+              ],
+            },
+            {
+              stepNumber: 3,
+              pendingHint: 'Large Bull closed at 115.0 (< 116.5 upper wick).',
+              candles: [
+                { id: 'eb1', open: 118.0, high: 119.0, low: 113.0, close: 114.0 },
+                { id: 'eb2', label: 'Bear Imp', open: 114.0, high: 116.5, low: 108.5, close: 109.5, isReference: true },
+                { id: 'eb3', label: 'Large Bull', open: 109.2, high: 116.0, low: 108.9, close: 115.0 },
+              ],
+              levels: [
+                { id: 'eb-lvl', price: 116.5, label: 'Prior High Wick (116.5)', style: 'dashed', tone: 'amber' },
+                { id: 'eb-body', price: 114.0, label: 'Prior Body Top (114.0)', style: 'solid', tone: 'neutral' },
+              ],
+              annotations: [
+                { candleId: 'eb3', text: 'Close 115.0 < 116.5 wick', position: 'above' },
+              ],
+            },
+          ],
+        },
       ],
     },
   },
@@ -933,6 +1488,11 @@ export function createInitialStudyDeskState(): StudyDeskState {
     rules: LECTURE_03_RULES,
     openQuestions: LECTURE_03_OPEN_QUESTIONS,
     glossary: GLOSSARY_TERMS,
+    referenceCollections: DEFAULT_REFERENCE_COLLECTIONS.map((col) => ({
+      ...col,
+      files: [],
+      fileAudit: [],
+    })),
     progress: {
       lastView: 'home',
       lastStudyMode: 'deep-study',

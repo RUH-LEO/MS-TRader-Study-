@@ -302,12 +302,88 @@ test('getMarketSessionsStatus accurately detects London-NY overlap and weekend c
   assert.ok(sat.windows.every((w) => !w.isOpen));
 });
 
-test('Shared CoursePack v1 and ChartMoment v1 JSON Schemas validate sample exports', () => {
+test('Shared CoursePack v1 and ChartMoment v1 JSON Schemas validate sample exports and public/exchange sample is labeled test data', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+
   const state = createInitialStudyDeskState();
   const pack = buildCoursePackV1(state, { includeDraftsForStudyPreview: true });
   assert.equal(pack.schemaVersion, COURSE_PACK_V1_JSON_SCHEMA.properties.schemaVersion.const);
   assert.equal(
     SAMPLE_CHART_MOMENT_XAUUSD_V1.schemaVersion,
     CHART_MOMENT_V1_JSON_SCHEMA.properties.schemaVersion.const,
+  );
+
+  const coursePackSchema = JSON.parse(
+    readFileSync(resolve(process.cwd(), 'public/exchange/course-pack.v1.schema.json'), 'utf8'),
+  ) as { required: string[]; properties: { schemaVersion: { const: string } } };
+  const sampleCoursePack = JSON.parse(
+    readFileSync(resolve(process.cwd(), 'public/exchange/sample-course-pack.v1.json'), 'utf8'),
+  ) as Record<string, unknown>;
+  const chartMomentSchema = JSON.parse(
+    readFileSync(resolve(process.cwd(), 'public/exchange/chart-moment.v1.schema.json'), 'utf8'),
+  ) as { required: string[]; properties: { schemaVersion: { const: string } } };
+
+  for (const reqKey of coursePackSchema.required) {
+    assert.ok(reqKey in sampleCoursePack, `Missing required CoursePack key: ${reqKey}`);
+  }
+  assert.equal(sampleCoursePack.schemaVersion, coursePackSchema.properties.schemaVersion.const);
+  assert.equal(sampleCoursePack.isTestData, true);
+  assert.match(String(sampleCoursePack.testDataNotice ?? ''), /TEST DATA/i);
+  assert.match(String(sampleCoursePack.scopeLabel ?? ''), /TEST DATA/i);
+  assert.equal(chartMomentSchema.properties.schemaVersion.const, 'chart-moment.v1');
+});
+
+test('Real Trady ChartMoment attachment (cm-1795907026906) imports cleanly, normalizes candles/plan, keeps 0 marks & hidden future, and preserves note on duplicate re-import', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+
+  const rawJson = readFileSync(
+    resolve(process.cwd(), 'public/assets/aistudio/cm-1795907026906.chart-moment.v1_0781d2af.json'),
+    'utf8',
+  );
+
+  const state0 = createInitialStudyDeskState();
+  const res1 = validateAndImportChartMomentV1(state0, rawJson);
+  assert.equal(res1.ok, true);
+  if (!res1.ok) return;
+
+  assert.equal(res1.record.snapshotId, 'cm-1795907026906');
+  assert.equal(res1.record.moment.instrument.symbol, 'XAUUSD');
+  assert.equal(res1.record.moment.primaryTimeframe, '5m');
+  assert.equal(res1.record.moment.provider, 'demo-offline');
+  assert.equal(res1.record.moment.decisionTimeUtc, '2026-11-27T14:45:00.000Z');
+  assert.equal(res1.record.futureRevealed, false);
+
+  const tf5m = res1.record.moment.timeframes['5m'];
+  assert.ok(tf5m);
+  assert.equal(tf5m.visibleCandles.length, 80);
+  assert.equal(tf5m.observedMarks.length, 0);
+  assert.equal(tf5m.futureCandles, undefined);
+  assert.ok(tf5m.visibleCandles[0].timeUtc.endsWith('Z'));
+  assert.equal(tf5m.visibleCandles[0].isClosed, true);
+  assert.equal(res1.record.moment.candidatePlan?.status, 'WAIT');
+  assert.equal(res1.record.moment.candidatePlan?.direction, 'short');
+  assert.equal(res1.record.moment.candidatePlan?.planningReferencePrice, 2731);
+  assert.equal(res1.record.moment.candidatePlan?.stopPrice, 2735.4);
+  assert.equal(res1.record.moment.linkedRuleIds?.[0]?.ruleId, 'RULE-L10-H4H1M5');
+
+  const withNote = {
+    ...res1.nextState,
+    chartMoments: res1.nextState.chartMoments?.map((m) =>
+      m.snapshotId === 'cm-1795907026906'
+        ? { ...m, operatorNotes: 'Protected swing at 2735.40; wait for body close.' }
+        : m,
+    ),
+  };
+
+  const res2 = validateAndImportChartMomentV1(withNote, rawJson);
+  assert.equal(res2.ok, true);
+  if (!res2.ok) return;
+  assert.equal(res2.duplicateUpdated, true);
+  assert.equal(res2.nextState.chartMoments?.length, 1);
+  assert.equal(
+    res2.record.operatorNotes,
+    'Protected swing at 2735.40; wait for body close.',
   );
 });

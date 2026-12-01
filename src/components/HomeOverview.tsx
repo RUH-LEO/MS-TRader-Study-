@@ -1,14 +1,22 @@
+import { useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   BookOpen,
+  CheckCircle2,
   Clock,
+  FileText,
   FolderInput,
+  Image as ImageIcon,
   Layers,
   Play,
 } from 'lucide-react';
+import { DEFAULT_REFERENCE_COLLECTIONS } from '../data/courseSeed';
 import type {
   LectureRecord,
+  ReferenceCollectionFileRecord,
+  ReferenceCollectionId,
   StudyDeskState,
   StudyProgressState,
 } from '../types/study';
@@ -22,6 +30,11 @@ interface HomeOverviewProps {
   onOpenQuestions: () => void;
   onSelectLecture: (lectureNumber: number) => void;
   onOpenImport: () => void;
+  onOpenReferenceImport?: (collectionId: ReferenceCollectionId) => void;
+  onOpenReferenceFile?: (
+    collectionId: ReferenceCollectionId,
+    file: ReferenceCollectionFileRecord,
+  ) => void;
 }
 
 export function HomeOverview({
@@ -31,13 +44,20 @@ export function HomeOverview({
   onOpenQuestions,
   onSelectLecture,
   onOpenImport,
+  onOpenReferenceImport,
+  onOpenReferenceFile,
 }: HomeOverviewProps) {
+  const [expandedTextRefKey, setExpandedTextRefKey] = useState<string | null>(null);
   const stats = calculateStudyProgress(state);
   const lastLecture: LectureRecord | undefined = state.lectures.find(
     (l) => l.lectureNumber === state.progress.lastLectureNumber,
   );
   const progress: StudyProgressState = state.progress;
   const resumeTs = formatTimestamp(progress.lastVideoSeconds);
+  const referenceCollections =
+    state.referenceCollections && state.referenceCollections.length > 0
+      ? state.referenceCollections
+      : DEFAULT_REFERENCE_COLLECTIONS;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -163,7 +183,7 @@ export function HomeOverview({
               18-Lecture Study Ledger
             </h2>
             <p className="mt-0.5 text-xs text-ink-muted">
-              Unimported lectures show only their lecture number and Pending until local files provide an exact title and MP4 duration.
+              Unimported lectures show only their lecture number and Pending until local files provide an exact title, transcript, or MP4 duration.
             </p>
           </div>
           <button
@@ -179,6 +199,10 @@ export function HomeOverview({
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {state.lectures.map((lec) => {
             const isImported = lec.status === 'imported';
+            const reloadWarn =
+              isImported &&
+              lec.assets.reloadVerification &&
+              !lec.assets.reloadVerification.allSavedFilesOpenable;
             return (
               <div
                 key={lec.lectureNumber}
@@ -209,6 +233,17 @@ export function HomeOverview({
                   <p className="mt-1 text-xs leading-relaxed text-ink-muted">
                     {isImported ? lec.subtitle : 'Pending'}
                   </p>
+                  {isImported && lec.assets.translationDraftName && (
+                    <p className="mt-1 truncate font-mono text-[11px] text-ink-muted">
+                      Transcript: {lec.assets.translationDraftName}
+                    </p>
+                  )}
+                  {reloadWarn && (
+                    <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber">
+                      <AlertTriangle className="h-3 w-3" />
+                      <span>Reload check: missing local blob</span>
+                    </p>
+                  )}
                 </div>
 
                 <div className="mt-4 flex items-center justify-between border-t border-ivory-line pt-3">
@@ -216,6 +251,9 @@ export function HomeOverview({
                     <>
                       <span className="font-mono text-[11px] text-ink-muted tabular-nums">
                         {lec.topicCards.length} topics
+                        {lec.assets.topicImages.length > 0
+                          ? ` · ${lec.assets.topicImages.length} img`
+                          : ''}
                         {lec.durationLabel ? ` · ${lec.durationLabel}` : ''}
                       </span>
                       <button
@@ -249,6 +287,143 @@ export function HomeOverview({
           })}
         </div>
       </section>
+
+      {/* Separate Course Reference Sets */}
+      <section
+        aria-label="Course Reference Sets"
+        className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ivory-line pb-4">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-ink">
+              Course Reference Sets
+            </h2>
+            <p className="mt-0.5 text-xs text-ink-muted">
+              Kept separate from Lectures 01–18 so reference screenshots, handouts, and visual question cards are always easy to open and verify after reload.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {referenceCollections.map((col) => {
+            const missingCount = col.files.filter(
+              (f) => f.reopenStatus === 'missing-blob',
+            ).length;
+            const verifiedCount = col.files.filter(
+              (f) => f.reopenStatus === 'verified' || f.reopenStatus === 'text-saved',
+            ).length;
+            return (
+              <div
+                key={col.id}
+                className="flex flex-col justify-between rounded-lg border border-ivory-line bg-ivory/75 p-4"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-ink">
+                      {col.title}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenReferenceImport
+                          ? onOpenReferenceImport(col.id)
+                          : onOpenImport()
+                      }
+                      className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-2.5 py-1 text-xs font-semibold text-teal hover:border-teal"
+                    >
+                      <FolderInput className="h-3.5 w-3.5" />
+                      <span>Import {col.title}</span>
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+                    {col.description}
+                  </p>
+                  <p className="mt-2 font-mono text-[11px] text-ink-muted tabular-nums">
+                    {col.files.length} file(s) saved
+                    {col.files.length > 0
+                      ? ` · ${verifiedCount}/${col.files.length} openable`
+                      : ''}
+                    {missingCount > 0 ? ` · ${missingCount} missing after reload` : ''}
+                  </p>
+
+                  {col.files.length > 0 ? (
+                    <ul className="mt-3 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                      {col.files.map((file) => {
+                        const textKey = `${col.id}:${file.name}`;
+                        const isExpanded = expandedTextRefKey === textKey;
+                        const canOpen =
+                          file.kind === 'text'
+                            ? Boolean(file.textContent)
+                            : Boolean(file.url);
+                        return (
+                          <li
+                            key={textKey}
+                            className="rounded border border-ivory-line bg-white px-2.5 py-2 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                disabled={!canOpen}
+                                onClick={() => {
+                                  if (file.kind === 'text') {
+                                    setExpandedTextRefKey((prev) =>
+                                      prev === textKey ? null : textKey,
+                                    );
+                                  } else {
+                                    onOpenReferenceFile?.(col.id, file);
+                                  }
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left font-mono text-[11px] font-medium text-ink hover:text-teal disabled:opacity-50"
+                              >
+                                {file.kind === 'image' ? (
+                                  <ImageIcon className="h-3.5 w-3.5 shrink-0 text-teal" />
+                                ) : (
+                                  <FileText className="h-3.5 w-3.5 shrink-0 text-teal" />
+                                )}
+                                <span className="truncate">{file.name}</span>
+                              </button>
+                              <span
+                                className={`inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold ${
+                                  file.reopenStatus === 'missing-blob'
+                                    ? 'text-amber'
+                                    : 'text-teal'
+                                }`}
+                              >
+                                {file.reopenStatus === 'missing-blob' ? (
+                                  <AlertTriangle className="h-3 w-3" />
+                                ) : (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                )}
+                                <span>
+                                  {file.reopenStatus === 'missing-blob'
+                                    ? 'missing-blob'
+                                    : file.kind === 'text'
+                                      ? 'text-saved'
+                                      : 'verified'}
+                                </span>
+                              </span>
+                            </div>
+                            {isExpanded && file.textContent && (
+                              <pre className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap rounded border border-ivory-line bg-ivory p-2 font-sans text-[11px] leading-relaxed text-ink">
+                                {file.textContent}
+                              </pre>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <p className="mt-3 rounded border border-dashed border-ivory-line bg-white px-3 py-2.5 text-xs text-ink-muted">
+                      No files imported into {col.title} yet.
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 }
+

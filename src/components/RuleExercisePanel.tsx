@@ -6,7 +6,10 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  FileText,
+  Image as ImageIcon,
   Layers,
+  PenTool,
   Play,
   Save,
   ShieldCheck,
@@ -434,6 +437,78 @@ export function RuleExercisePanel({
                       )}
                     </div>
 
+                    {/* 3-Layer Source Provenance Distinction */}
+                    <div
+                      data-testid="rule-source-provenance"
+                      className="rounded border border-ivory-line bg-ivory/70 p-3 text-xs"
+                    >
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
+                        Source Provenance Breakdown
+                      </p>
+                      <ul className="mt-2 space-y-2">
+                        <li className="flex items-start gap-2">
+                          <ImageIcon
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal"
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <span className="font-semibold text-ink">
+                              1. Original lecture frame:{' '}
+                            </span>
+                            <span className="text-ink-muted">
+                              {activeCard?.customImageName
+                                ? `Attached (${activeCard.customImageName})`
+                                : lecture.assets.videoUrl?.startsWith('blob:')
+                                  ? `Local video attached (${lecture.assets.videoName})`
+                                  : 'Not attached locally — stage shows illustrative study schematic until you import the lecture MP4 or topic JPG.'}
+                            </span>
+                          </div>
+                        </li>
+                        <li className="flex items-start gap-2">
+                          <FileText
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber"
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <span className="font-semibold text-ink">
+                              2. Translated study notes:{' '}
+                            </span>
+                            <span className="text-ink-muted">
+                              {selectedRule.quotationVerified
+                                ? 'Verified direct quote + detailed study notes.'
+                                : 'Translated paraphrase (working draft) + Detailed English Study Notes — verify against recording before approving.'}
+                            </span>
+                          </div>
+                        </li>
+                        <li className="flex items-start gap-2">
+                          <PenTool
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal"
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <span className="font-semibold text-ink">
+                              3. Handwritten &amp; study annotations:{' '}
+                            </span>
+                            <span className="text-ink-muted">
+                              {activeCard?.comparisonExamples
+                                ? 'Side-by-side comparison lines & forming states'
+                                : 'Diagram level/candle annotations'}
+                              {personalNote.trim()
+                                ? ` · Personal note: “${personalNote.trim().slice(0, 64)}${personalNote.trim().length > 64 ? '…' : ''}”`
+                                : ' · No personal handwritten note saved yet.'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setDeepTab('notes')}
+                              className="ml-1.5 font-semibold text-teal hover:underline"
+                            >
+                              Open Draft &amp; Notes
+                            </button>
+                          </div>
+                        </li>
+                      </ul>
+                    </div>
+
                     <div className="rounded border border-ivory-line bg-white p-3">
                       <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
                         Working Interpretation
@@ -816,13 +891,22 @@ export function RuleExercisePanel({
         {/* TAB 3: TRANSLATION WORKING DRAFT, NOTES & LECTURE GLOSSARY */}
         {deepTab === 'notes' && (
           <div className="space-y-4">
+            <div className="rounded border border-ivory-line bg-ivory/70 px-3 py-2 text-[11px] text-ink-muted">
+              <span className="font-semibold text-ink">Original Lecture Frame: </span>
+              {activeCard?.customImageName
+                ? `Imported image (${activeCard.customImageName})`
+                : lecture.assets.videoUrl?.startsWith('blob:')
+                  ? `Local recording attached (${lecture.assets.videoName})`
+                  : 'Not attached locally (import MP4 / Topic JPG to view original frame)'}
+            </div>
+
             <div>
               <div className="flex items-center justify-between">
                 <label
                   htmlFor="personal-lecture-note"
                   className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted"
                 >
-                  My Study Notes ({lecture.code})
+                  Handwritten &amp; Personal Annotations · {lecture.code}
                 </label>
                 <button
                   type="button"
@@ -843,7 +927,7 @@ export function RuleExercisePanel({
                   setNoteBuffer(e.target.value);
                   onSavePersonalNote(lecture.lectureNumber, e.target.value);
                 }}
-                placeholder="Write questions, wick observations, or edge cases to check later..."
+                placeholder="Write handwritten margin notes, wick observations, or edge cases to verify..."
                 className="mt-1.5 w-full rounded border border-ivory-line bg-ivory p-2.5 text-xs leading-relaxed text-ink focus:border-teal focus:outline-none"
               />
             </div>
@@ -851,30 +935,51 @@ export function RuleExercisePanel({
             {/* Translation Working Draft */}
             <div className="border-t border-ivory-line pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-ink">
-                  {lecture.translationDraftTitle}
-                </span>
+                <div>
+                  <span className="text-xs font-semibold text-ink">
+                    Transcript · {lecture.translationDraftTitle}
+                  </span>
+                  {lecture.assets.translationDraftName && (
+                    <p className="font-mono text-[11px] text-ink-muted">
+                      File: {lecture.assets.translationDraftName}
+                    </p>
+                  )}
+                </div>
                 <StatusLabel
                   status="translated-paraphrase"
-                  customText="Translated Paraphrase — Working Draft"
+                  customText={
+                    lecture.assets.translationDraftVerified
+                      ? 'Verified Transcript'
+                      : 'Translated Paraphrase — Working Draft'
+                  }
                 />
               </div>
 
-              <div className="mt-2 max-h-[220px] space-y-1.5 overflow-y-auto rounded border border-amber/30 bg-amber-soft/35 p-2.5">
+              <div className="mt-2 max-h-[240px] space-y-1 overflow-y-auto rounded border border-amber/30 bg-amber-soft/35 p-2.5">
                 {lecture.translationLines.length > 0 ? (
-                  lecture.translationLines.map((line, i) => (
-                    <button
-                      key={`${line.timestamp}-${i}`}
-                      type="button"
-                      onClick={() => onWatchExample(line.timestamp, line.recordingName)}
-                      className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-white/80"
-                    >
-                      <span className="shrink-0 font-mono text-[11px] font-semibold text-teal tabular-nums">
-                        {line.timestamp}
-                      </span>
-                      <span className="leading-snug text-ink">{line.text}</span>
-                    </button>
-                  ))
+                  lecture.translationLines.map((line, i) => {
+                    const prevPart = i > 0 ? lecture.translationLines[i - 1]?.partLabel : undefined;
+                    const showPartHeader = Boolean(line.partLabel && line.partLabel !== prevPart);
+                    return (
+                      <div key={`${line.partLabel ?? ''}-${line.timestamp}-${i}`}>
+                        {showPartHeader && (
+                          <div className="mt-2 mb-1 rounded border border-teal/30 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-teal first:mt-0">
+                            {line.partLabel}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onWatchExample(line.timestamp, line.recordingName)}
+                          className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-white/80"
+                        >
+                          <span className="shrink-0 font-mono text-[11px] font-semibold text-teal tabular-nums">
+                            {line.timestamp}
+                          </span>
+                          <span className="leading-snug text-ink">{line.text}</span>
+                        </button>
+                      </div>
+                    );
+                  })
                 ) : (
                   <p className="text-xs text-ink-muted">
                     No translation draft lines loaded for {lecture.code}.
@@ -887,7 +992,7 @@ export function RuleExercisePanel({
             {lecture.detailedNotesRaw && (
               <div className="border-t border-ivory-line pt-3">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-                  Detailed English Study Notes ({lecture.code})
+                  Translated Detailed English Study Notes ({lecture.code})
                 </p>
                 <pre className="mt-1.5 max-h-[180px] overflow-y-auto whitespace-pre-wrap rounded border border-ivory-line bg-ivory p-2.5 font-sans text-xs leading-relaxed text-ink">
                   {lecture.detailedNotesRaw}

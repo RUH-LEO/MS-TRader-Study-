@@ -552,19 +552,28 @@ export function validateAndImportChartMomentV1(
   const snapshotId =
     typeof sanitized.snapshotId === 'string' && sanitized.snapshotId.trim()
       ? sanitized.snapshotId.trim()
-      : '';
+      : typeof sanitized.momentId === 'string' && sanitized.momentId.trim()
+        ? sanitized.momentId.trim()
+        : '';
   if (!snapshotId) {
     return { ok: false, error: 'ChartMoment v1 requires a non-empty snapshotId.' };
   }
 
-  const instrument = sanitized.instrument as Record<string, unknown> | undefined;
-  if (
-    !instrument ||
-    typeof instrument.symbol !== 'string' ||
-    !instrument.symbol.trim() ||
-    typeof instrument.venue !== 'string' ||
-    !instrument.venue.trim()
-  ) {
+  const rawInstrument = (sanitized.instrument ?? {}) as Record<string, unknown>;
+  const resolvedSymbol =
+    typeof rawInstrument.symbol === 'string' && rawInstrument.symbol.trim()
+      ? rawInstrument.symbol.trim()
+      : typeof sanitized.symbol === 'string' && sanitized.symbol.trim()
+        ? sanitized.symbol.trim()
+        : '';
+  const resolvedVenue =
+    typeof rawInstrument.venue === 'string' && rawInstrument.venue.trim()
+      ? rawInstrument.venue.trim()
+      : typeof sanitized.venue === 'string' && sanitized.venue.trim()
+        ? sanitized.venue.trim()
+        : '';
+
+  if (!resolvedSymbol || !resolvedVenue) {
     return {
       ok: false,
       error: 'ChartMoment v1 requires instrument.symbol and instrument.venue.',
@@ -575,15 +584,44 @@ export function validateAndImportChartMomentV1(
     return { ok: false, error: 'ChartMoment v1 requires decisionTimeUtc (ISO UTC string).' };
   }
 
-  const timeframes = sanitized.timeframes as Record<string, unknown> | undefined;
-  if (!timeframes || typeof timeframes !== 'object' || Object.keys(timeframes).length === 0) {
+  const rawTimeframes = sanitized.timeframes as Record<string, unknown> | undefined;
+  if (!rawTimeframes || typeof rawTimeframes !== 'object' || Object.keys(rawTimeframes).length === 0) {
     return {
       ok: false,
       error: 'ChartMoment v1 requires at least one timeframe entry with visibleCandles.',
     };
   }
 
-  for (const [tfKey, tfVal] of Object.entries(timeframes)) {
+  const normalizeCandle = (raw: Record<string, unknown>): ChartMomentCandle => {
+    const rawTimeUtc = typeof raw.timeUtc === 'string' && raw.timeUtc.trim() ? raw.timeUtc.trim() : '';
+    const openMs =
+      typeof raw.openTimeMs === 'number' && Number.isFinite(raw.openTimeMs)
+        ? raw.openTimeMs
+        : typeof raw.timeSec === 'number' && Number.isFinite(raw.timeSec)
+          ? raw.timeSec * 1000
+          : typeof raw.closeTimeMs === 'number' && Number.isFinite(raw.closeTimeMs)
+            ? raw.closeTimeMs
+            : undefined;
+    const timeUtc =
+      rawTimeUtc ||
+      (openMs !== undefined ? new Date(openMs).toISOString() : sanitized.decisionTimeUtc as string);
+    const isForming = Boolean(raw.isForming);
+    const isClosed = typeof raw.isClosed === 'boolean' ? raw.isClosed : !isForming;
+
+    return {
+      timeUtc,
+      open: Number(raw.open),
+      high: Number(raw.high),
+      low: Number(raw.low),
+      close: Number(raw.close),
+      ...(typeof raw.volume === 'number' ? { volume: raw.volume } : {}),
+      isClosed,
+      isForming,
+    };
+  };
+
+  const normalizedTimeframes: Record<string, ChartMomentV1['timeframes'][string]> = {};
+  for (const [tfKey, tfVal] of Object.entries(rawTimeframes)) {
     const tfObj = tfVal as Record<string, unknown> | null;
     if (!tfObj || !Array.isArray(tfObj.visibleCandles) || tfObj.visibleCandles.length === 0) {
       return {
@@ -591,9 +629,149 @@ export function validateAndImportChartMomentV1(
         error: `Timeframe "${tfKey}" must include a non-empty visibleCandles array.`,
       };
     }
+    const visibleCandles = (tfObj.visibleCandles as Array<Record<string, unknown>>).map(
+      normalizeCandle,
+    );
+    const futureCandles = Array.isArray(tfObj.futureCandles)
+      ? (tfObj.futureCandles as Array<Record<string, unknown>>).map(normalizeCandle)
+      : undefined;
+    const observedMarks = Array.isArray(tfObj.observedMarks)
+      ? (tfObj.observedMarks as ChartMomentMark[])
+      : Array.isArray(sanitized.observedMarks)
+        ? (sanitized.observedMarks as ChartMomentMark[])
+        : [];
+
+    normalizedTimeframes[tfKey] = {
+      timeframe:
+        typeof tfObj.timeframe === 'string' && tfObj.timeframe.trim()
+          ? tfObj.timeframe.trim()
+          : tfKey,
+      ...(typeof tfObj.derived === 'boolean' ? { derived: tfObj.derived } : {}),
+      visibleCandles,
+      ...(futureCandles && futureCandles.length > 0 ? { futureCandles } : {}),
+      observedMarks,
+    };
   }
 
-  const moment = sanitized as unknown as ChartMomentV1;
+  let normalizedPlan: ChartMomentPlan | undefined;
+  if (sanitized.candidatePlan && typeof sanitized.candidatePlan === 'object') {
+    const rawPlan = sanitized.candidatePlan as Record<string, unknown>;
+    const rawSide =
+      typeof rawPlan.direction === 'string'
+        ? rawPlan.direction
+        : typeof rawPlan.side === 'string'
+          ? rawPlan.side
+          : 'wait';
+    const normalizedDirection: ChartMomentPlan['direction'] =
+      /long|buy/i.test(rawSide)
+        ? 'long'
+        : /short|sell/i.test(rawSide)
+          ? 'short'
+          : 'wait';
+
+    const statusSource =
+      typeof rawPlan.status === 'string'
+        ? rawPlan.status
+        : typeof rawPlan.statusLabel === 'string'
+          ? rawPlan.statusLabel
+          : 'WAIT';
+    const normalizedStatus: ChartMomentPlan['status'] =
+      /FILLED/i.test(statusSource)
+        ? 'FILLED'
+        : /CONFIRMED/i.test(statusSource) && !/WAIT/i.test(statusSource)
+          ? 'CONFIRMED'
+          : 'WAIT';
+
+    normalizedPlan = {
+      direction: normalizedDirection,
+      status: normalizedStatus,
+      ...(typeof rawPlan.planningReferencePrice === 'number'
+        ? { planningReferencePrice: rawPlan.planningReferencePrice }
+        : typeof rawPlan.referencePrice === 'number'
+          ? { planningReferencePrice: rawPlan.referencePrice }
+          : {}),
+      ...(typeof rawPlan.entryPrice === 'number' ? { entryPrice: rawPlan.entryPrice } : {}),
+      ...(typeof rawPlan.stopPrice === 'number'
+        ? { stopPrice: rawPlan.stopPrice }
+        : typeof rawPlan.stopLoss === 'number'
+          ? { stopPrice: rawPlan.stopLoss }
+          : {}),
+      ...(typeof rawPlan.tp1Price === 'number' ? { tp1Price: rawPlan.tp1Price } : {}),
+      ...(typeof rawPlan.runnerTargetPrice === 'number'
+        ? { runnerTargetPrice: rawPlan.runnerTargetPrice }
+        : {}),
+      ...(typeof rawPlan.opposingReferencePrice === 'number'
+        ? { opposingReferencePrice: rawPlan.opposingReferencePrice }
+        : {}),
+      ...(rawPlan.fibAnchors
+        ? { fibAnchors: rawPlan.fibAnchors as ChartMomentPlan['fibAnchors'] }
+        : {}),
+      ...(typeof rawPlan.notes === 'string'
+        ? { notes: rawPlan.notes }
+        : typeof rawPlan.invalidationText === 'string'
+          ? { notes: rawPlan.invalidationText }
+          : {}),
+    };
+  }
+
+  const ruleVersionsMap =
+    sanitized.ruleVersions && typeof sanitized.ruleVersions === 'object'
+      ? (sanitized.ruleVersions as Record<string, unknown>)
+      : undefined;
+  const normalizedLinkedRuleIds = Array.isArray(sanitized.linkedRuleIds)
+    ? (sanitized.linkedRuleIds as unknown[])
+        .map((entry) => {
+          if (typeof entry === 'string' && entry.trim()) {
+            const ruleId = entry.trim();
+            const rawVer = ruleVersionsMap?.[ruleId];
+            const parsedVer =
+              typeof rawVer === 'number'
+                ? rawVer
+                : typeof rawVer === 'string'
+                  ? Number.parseInt(rawVer.replace(/[^\d]/g, ''), 10) || 1
+                  : 1;
+            return { ruleId, ruleVersion: parsedVer };
+          }
+          if (entry && typeof entry === 'object' && 'ruleId' in entry) {
+            const obj = entry as { ruleId?: unknown; ruleVersion?: unknown };
+            if (typeof obj.ruleId === 'string' && obj.ruleId.trim()) {
+              return {
+                ruleId: obj.ruleId.trim(),
+                ruleVersion: typeof obj.ruleVersion === 'number' ? obj.ruleVersion : 1,
+              };
+            }
+          }
+          return null;
+        })
+        .filter((x): x is { ruleId: string; ruleVersion: number } => Boolean(x))
+    : undefined;
+
+  const moment: ChartMomentV1 = {
+    ...(sanitized as unknown as ChartMomentV1),
+    snapshotId,
+    instrument: {
+      ...(rawInstrument as unknown as ChartMomentV1['instrument']),
+      symbol: resolvedSymbol,
+      venue: resolvedVenue,
+      displayName:
+        typeof rawInstrument.displayName === 'string' && rawInstrument.displayName.trim()
+          ? rawInstrument.displayName.trim()
+          : resolvedSymbol,
+      assetClass:
+        (rawInstrument.assetClass as ChartMomentV1['instrument']['assetClass']) ?? 'other',
+      quoteCurrency:
+        typeof rawInstrument.quoteCurrency === 'string' && rawInstrument.quoteCurrency.trim()
+          ? rawInstrument.quoteCurrency.trim()
+          : 'USD',
+    },
+    primaryTimeframe:
+      typeof sanitized.primaryTimeframe === 'string' && sanitized.primaryTimeframe.trim()
+        ? sanitized.primaryTimeframe.trim()
+        : Object.keys(normalizedTimeframes)[0],
+    timeframes: normalizedTimeframes,
+    ...(normalizedPlan ? { candidatePlan: normalizedPlan } : {}),
+    ...(normalizedLinkedRuleIds ? { linkedRuleIds: normalizedLinkedRuleIds } : {}),
+  };
   const existingList = state.chartMoments ?? [];
   const existing = existingList.find((m) => m.snapshotId === snapshotId);
 

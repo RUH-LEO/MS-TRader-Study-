@@ -69,19 +69,29 @@ export function CandlestickDiagram({
   }, [diagram.annotations, maskSpoilers, markingMode, markingRevealed]);
 
   // If a user uploaded a topic JPG image AND we are NOT masking spoilers,
-  // display the original image at natural proportions.
+  // display the original image at natural proportions with clear provenance label.
   if (customImageUrl && !maskSpoilers && !markingMode) {
     return (
-      <div className="relative flex w-full items-center justify-center overflow-auto bg-charcoal-deep p-3">
-        <img
-          src={customImageUrl}
-          alt={customImageName ?? diagram.title}
-          style={{
-            transform: `scale(${zoomScale})`,
-            transformOrigin: 'center center',
-          }}
-          className="max-h-[460px] w-auto max-w-full object-contain transition-transform duration-150"
-        />
+      <div className="flex flex-col bg-charcoal-deep">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-1.5 text-[11px] text-[#cbd2d9]">
+          <span className="font-mono font-semibold text-[#57c2b3]">
+            Original Lecture Frame (Imported Topic Image)
+          </span>
+          <span className="font-mono text-[#9aa3ad]">
+            {customImageName ?? diagram.title}
+          </span>
+        </div>
+        <div className="relative flex w-full items-center justify-center overflow-auto p-3">
+          <img
+            src={customImageUrl}
+            alt={customImageName ?? diagram.title}
+            style={{
+              transform: `scale(${zoomScale})`,
+              transformOrigin: 'center center',
+            }}
+            className="max-h-[460px] w-auto max-w-full object-contain transition-transform duration-150"
+          />
+        </div>
       </div>
     );
   }
@@ -180,7 +190,14 @@ export function CandlestickDiagram({
               · Decision Pause · Future Candles &amp; Answers Hidden
             </span>
           )}
-          {!maskSpoilers && !markingMode && <span>· {diagram.subtitle}</span>}
+          {!maskSpoilers && !markingMode && (
+            <>
+              <span>· {diagram.subtitle}</span>
+              <span className="font-mono text-[10px] text-[#9aa3ad]">
+                · Study Schematic &amp; Annotations
+              </span>
+            </>
+          )}
         </div>
         {inspectedCandle ? (
           <div className="flex items-center gap-3 font-mono tabular-nums text-[#e8eaed]">

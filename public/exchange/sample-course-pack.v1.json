@@ -1,12 +1,14 @@
 {
   "schemaVersion": "course-pack.v1",
+  "isTestData": true,
+  "testDataNotice": "TEST DATA ONLY — Sample CoursePack v1 fixture for Trady integration testing. Does not reflect your personal rule approvals.",
   "packId": "CP-v1-1-sample001",
   "packVersion": 1,
   "publishedAt": "2026-11-28T14:00:00.000Z",
   "course": "MS Trader — 18-Lecture Trading Course",
   "sourceApp": "ms-trader-study-desk",
   "includesUnapprovedDrafts": false,
-  "scopeLabel": "Approved rules only (safe for Trady automated scanner mapping)",
+  "scopeLabel": "TEST DATA ONLY — Sample approved-rule fixture for Trady integration testing",
   "approvedRuleCount": 1,
   "totalRuleCount": 1,
   "lectures": [
