@@ -10,8 +10,8 @@ import type {
   WhyMarkTarget,
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { eligibleStudyPlanLines } from '../utils/signalsAndOverlays';
-import { fibConfluence, fibLevels } from '../utils/autoFibs';
+import { eligibleStudyPlanLines, parentRegimeStart, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
+import { fibConfluence, fibLevels, selectFreshAutoFib } from '../utils/autoFibs';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
 
@@ -35,6 +35,7 @@ interface Scene {
   candleWidth: number;
   candles: readonly LiveCandle[];
   nextOpenTime?: number;
+  seriesCandles?: readonly LiveCandle[];
   appearance: ChartAppearance;
   overlays: LiveOverlayVisibility;
   timeframe: LiveTimeframe;
@@ -162,9 +163,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
             f.anchors.every((a) => a.time <= last),
         )
       : [];
-  const currentFibs = [...new Map(
-    [...fibs].sort((a,b) => a.triggerTime - b.triggerTime).map(fib => [fib.sourceTf + ':' + fib.kind, fib]),
-  ).values()];
+  const currentFib = selectFreshAutoFib(fibs.filter(fib => fib.sourceTf === s.timeframe), last + 1);
+  const currentFibs = currentFib ? [currentFib] : [];
   const drawQueue: { front: boolean; run: () => void }[] = [];
   const labels: Label[] = [];
   const queue = (key: ChartLayer, draw: () => void) =>
@@ -344,7 +344,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const target: WhyMarkTarget = { kind: 'box', item: b };
     hits.push({ id: b.id, x1, x2, y1, y2, priority: 1, target });
     const star = fibConfluence(
-      fibs.filter((f) => f.sourceTf === b.sourceTf),
+      currentFibs.filter((f) => f.sourceTf === b.sourceTf),
       b,
     ).length
       ? ' ★'
@@ -654,7 +654,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         status: fib.status,
       });
     }
-    if (!fibs.length) {
+    if (!currentFibs.length) {
       queue('fib', () => {
         ctx.save();
         ctx.font = '11px ui-monospace, monospace';
@@ -678,7 +678,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       ),
     ];
     const signalInView = (time: number) => visibleTime(time) || time === s.nextOpenTime;
-    for (const sig of all) {
+    const cutoff = s.nextOpenTime ?? last;
+    const native = all.filter(plan => plan.timeframe === s.timeframe && plane('signals', plan.timeframe));
+    const current = selectFreshStudyPlan(native, s.seriesCandles ?? s.candles, cutoff, parentRegimeStart(s.structure, cutoff));
+    for (const sig of current ? [current] : []) {
       if (!plane('signals', sig.timeframe) || !signalInView(sig.time)) continue;
       const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time),
         up = sig.direction === 'long';
@@ -699,30 +702,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         target: { kind: 'signal', item: sig },
       });
     }
-    const selected = all.find((p) => p.id === s.selectedId && signalInView(p.time));
-    const byTf = new Map<LiveTimeframe, StudyTradeSignal>();
-    for (const sig of all)
-      if (
-        (sig.time <= last || sig.time === s.nextOpenTime) &&
-        eligibleStudyPlanLines(sig).length > 0 &&
-        plane('signals', sig.timeframe) &&
-        (!byTf.has(sig.timeframe) || (() => {
-          const previous = byTf.get(sig.timeframe)!;
-          const previousLines = eligibleStudyPlanLines(previous).length;
-          const newLines = eligibleStudyPlanLines(sig).length;
-          return (newLines >= 3 && previousLines < 3) ||
-            ((newLines >= 3) === (previousLines >= 3) && previous.time < sig.time);
-        })())
-      )
-        byTf.set(sig.timeframe, sig);
-    for (const plan of selected ? [selected] : byTf.values()) {
+    const selected = native.find(plan => plan.id === s.selectedId && signalInView(plan.time));
+    const displayed = selected ?? current;
+    for (const plan of displayed ? [displayed] : []) {
       if (!plane('signals', plan.timeframe)) continue;
-      const start = Math.max(0, timeToX(plan.time));
+      const start = Math.min(width - 1, Math.max(0, timeToX(plan.time)));
       for (const level of eligibleStudyPlanLines(plan)) {
         if (!plane(level.key, plan.timeframe)) continue;
         const st = appearance.layers[level.key],
           y = priceToY(level.price),
-          color = plan.planStatus ? '#9ca3af' : st.color;
+          color = st.color;
         queue(level.key, () => line(start, y, width, y, color, st.width, st.dash));
         addLabel({
           id: plan.id,
@@ -732,7 +721,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           y,
           edge: true,
           target: { kind: 'signal', item: plan },
-          color: plan.planStatus ? '#aab3be' : undefined,
+          color: st.textColor,
         });
       }
     }

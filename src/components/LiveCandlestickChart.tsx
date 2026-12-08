@@ -1,4 +1,5 @@
-import { eligibleStudyPlanLines } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, parentRegimeStart, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
+import { selectFreshAutoFib } from '../utils/autoFibs';
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -506,6 +507,7 @@ export function LiveCandlestickChart({
       slot: slotW,
       candleWidth: bodyW,
       candles: visibleCandles,
+      seriesCandles: candles,
       nextOpenTime: endIdx === total ? nextOpenTime : undefined,
       appearance,
       overlays,
@@ -815,12 +817,9 @@ export function LiveCandlestickChart({
   function fitStudyLevels() {
     const cutoff = endIdx === total && nextOpenTime != null ? nextOpenTime : visibleCandles.at(-1)?.closeTime;
     if (cutoff == null) return;
-    const plan = [...signals].reverse().find(candidate =>
-      candidate.time <= cutoff && eligibleStudyPlanLines(candidate).length > 0);
-    const fib = [...(structure?.autoFibs ?? [])]
-      .sort((a,b) => b.triggerTime - a.triggerTime)
-      .find(candidate => candidate.triggerTime <= cutoff + 1 &&
-        (candidate.confirmedTime == null || candidate.confirmedTime <= cutoff + 1));
+    const plan = selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
+    const fib = selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
+      (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), cutoff + 1);
     const prices = [
       ...(overlays.showSignals && plan ? eligibleStudyPlanLines(plan).map(level => level.price) : []),
       ...(overlays.showFibs && fib ? [...fib.levels, ...fib.anchors].map(level => level.price) : []),

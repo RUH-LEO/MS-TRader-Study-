@@ -234,6 +234,28 @@ export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
   return levels;
 }
 
+/** Current watch candidate at the chart cutoff. Reached or invalidated plans stay in the study list. */
+export function selectFreshStudyPlan(
+  signals: readonly StudyTradeSignal[], candles: readonly LiveCandle[], cutoff: number, regimeStart?: number,
+): StudyTradeSignal | undefined {
+  for (const signal of [...signals].sort((a,b) => b.time - a.time)) {
+    if (signal.time > cutoff || signal.time < (regimeStart ?? -Infinity) ||
+        !eligibleStudyPlanLines(signal).length) continue;
+    const long = signal.direction === 'long';
+    const retired = candles.some(candle => candle.isClosed && candle.openTime > signal.time &&
+      candle.closeTime <= cutoff && (
+        (Number.isFinite(signal.stopLoss) && (long ? candle.low <= signal.stopLoss : candle.high >= signal.stopLoss)) ||
+        (Number.isFinite(signal.tp1) && (long ? candle.high >= signal.tp1 : candle.low <= signal.tp1))
+      ));
+    if (!retired) return signal;
+  }
+}
+export function parentRegimeStart(structure: TimeframeStructureResult | null | undefined, cutoff: number) {
+  return structure?.events.reduce<number | undefined>((latest, event) =>
+    event.scope === 'parent' && event.kind === 'MSS' && event.time <= cutoff
+      ? Math.max(latest ?? -Infinity, event.time) : latest, undefined);
+}
+
 function isZoneAvailable(box: StructureBoxZone, i: number) {
   return box.revealIdx < i && (box.endIdx == null || i < box.endIdx);
 }

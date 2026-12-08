@@ -52,6 +52,9 @@ import {
   evaluateModel6Context,
   evaluateSbtStudySignals,
   sliceCandlesForReplay,
+  eligibleStudyPlanLines,
+  parentRegimeStart,
+  selectFreshStudyPlan,
 } from '../utils/signalsAndOverlays';
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
@@ -725,6 +728,14 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
 
   const primarySignals = signalsByTf[selectedTimeframe] ?? [];
 
+  const planCutoff = effectiveCandlesByTf[selectedTimeframe]?.at(-1)?.openTime ?? 0;
+  const freshPlan = overlays.showSignals && !overlays.step2CheckMode
+    ? selectFreshStudyPlan(primarySignals, effectivePrimaryCandles,
+        effectiveCandlesByTf[selectedTimeframe]?.at(-1)?.isClosed
+          ? effectivePrimaryCandles.at(-1)?.closeTime ?? planCutoff : planCutoff,
+        parentRegimeStart(primaryStructure, planCutoff))
+    : undefined;
+
   // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events (suppressed in Step 2 check mode)
   useEffect(() => {
     if (overlays.step2CheckMode || replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0) {
@@ -889,8 +900,11 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
           onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showFibs:previous.step2CheckMode || !previous.showFibs}))}>Auto Fib</button>
         <button aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
           onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showSignals:previous.step2CheckMode || !previous.showSignals}))}>Entry / SL / TP</button>
-        {!overlays.step2CheckMode && overlays.showSignals && (primarySignals.length
-          ? <span>{primarySignals.at(-1)?.planReason}</span>
+        {!overlays.step2CheckMode && overlays.showSignals && (freshPlan
+          ? <span>{freshPlan.model} {freshPlan.direction.toUpperCase()} · {freshPlan.planReason}
+            {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
+            {' · '}{eligibleStudyPlanLines(freshPlan).map(level =>
+              `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined,{maximumSignificantDigits:9})}`).join(' · ')}</span>
           : <span>No qualifying study setup on {selectedTimeframe}</span>)}
       </div>
       {compact!=='full' && compactMenu && <div className="desk-bar">

@@ -93,3 +93,10 @@ export function buildAutoFibs(
   for (const ext of extensions.slice(0, -1)) ext.historical = true;
   return output;
 }
+
+export function selectFreshAutoFib(fibs: readonly AutoFib[], cutoff: number): AutoFib | undefined {
+  const available = fibs.filter(fib => !fib.historical && fib.triggerTime <= cutoff &&
+    (fib.confirmedTime == null || fib.confirmedTime <= cutoff));
+  return available.reduce<AutoFib | undefined>((latest, fib) =>
+    !latest || fib.triggerTime > latest.triggerTime ? fib : latest, undefined);
+}
