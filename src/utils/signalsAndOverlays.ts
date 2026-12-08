@@ -212,7 +212,7 @@ export function assessStudyPlan(
   }
   if (![entry, stop, target].every(Number.isFinite)) {
     const reason = !Number.isFinite(entry) ? 'Entry pending · entry anchor required'
-      : !Number.isFinite(stop) ? 'SL pending · pip size or stop evidence required' : 'TP1 pending · target evidence required';
+      : !Number.isFinite(stop) ? 'SL pending · structural invalidation required' : 'TP1 pending · target evidence required';
     return { status: 'watch' as const, ratio: null, reason };
   }
   return { status: 'watch' as const, ratio: Number((reward / risk).toFixed(2)), reason: 'Provisional · model rule chain requires verification' };
@@ -296,9 +296,6 @@ export function evaluateSbtStudySignals(params: {
   const { primaryTf, candles, structuresByTf, settings, instrument = '', newsWindowsUtc = [] } = params;
   const primary = structuresByTf[primaryTf];
   if (!primary || candles.length < 3) return [];
-  const pip = settings.pipSizes?.[instrument];
-  const knownPip = pip != null && Number.isFinite(pip) && pip > 0;
-  const buffer = Math.min(4, Math.max(0, settings.stopBufferPips ?? 3));
   const signals: StudyTradeSignal[] = [];
 
   const add = (
@@ -309,19 +306,35 @@ export function evaluateSbtStudySignals(params: {
   ) => {
     const bar = candles[entryIdx];
     if (!bar || !candles[trigger].isClosed) return;
-    const margin = sweep ? Math.min(3, buffer) : buffer;
-    const stop = margin === 0 ? stopAnchor : knownPip ? stopAnchor + (direction === 'long' ? -1 : 1) * margin * pip : NaN;
+    const confirmationTime = candles[trigger].closeTime + 1;
+    const h4 = structuresByTf['4h'];
+    const contextDirection = direction === 'long' ? 'bullish' : 'bearish';
+    const alignedH4Area = primaryTf === '1h' && !sweep && h4?.boxes.find(box =>
+      box.direction === contextDirection && box.revealTime < confirmationTime &&
+      (box.invalidatedAt == null || box.invalidatedAt > confirmationTime) &&
+      entry >= box.bottom && entry <= box.top);
+    const h4Target = alignedH4Area && settings.firstTpRule === 'h4-p3'
+      ? h4?.points.filter(point => point.scope === 'parent' && point.pointKey === '3' &&
+          point.direction === contextDirection && point.confirmTime != null && point.confirmTime <= confirmationTime &&
+          point.extremeTime >= alignedH4Area.sourceCandleTime)
+        .sort((a,b) => b.confirmTime! - a.confirmTime!)[0]
+      : undefined;
+    const contextTarget = h4Target?.evidence.find(candle => candle.openTime === h4Target.extremeTime);
+    if (contextTarget && (direction === 'long' ? contextTarget.close > entry : contextTarget.close < entry)) {
+      target = contextTarget.close;
+      targetLabel = 'H4 Point 3 close · aligned L10 area';
+      evidence = [...evidence, {...contextTarget, role:targetLabel}];
+    }
+    const stop = stopAnchor;
     const geometry = assessStudyPlan(direction, entry, stop, target);
     let reason = geometry.reason;
     if (geometry.status !== 'invalid') {
       const pending = [];
-      if (!knownPip && margin > 0) pending.push('SL pending · pip size required');
-      else if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
+      if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
       if (!Number.isFinite(target)) pending.push(targetLabel);
       if (pending.length) reason = pending.join(' · ');
       else if (geometry.ratio !== null && geometry.ratio < 2) reason = 'Below lecture minimum 1:2 · provisional study only';
     }
-    const confirmationTime = candles[trigger].closeTime + 1;
     const laterTarget = Number.isFinite(target) && geometry.status !== 'invalid'
       ? (primary.autoFibs ?? []).flatMap(fib => {
           if (fib.kind !== 'FIB-06' || fib.status !== 'confirmed' || fib.confirmedTime == null ||
@@ -335,6 +348,8 @@ export function evaluateSbtStudySignals(params: {
           });
         }).sort((a, b) => Math.abs(a.level.price - target) - Math.abs(b.level.price - target))[0]
       : undefined;
+    const stopSource = sweep ? candles[trigger] : primary.boxes.find(box =>
+      isZoneAvailable(box, trigger) && (direction === 'long' ? box.bottom : box.top) === stop)?.evidence[0];
     const nextOpen = entryIdx > trigger;
     // Keep historical touches on their bar. OHLC cannot identify a precise intrabar fill time.
     signals.push({
@@ -351,10 +366,9 @@ export function evaluateSbtStudySignals(params: {
       planStatus: geometry.status, planReason: reason,
       newsCaution: settings.newsFilterEnabled && isInNewsWindow(bar.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
       rule: {ruleId: 'SBT-' + model, lecture: citation, kind: 'draft', summary: notes},
-      evidence: [...evidence, toEv(nextOpen ? 'Closed test / recovery' : 'Touch and close confirmation', candles[trigger])],
-      notes: notes + ' · ' + (sweep ? 'Sweep stop' : 'General L14 stop') +
-        (margin < 2 ? ' · Optional study buffer: ' + margin + ' pip(s)' : '') +
-        (knownPip && margin > 0 ? ' · ' + margin + ' pips × ' + pip + ' = ' + Number((margin * pip!).toPrecision(10)) + ' price units' : '') + ' · ' + targetLabel +
+      evidence: [...evidence, ...(stopSource ? [{...stopSource,role:'SL source · structural invalidation'}] : []), toEv(nextOpen ? 'Closed test / recovery' : 'Touch and close confirmation', candles[trigger])],
+      notes: notes + ' · ' + (sweep ? 'Sweep wick invalidation' : 'Entry-timeframe structural invalidation') +
+        ' · ' + targetLabel +
         (nextOpen ? ' · next candle open' : ' · touch time within candle unknown') +
         ' · provisional pending model and higher-timeframe verification',
     });

@@ -178,7 +178,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'layers' | 'study' | 'chart'>('none');
 
   const [chartSettings, setChartSettings] = useState<LiveChartSettings>(()=>readPanelPreference(panel.index,'chart',DEFAULT_CHART_SETTINGS));
-  const [studySettings, setStudySettings] = useState<LiveStudySettings>(()=>{const rules=readPanelPreference(panel.index,'rules',DEFAULT_LIVE_STUDY_SETTINGS); const pips=readPanelPreference(panel.index,'pips','{}'); try {rules.pipSizes={...DEFAULT_LIVE_STUDY_SETTINGS.pipSizes,...JSON.parse(pips)};} catch {rules.pipSizes={};} return rules;});
+  const [studySettings, setStudySettings] = useState<LiveStudySettings>(() =>
+    readPanelPreference(panel.index,'rules',DEFAULT_LIVE_STUDY_SETTINGS));
   const [overlays, setOverlays] = useState<LiveOverlayVisibility>(()=>readPanelPreference(panel.index,'overlays',DEFAULT_OVERLAY_VISIBILITY));
   const [newsWindowsInput, setNewsWindowsInput] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -193,7 +194,6 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     savePanelPreference(panel.index,'chart',chartSettings);
     savePanelPreference(panel.index,'overlays',overlays);
     savePanelPreference(panel.index,'rules',studySettings);
-    savePanelPreference(panel.index,'pips',JSON.stringify(studySettings.pipSizes ?? {}));
     savePanelPreference(panel.index,'compact',compact);
     savePanelPreference(panel.index,'strip',showTfStrip);
   },[appearance,chartSettings,overlays,studySettings,compact,showTfStrip,panel.index]);
@@ -1533,12 +1533,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
 
         {/* Drawer: Open-Question & Study Rule Settings */}
         {activeDrawer === 'study' && (<div data-desk-drawer>
-          <div className="desk-bar"><label>{selectedCoin} pip size · study setting
-            <input type="number" min="0" step="any" placeholder="Set pip size" value={studySettings.pipSizes?.[selectedCoin] ?? ''}
-              onChange={e=>{const value=Number(e.target.value); setStudySettings(old=>{
-                const pipSizes={...old.pipSizes}; if(Number.isFinite(value)&&value>0) pipSizes[selectedCoin]=value;else delete pipSizes[selectedCoin];return {...old,pipSizes};
-              });}}/></label><label>General stop buffer (pips)<select value={studySettings.stopBufferPips ?? 3}
-              onChange={e=>setStudySettings(old=>({...old,stopBufferPips:Number(e.target.value)}))}>{[0,1,2,3,4].map(n=><option value={n} key={n}>{n < 2 ? n + ' · optional study' : n}</option>)}</select></label></div>
+          <p className="text-xs">Stop source · entry-timeframe structural invalidation</p>
           <StudySettingsDrawer
             settings={studySettings}
             newsWindowsInput={newsWindowsInput}

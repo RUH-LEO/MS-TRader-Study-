@@ -50,10 +50,10 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   assert.equal(signal.tp1, 122);
   assert.equal(signal.planStatus, 'watch');
   assert.equal(signal.riskReward, null);
-  assert.deepEqual(eligibleStudyPlanLines(signal).map(l => l.key),['entry','tp1']);
-  assert.match(signal.planReason!, /pip size required/);
+  assert.deepEqual(eligibleStudyPlanLines(signal).map(l => l.key),['entry','sl','tp1']);
+  assert.equal(signal.stopLoss, 97);
   const [withPip] = run([pointOne,pointTwo,pointThree],.1);
-  assert.equal(withPip.stopLoss, 96.7);
+  assert.equal(withPip.stopLoss, signal.stopLoss);
   assert.deepEqual(eligibleStudyPlanLines(withPip).map(l => l.key),['entry','sl','tp1']);
   assert.deepEqual(eligibleStudyPlanLines({...withPip,stopLoss:110}),[]);
   assert.deepEqual(eligibleStudyPlanLines({...withPip,tp2:100}),[]);

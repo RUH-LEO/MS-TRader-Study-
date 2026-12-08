@@ -609,6 +609,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const levels = [...fib.levels, ...endpoints].filter((l) =>
         appearance.fibRatios.some((r) => Math.abs(r - l.ratio) < 1e-6),
       );
+      for (const [index, anchor] of anchors.entries()) {
+        if (!visibleTime(anchor.time)) continue;
+        const x = timeToX(anchor.time), y = priceToY(anchor.price);
+        const previous = anchors[index - 1];
+        if (previous && visibleTime(previous.time)) queue('fib', () =>
+          line(timeToX(previous.time), priceToY(previous.price), x, y, st.color, st.width, 'dotted'));
+        addLabel({id:fib.id + '-anchor-' + index, layer:'fib',
+          text:`Fib ${index + 1} · ${s.formatPrice(anchor.price)}`, x, y, status:fib.status});
+      }
       const anchorInfo = anchors.map((a) => s.formatPrice(a.price)).join(' → ');
       if (appearance.fibBands && anchors.length === 2) {
         const bands = [
@@ -617,7 +626,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ];
         for (const band of bands) {
           if (!band.show) continue;
-          const [a, b] = fibLevels(anchors, band.ratios).map((l) => priceToY(l.price));
+          const levels = fibLevels(anchors, band.ratios);
+          const [a, b] = levels.map(level => priceToY(level.price));
+          const bottom = Math.min(...levels.map(level => level.price));
+          const top = Math.max(...levels.map(level => level.price));
+          const contextOverlap = s.structure?.boxes.some(box => box.status === 'active' &&
+            box.direction === fib.direction && box.top >= bottom && box.bottom <= top);
+          addLabel({id:fib.id + '-reaction-' + band.ratios[0],layer:'fib',
+            text:contextOverlap && fib.status === 'confirmed' ? 'Fib reaction zone · structure overlap' : 'Fib retracement watch',
+            x:end,y:(a + b)/2,edge:true,status:fib.status});
           queue('fib', () => {
             ctx.save();
             ctx.globalAlpha = st.fillOpacity;
@@ -734,30 +751,28 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const start = candle.close;
     const target = Number.isFinite(plan.tp2) ? plan.tp2 : plan.tp1;
     const color = appearance.layers.signals.color;
-    const points = [start, ...Array.from({ length: 10 }, (_, index) => {
-      const bar = index + 1;
-      if (!Number.isFinite(plan.tp2)) return start + (target - start) * bar / 10;
-      return bar <= 6 ? start + (plan.tp1 - start) * bar / 6
-        : plan.tp1 + (target - plan.tp1) * (bar - 6) / 4;
-    })];
+    const points = [{bar:0,price:start}];
+    const entryAhead = plan.direction === 'long' ? start > plan.entryPrice : start < plan.entryPrice;
+    if (entryAhead) points.push({bar:3,price:plan.entryPrice});
+    points.push({bar:Number.isFinite(plan.tp2) ? 7 : 10,price:plan.tp1});
+    if (Number.isFinite(plan.tp2)) points.push({bar:10,price:target});
     if (Number.isFinite(target)) queue('signals', () => {
-      ctx.save();
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.6;
       for (let i = 1; i < points.length; i++) {
-        const center = x + s.slot * i;
-        const open = priceToY(points[i - 1]);
-        const close = priceToY(points[i]);
-        ctx.strokeRect(center - s.candleWidth * 0.3, Math.min(open, close),
-          s.candleWidth * 0.6, Math.max(1, Math.abs(open - close)));
+        const previous = points[i - 1], current = points[i];
+        line(x + previous.bar * s.slot, priceToY(previous.price), x + current.bar * s.slot,
+          priceToY(current.price), color, 1, 'dotted');
       }
-      ctx.restore();
-      for (let i = 1; i < points.length; i++) line(x + (i - 1) * s.slot, priceToY(points[i - 1]), x + i * s.slot, priceToY(points[i]), color, 1, 'dotted');
+      if (Number.isFinite(plan.stopLoss)) line(x, priceToY(plan.stopLoss), x + 10 * s.slot,
+        priceToY(plan.stopLoss), appearance.layers.sl.color, 1, 'dashed');
+      for (let bar = 1; bar <= 10; bar++) {
+        const tick = x + bar * s.slot;
+        line(tick, height - 7, tick, height, color, 1, 'solid');
+      }
       ctx.save();
       ctx.font = '11px ui-monospace, monospace';
       ctx.fillStyle = color;
       ctx.textAlign = 'right';
-      ctx.fillText('Scenario · 10 bars', Math.min(width - 4, x + 10 * s.slot),
+      ctx.fillText('Conditional path · 10 bars', Math.min(width - 4, x + 10 * s.slot),
         clamp(priceToY(target) + 18, 12, height - 4));
       ctx.restore();
     });
