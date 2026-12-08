@@ -979,7 +979,7 @@ export function LiveCandlestickChart({
         const c = visibleCandles.find((bar) => bar.openTime === sig.time);
         const anchorY = c ? priceToY(isLong ? c.low : c.high) : priceToY(sig.entryPrice);
         const py = isLong ? Math.min(plotHeight - 24, anchorY + 26) : Math.max(18, anchorY - 26);
-        const text = `${sig.model} ${isLong ? '▲' : '▼'}${sig.newsCaution ? ' !' : ''}`;
+        const text = sig.planStatus ? `${sig.model} ${sig.planStatus === 'invalid' ? 'INVALID' : 'WATCH'}` : `${sig.model} ${isLong ? '▲' : '▼'}${sig.newsCaution ? ' !' : ''}`;
         const isSelected = selectedMarkId === sig.id;
 
         ctx.save();
@@ -988,7 +988,7 @@ export function LiveCandlestickChart({
         const pw = tw + 12;
         const px = Math.min(plotWidth - pw - 4, Math.max(4, x - pw / 2));
 
-        ctx.fillStyle = isLong ? 'rgba(16, 185, 129, 0.92)' : 'rgba(225, 29, 72, 0.92)';
+        ctx.fillStyle = sig.planStatus ? '#475569' : isLong ? 'rgba(16, 185, 129, 0.92)' : 'rgba(225, 29, 72, 0.92)';
         ctx.strokeStyle = isSelected ? '#ffffff' : '#0f1318';
         ctx.lineWidth = isSelected ? 2 : 1;
         ctx.beginPath();
@@ -1002,7 +1002,7 @@ export function LiveCandlestickChart({
         ctx.fillText(text, px + pw / 2, py);
 
         // If selected, draw SL / TP1 / TP2 levels cleanly to the right
-        if (isSelected) {
+        if (isSelected && !sig.planStatus) {
           const levels = [
             { price: sig.stopLoss, label: `SL ${formatPriceSmart(sig.stopLoss)}`, color: '#fb7185' },
             { price: sig.tp1, label: `TP1 ${formatPriceSmart(sig.tp1)}`, color: '#34d399' },

@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assessStudyPlan } from './signalsAndOverlays';
+
+test('rejects the observed 30m M3 wrong-side stop and its short mirror without R:R', () => {
+  assert.deepEqual(assessStudyPlan('long', 45995, 46285.07, 46575.14), {
+    status: 'invalid', ratio: null, reason: 'Stop is on the wrong side of entry',
+  });
+  assert.equal(assessStudyPlan('short', 100, 95, 90).status, 'invalid');
+});
+
+test('missing anchors never synthesize R:R and valid geometry uses directional distance', () => {
+  assert.equal(assessStudyPlan('long', 100, 90, NaN).ratio, null);
+  assert.equal(assessStudyPlan('short', 100, NaN, 80).ratio, null);
+  assert.equal(assessStudyPlan('long', 100, 90, 120).ratio, 2);
+  assert.equal(assessStudyPlan('short', 100, 110, 80).ratio, 2);
+});
+import type { LiveCandle, StructurePointMark } from '../types/liveMarking';
+import { DEFAULT_LIVE_STUDY_SETTINGS, evaluateTimeframeStructure } from './structureEngine';
+import { evaluateSbtStudySignals } from './signalsAndOverlays';
+
+test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and needs external liquidity', () => {
+  const bars = Array.from({ length: 11 }, (_, i): LiveCandle => ({
+    openTime: i * 60_000, closeTime: (i + 1) * 60_000 - 1,
+    open: 107, high: 112, low: 104, close: 108, volume: 0, trades: 0, isClosed: true,
+  }));
+  bars[8] = { ...bars[8], low: 97, close: 106 };
+  bars[9] = { ...bars[9], open: 109 };
+  const make = (
+    pointKey: StructurePointMark['pointKey'], price: number, extremeIdx: number, confirmIdx: number,
+  ): StructurePointMark => ({
+    id: 'test-' + pointKey, scope: 'parent', sourceTf: '1m', direction: 'bullish', sequenceId: 1,
+    pointKey, label: pointKey, price, extremeTime: bars[extremeIdx].openTime, extremeIdx,
+    confirmTime: bars[confirmIdx].closeTime + 1, confirmIdx, status: 'confirmed',
+    rule: { ruleId: 'test', lecture: 'test', summary: 'Synthetic fixture', kind: 'draft' }, evidence: [],
+  });
+  const pointOne = make('1', 100, 0, 1);
+  const pointTwo = make('2', 95, 1, 2);
+  const pointThree = make('3', 122, 4, 5);
+  const run = (points: StructurePointMark[]) => evaluateSbtStudySignals({
+    primaryTf: '1m', candles: bars, settings: DEFAULT_LIVE_STUDY_SETTINGS,
+    structuresByTf: { '1m': { ...evaluateTimeframeStructure([], '1m'), points } },
+  }).filter((candidate) => candidate.model === 'M8');
+
+  const [signal] = run([pointOne, pointTwo, pointThree]);
+  assert.ok(signal);
+  assert.equal(signal.direction, 'long');
+  assert.equal(signal.entryPrice, 109);
+  assert.equal(signal.time, bars[9].openTime);
+  assert.equal(signal.tp1, 122);
+  assert.equal(signal.planStatus, 'watch');
+  assert.equal(signal.riskReward, null);
+  const [pendingTarget] = run([pointOne, pointTwo, { ...pointThree, confirmIdx: 10 }]);
+  assert.ok(pendingTarget);
+  assert.equal(pendingTarget.tp1Label, 'TP1 pending');
+  assert.equal(run([pointTwo, pointThree]).length, 0);
+});

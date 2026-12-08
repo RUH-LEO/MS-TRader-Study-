@@ -276,7 +276,7 @@ test('Model 6 is strictly Context-Only and zero-lookahead Replay hides future ba
   const fullH4Struct = evaluateTimeframeStructure(h4Candles, '4h');
   assert.equal(fullH4Struct.parentDirection, 'bullish');
 
-  const m6 = evaluateModel6Context({ '4h': fullH4Struct }, DEFAULT_LIVE_STUDY_SETTINGS);
+  const m6 = evaluateModel6Context({ '4h': fullH4Struct });
   assert.equal(m6.direction, 'bullish');
   assert.match(m6.summary, /Context Only/i);
 

@@ -334,30 +334,35 @@ test('Shared CoursePack v1 and ChartMoment v1 JSON Schemas validate sample expor
   assert.equal(chartMomentSchema.properties.schemaVersion.const, 'chart-moment.v1');
 });
 
-test('Real Trady ChartMoment attachment (cm-1795907026906) imports cleanly, normalizes candles/plan, keeps 0 marks & hidden future, and preserves note on duplicate re-import', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { resolve } = await import('node:path');
-
-  const rawJson = readFileSync(
-    resolve(process.cwd(), 'public/assets/aistudio/cm-1795907026906.chart-moment.v1_0781d2af.json'),
-    'utf8',
-  );
+test('Synthetic Chart Moment normalizes candles and a WAIT plan, and preserves notes on re-import', () => {
+  const sample = SAMPLE_CHART_MOMENT_XAUUSD_V1;
+  const rawJson = JSON.stringify({
+    ...sample,
+    snapshotId: 'synthetic-chart-moment-wait',
+    provider: 'demo-offline',
+    decisionTimeUtc: '2026-11-28T14:15:00Z',
+    timeframes: {
+      M5: { timeframe: 'M5', visibleCandles: sample.timeframes.M5!.visibleCandles.filter((c) => c.isClosed), observedMarks: [] },
+    },
+    candidatePlan: { status: 'WAIT', direction: 'short', planningReferencePrice: 2731, stopPrice: 2735.4 },
+    linkedRuleIds: [{ ruleId: 'RULE-L10-H4H1M5' }],
+  });
 
   const state0 = createInitialStudyDeskState();
   const res1 = validateAndImportChartMomentV1(state0, rawJson);
   assert.equal(res1.ok, true);
   if (!res1.ok) return;
 
-  assert.equal(res1.record.snapshotId, 'cm-1795907026906');
-  assert.equal(res1.record.moment.instrument.symbol, 'XAUUSD');
-  assert.equal(res1.record.moment.primaryTimeframe, '5m');
+  assert.equal(res1.record.snapshotId, 'synthetic-chart-moment-wait');
+  assert.equal(res1.record.moment.instrument.symbol, 'XAU/USD');
+  assert.equal(res1.record.moment.primaryTimeframe, 'M5');
   assert.equal(res1.record.moment.provider, 'demo-offline');
-  assert.equal(res1.record.moment.decisionTimeUtc, '2026-11-27T14:45:00.000Z');
+  assert.equal(Date.parse(res1.record.moment.decisionTimeUtc), Date.parse('2026-11-28T14:15:00Z'));
   assert.equal(res1.record.futureRevealed, false);
 
-  const tf5m = res1.record.moment.timeframes['5m'];
+  const tf5m = res1.record.moment.timeframes.M5;
   assert.ok(tf5m);
-  assert.equal(tf5m.visibleCandles.length, 80);
+  assert.equal(tf5m.visibleCandles.length, 8);
   assert.equal(tf5m.observedMarks.length, 0);
   assert.equal(tf5m.futureCandles, undefined);
   assert.ok(tf5m.visibleCandles[0].timeUtc.endsWith('Z'));
@@ -371,7 +376,7 @@ test('Real Trady ChartMoment attachment (cm-1795907026906) imports cleanly, norm
   const withNote = {
     ...res1.nextState,
     chartMoments: res1.nextState.chartMoments?.map((m) =>
-      m.snapshotId === 'cm-1795907026906'
+      m.snapshotId === 'synthetic-chart-moment-wait'
         ? { ...m, operatorNotes: 'Protected swing at 2735.40; wait for body close.' }
         : m,
     ),

@@ -748,7 +748,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
   );
 
   const model6Context = useMemo(
-    () => evaluateModel6Context(structuresByTf, studySettings),
+    () => evaluateModel6Context(structuresByTf),
     [structuresByTf, studySettings],
   );
 
@@ -795,6 +795,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
     }
 
     for (const sig of primarySignals) {
+      if (sig.planStatus || sig.riskReward == null) continue;
       candidateAlerts.push({
         id: `SIG-${sig.id}`,
         sourceTf: sig.timeframe,

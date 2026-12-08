@@ -689,6 +689,7 @@ export function evaluateTimeframeStructure(
     anchorExtremeIdx: 0,
     motherIdx: null,
   };
+  let altP1Rt: ReturnType<typeof stepRetracementTracker> = null;
   let altP1Idx: number | null = null;
   let altP1Price: number | null = null;
 
@@ -769,44 +770,27 @@ export function evaluateTimeframeStructure(
     });
   };
 
-  const invalidateBoxesInDirection = (
-    dir: StructureDirection,
-    candle: LiveCandle,
-    candleIdx: number,
-    reason: string,
-  ) => {
-    if (!settings.boxInvalidation) return;
-    for (const box of boxes) {
-      if (box.status === 'historical') continue;
-      if (box.direction === dir && candleIdx > box.revealIdx) {
-        box.status = 'historical';
-        box.endTime = candle.openTime;
-        box.endIdx = candleIdx;
-        box.invalidatedAt = getCloseBoundaryTime(candle);
-        box.invalidationReason = reason;
-      }
-    }
-  };
-
   const updateAllActiveBoxesForCandle = (curr: LiveCandle, i: number) => {
     for (const box of boxes) {
       if (box.status === 'historical' || i <= box.revealIdx) continue;
       if (settings.boxInvalidation) {
         if (box.direction === 'bullish') {
-          if (cmpBelow(curr.close, box.bottom, eq)) {
+          if (curr.close < box.bottom) {
             box.status = 'historical';
             box.endTime = curr.openTime;
             box.endIdx = i;
             box.invalidatedAt = getCloseBoundaryTime(curr);
+            box.invalidationCandle = toEvidence('Invalidating candle', curr);
             box.invalidationReason = `Body closed strictly below ${box.kind} bottom (${box.bottom.toFixed(2)}) [Study setting]`;
             continue;
           }
         } else {
-          if (cmpAbove(curr.close, box.top, eq)) {
+          if (curr.close > box.top) {
             box.status = 'historical';
             box.endTime = curr.openTime;
             box.endIdx = i;
             box.invalidatedAt = getCloseBoundaryTime(curr);
+            box.invalidationCandle = toEvidence('Invalidating candle', curr);
             box.invalidationReason = `Body closed strictly above ${box.kind} top (${box.top.toFixed(2)}) [Study setting]`;
             continue;
           }
@@ -1321,7 +1305,7 @@ export function evaluateTimeframeStructure(
             `Parent P1 locked by ${bullTrig.ruleLabel}.`,
             'teacher-rule',
             codebookRules,
-            bullTrig.motherBox ? bullTrig.motherBox.rule.grade : 'Verified',
+            bullTrig.motherBox ? bullTrig.motherBox.rule.grade : undefined,
           ),
           evidence: [toEvidence('Parent P1 Extreme', c1), ...bullTrig.evidence],
         });
@@ -1362,7 +1346,7 @@ export function evaluateTimeframeStructure(
             `Parent P1 locked by ${bearTrig.ruleLabel}.`,
             'teacher-rule',
             codebookRules,
-            bearTrig.motherBox ? bearTrig.motherBox.rule.grade : 'Verified',
+            bearTrig.motherBox ? bearTrig.motherBox.rule.grade : undefined,
           ),
           evidence: [toEvidence('Parent P1 Extreme', c1), ...bearTrig.evidence],
         });
@@ -1400,6 +1384,7 @@ export function evaluateTimeframeStructure(
           const altTrig = stepRetracementTracker(closedCandles, i, bootBearRt, timeframe, settings, motherCandles, codebookRules);
           if (altTrig) {
             const aIdx = findExtremeIndex(closedCandles, Math.min(i, p1Idx + 1), altTrig.confirmedIdx, 'low', settings);
+            altP1Rt = altTrig;
             altP1Idx = aIdx;
             altP1Price = getEffectiveLow(closedCandles[aIdx], settings);
           } else if (isBearish(curr) && curr.low <= closedCandles[bootBearTroughIdx].low) {
@@ -1412,6 +1397,9 @@ export function evaluateTimeframeStructure(
           // Market confirmed a bearish 1-2-3 instead of breaking bullish P1!
           const newP2Idx = findExtremeIndex(closedCandles, Math.min(i, altP1Idx + 1), i, 'high', settings);
           const cP1 = closedCandles[altP1Idx];
+          const pivotRt = altP1Rt;
+          const pivotConfirmIdx = pivotRt?.confirmedIdx ?? i;
+          const pivotConfirm = closedCandles[pivotConfirmIdx];
           const cP2 = closedCandles[newP2Idx];
           direction = 'bearish';
           sequenceId += 1;
@@ -1438,12 +1426,12 @@ export function evaluateTimeframeStructure(
             price: p1Price,
             extremeTime: cP1.openTime,
             extremeIdx: p1Idx,
-            confirmTime: getCloseBoundaryTime(curr),
-            confirmCandleOpenTime: curr.openTime,
-            confirmIdx: i,
+            confirmTime: getCloseBoundaryTime(pivotConfirm),
+            confirmCandleOpenTime: pivotConfirm.openTime,
+            confirmIdx: pivotConfirmIdx,
             status: 'confirmed',
-            rule: makeRule('L03-R04', 'Lecture 03 (17:07)', 'Bearish P1 confirmed as downtrend closed past opposing extreme.', 'teacher-rule', codebookRules),
-            evidence: [toEvidence('Bearish P1', cP1), toEvidence('BOS < P1', curr)],
+            rule: makeRule(pivotRt?.ruleId ?? 'L03-R04', 'Lecture 03', pivotRt?.ruleLabel ?? 'Bearish formation break', 'teacher-rule', codebookRules),
+            evidence: [toEvidence('Bearish P1', cP1), ...(pivotRt?.evidence ?? []), toEvidence('BOS < P1 (formation)', curr)],
           });
           points.push({
             id: `${timeframe}-P2-${cP2.openTime}-${sequenceId}`,
@@ -1537,6 +1525,7 @@ export function evaluateTimeframeStructure(
           const altTrig = stepRetracementTracker(closedCandles, i, bootBullRt, timeframe, settings, motherCandles, codebookRules);
           if (altTrig) {
             const aIdx = findExtremeIndex(closedCandles, Math.min(i, p1Idx + 1), altTrig.confirmedIdx, 'high', settings);
+            altP1Rt = altTrig;
             altP1Idx = aIdx;
             altP1Price = getEffectiveHigh(closedCandles[aIdx], settings);
           } else if (isBullish(curr) && curr.high >= closedCandles[bootBullPeakIdx].high) {
@@ -1548,6 +1537,9 @@ export function evaluateTimeframeStructure(
         } else if (altP1Price !== null && cmpAbove(curr.close, altP1Price, eq)) {
           const newP2Idx = findExtremeIndex(closedCandles, Math.min(i, altP1Idx + 1), i, 'low', settings);
           const cP1 = closedCandles[altP1Idx];
+          const pivotRt = altP1Rt;
+          const pivotConfirmIdx = pivotRt?.confirmedIdx ?? i;
+          const pivotConfirm = closedCandles[pivotConfirmIdx];
           const cP2 = closedCandles[newP2Idx];
           direction = 'bullish';
           sequenceId += 1;
@@ -1574,12 +1566,12 @@ export function evaluateTimeframeStructure(
             price: p1Price,
             extremeTime: cP1.openTime,
             extremeIdx: p1Idx,
-            confirmTime: getCloseBoundaryTime(curr),
-            confirmCandleOpenTime: curr.openTime,
-            confirmIdx: i,
+            confirmTime: getCloseBoundaryTime(pivotConfirm),
+            confirmCandleOpenTime: pivotConfirm.openTime,
+            confirmIdx: pivotConfirmIdx,
             status: 'confirmed',
-            rule: makeRule('L03-R04', 'Lecture 03 (17:07)', 'Bullish P1 confirmed as uptrend closed past opposing extreme.', 'teacher-rule', codebookRules),
-            evidence: [toEvidence('Bullish P1', cP1), toEvidence('BOS > P1', curr)],
+            rule: makeRule(pivotRt?.ruleId ?? 'L03-R04', 'Lecture 03', pivotRt?.ruleLabel ?? 'Bullish formation break', 'teacher-rule', codebookRules),
+            evidence: [toEvidence('Bullish P1', cP1), ...(pivotRt?.evidence ?? []), toEvidence('BOS > P1 (formation)', curr)],
           });
           points.push({
             id: `${timeframe}-P2-${cP2.openTime}-${sequenceId}`,
@@ -1727,12 +1719,6 @@ export function evaluateTimeframeStructure(
           ],
         });
 
-        invalidateBoxesInDirection(
-          direction,
-          curr,
-          i,
-          `${nextDir === 'bearish' ? 'MSS-' : 'MSS+'} confirmed on 2nd close past P2`,
-        );
 
         // Anchor the opposing MSS leg cleanly without repainting prior history or scanning past old cycles:
         const mssAnchorIdx = mssFirstCloseIdx ?? i;
@@ -1832,7 +1818,7 @@ export function evaluateTimeframeStructure(
             direction: 'bullish',
             sequenceId,
             pointKey: '3',
-            label: isDT ? '3 (DT)' : '3',
+            label: '3',
             price: p3Price,
             extremeTime: cP3.openTime,
             extremeIdx: foundP3Idx,
@@ -1848,7 +1834,7 @@ export function evaluateTimeframeStructure(
               `Point 3 confirmed via ${trig.ruleLabel}${isDT ? ' (Double Top noted vs P1)' : ''}.`,
               'teacher-rule',
               codebookRules,
-              trig.motherBox ? trig.motherBox.rule.grade : 'Verified',
+              trig.motherBox ? trig.motherBox.rule.grade : undefined,
             ),
             evidence: [toEvidence('Parent P3 Extreme', cP3), ...trig.evidence],
           });
@@ -1912,7 +1898,7 @@ export function evaluateTimeframeStructure(
               `Point 3 confirmed via ${trig.ruleLabel}${isDB ? ' (Double Bottom noted vs P1)' : ''}.`,
               'teacher-rule',
               codebookRules,
-              trig.motherBox ? trig.motherBox.rule.grade : 'Verified',
+              trig.motherBox ? trig.motherBox.rule.grade : undefined,
             ),
             evidence: [toEvidence('Parent P3 Extreme', cP3), ...trig.evidence],
           });

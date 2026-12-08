@@ -83,24 +83,17 @@ export function WhyMarkInspectorPanel({
   const evidence = selectedMark.item.evidence;
   const matchedCodebookRule = codebookRules.find((r) => r.id === rule.ruleId);
 
-  const ruleTagLabel =
-    rule.kind === 'teacher-rule'
-      ? '[Lecture rule]'
-      : rule.kind === 'study-setting'
-        ? '[Study setting]'
-        : rule.kind === 'unresolved'
-          ? '[Unresolved – evidence]'
-          : '[Lecture rule · draft]';
-
-  const ruleGrade =
-    rule.grade ??
-    (rule.kind === 'teacher-rule'
-      ? 'Verified'
-      : rule.kind === 'study-setting'
-        ? 'Study setting'
-        : rule.kind === 'unresolved'
-          ? 'Unresolved'
-          : 'Draft');
+  const approvalLabel = rule.kind === 'study-setting'
+    ? 'Study setting'
+    : rule.kind === 'unresolved'
+      ? 'Unresolved'
+      : matchedCodebookRule?.approvedForCodebook ? 'Approved' : 'Provisional';
+  const ruleTagLabel = approvalLabel === 'Approved'
+    ? '[Lecture rule]'
+    : approvalLabel === 'Study setting'
+      ? '[Study setting]'
+      : approvalLabel === 'Unresolved' ? '[Unresolved – evidence]' : '[Lecture rule · provisional]';
+  const ruleGrade = ['TQ', 'AC', 'DR', 'MC'].includes(rule.grade ?? '') ? rule.grade : 'Unresolved';
 
   const formatEvidenceCandleLine = (idx: number): string | null => {
     const ev = evidence[idx];
@@ -121,20 +114,28 @@ export function WhyMarkInspectorPanel({
     statusLabel = p.status;
     title = `${p.scope === 'parent' ? 'Parent' : 'Local'} Point ${p.label} · ${p.direction.toUpperCase()}`;
     const srcLine = formatEvidenceCandleLine(0) ?? `${formatUtc(p.extremeTime)} (${p.extremeTime})`;
-    const confEv = evidence.length > 1 ? evidence[evidence.length - 1] : null;
+    const confEv = evidence.find((item) => item.openTime === p.confirmCandleOpenTime);
+    const source = evidence[0];
     const confLine =
       p.status === 'developing'
         ? 'Pending RT confirmation'
         : confEv
-          ? `Close ${formatUtc(p.confirmTime)} · Bar ${formatUtc(confEv.openTime)} · O ${formatPrice(confEv.open)} H ${formatPrice(confEv.high)} L ${formatPrice(confEv.low)} C ${formatPrice(confEv.close)}`
+          ? `Opens ${formatUtc(confEv.openTime)} · closes ${formatUtc(p.confirmTime)} · O ${formatPrice(confEv.open)} H ${formatPrice(confEv.high)} L ${formatPrice(confEv.low)} C ${formatPrice(confEv.close)}`
           : formatUtc(p.confirmTime);
     detailRows = [
       { label: 'Source TF / Scope', value: `${p.sourceTf} · scope=${p.scope}` },
       { label: 'Status', value: p.status === 'confirmed' ? 'confirmed (body close)' : 'developing (pending RT)' },
       { label: 'Exact Wick Price', value: formatPrice(p.price) },
-      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade}` },
+      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
       { label: 'Source Candle (open + OHLC)', value: srcLine },
       { label: 'Confirmation Candle', value: confLine },
+      ...(p.scope === 'parent' && p.extremeIdx === 0
+        ? [{ label: 'Evidence note', value: 'Window start · earlier trend not visible [Unresolved – evidence]' }]
+        : []),
+      ...(p.pointKey === '2' && source &&
+          (p.direction === 'bullish' ? source.close >= source.open : source.close <= source.open)
+        ? [{ label: 'Evidence note', value: 'P2 candle colour edge case [Unresolved – evidence]' }]
+        : []),
     ];
   } else if (selectedMark.kind === 'box') {
     const b = selectedMark.item;
@@ -149,11 +150,18 @@ export function WhyMarkInspectorPanel({
       { label: 'Source TF / Scope', value: `${b.sourceTf} · scope=${b.scope}` },
       { label: 'Status', value: b.status },
       { label: 'Box Bottom – Top', value: `${formatPrice(b.bottom)} – ${formatPrice(b.top)}` },
-      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade}` },
+      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
       { label: 'Source Candle (open + OHLC)', value: srcLine },
-      { label: 'Confirmation / Reveal Candle', value: revLine },
+      { label: 'Reveal candle', value: revLine + ' · closes ' + formatUtc(b.revealTime) },
       ...(b.touchedAt ? [{ label: 'First Touch', value: formatUtc(b.touchedAt) }] : []),
-      ...(b.invalidatedAt ? [{ label: 'Stopped / Historical At', value: `${formatUtc(b.invalidatedAt)} (${b.invalidationReason ?? 'closed beyond'})` }] : []),
+      ...(b.invalidatedAt ? [{
+        label: 'Stopped / Historical',
+        value: 'Opens ' + formatUtc(b.endTime) + ' · closes ' + formatUtc(b.invalidatedAt) +
+          (b.invalidationCandle ? ' · O ' + formatPrice(b.invalidationCandle.open) +
+            ' H ' + formatPrice(b.invalidationCandle.high) + ' L ' + formatPrice(b.invalidationCandle.low) +
+            ' C ' + formatPrice(b.invalidationCandle.close) : '') +
+          (b.invalidationReason ? ' · ' + b.invalidationReason : ''),
+      }] : []),
     ];
   } else if (selectedMark.kind === 'event') {
     const e = selectedMark.item;
@@ -190,7 +198,7 @@ export function WhyMarkInspectorPanel({
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
       { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)}` },
-      { label: 'R:R & HTF', value: `${s.riskReward}:1 · Context ${s.htfContextTf}` },
+      { label: 'R:R & HTF', value: s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
     ];
   }
 
@@ -371,10 +379,10 @@ export function StudySignalsPanel({
                   <div className="flex items-center gap-2">
                     <span
                       className={`font-mono text-xs font-bold ${
-                        isLong ? 'text-teal' : 'text-rose-700'
+                        sig.planStatus ? 'text-ink-muted' : isLong ? 'text-teal' : 'text-rose-700'
                       }`}
                     >
-                      {sig.model} {isLong ? 'LONG' : 'SHORT'}
+                      {sig.model} {sig.planStatus === 'invalid' ? 'INVALID PLAN' : sig.planStatus === 'watch' ? 'WATCH' : isLong ? 'LONG' : 'SHORT'}
                     </span>
                     <span className="text-xs font-semibold text-ink">
                       {sig.modelTitle}
@@ -412,12 +420,12 @@ export function StudySignalsPanel({
                   </div>
                   <div>
                     <span className="text-ink-muted">R:R </span>
-                    <span className="font-semibold text-ink">{sig.riskReward}:1</span>
+                    <span className="font-semibold text-ink">{sig.riskReward == null ? '—' : `${sig.riskReward}:1`}</span>
                   </div>
                 </div>
 
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
-                  <span className="truncate">{sig.rule.summary}</span>
+                  <span>{sig.planReason ?? sig.rule.summary}</span>
                   <span className="font-mono shrink-0 text-teal">
                     {sig.rule.ruleId} · {sig.rule.lecture}
                   </span>

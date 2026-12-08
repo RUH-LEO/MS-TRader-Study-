@@ -143,7 +143,6 @@ export interface Model6HtfContext {
 
 export function evaluateModel6Context(
   structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>,
-  settings: LiveStudySettings,
 ): Model6HtfContext {
   const h4 = structuresByTf['4h'];
   const h1 = structuresByTf['1h'];
@@ -162,10 +161,7 @@ export function evaluateModel6Context(
     .slice(-1)[0];
 
   const dir = driver.res?.parentDirection ?? 'neutral';
-  const h4CancelRuleLabel =
-    settings.htfCancelCloses === 1
-      ? 'Cancel HTF bias on 1 H4 close (study setting default – unresolved)'
-      : 'Cancel HTF bias on 2 H4 closes (study setting – unresolved)';
+  const h4CancelRuleLabel = 'L10: one H4 close beyond the area cancels the pending setup only before qualifying M5 CHoCH. H4 MSS is separate (two closes beyond protected H4 P2).';
 
   return {
     htfTf: driver.tf,
@@ -277,6 +273,26 @@ function hasCompetingZoneAtPrice(
   });
 }
 
+/** Validate direction before computing R:R. Missing evidence is a watch, never a trade. */
+export function assessStudyPlan(
+  direction: StudyTradeSignal['direction'],
+  entry: number,
+  stop: number,
+  target: number,
+) {
+  if (![entry, stop, target].every(Number.isFinite)) {
+    return { status: 'watch' as const, ratio: null, reason: !Number.isFinite(stop)
+      ? 'SL pending · pip size or stop evidence required'
+      : 'TP1 pending · external liquidity evidence required' };
+  }
+  const risk = direction === 'long' ? entry - stop : stop - entry;
+  const reward = direction === 'long' ? target - entry : entry - target;
+  if (risk <= 0 || reward <= 0) {
+    return { status: 'invalid' as const, ratio: null, reason: risk <= 0 ? 'Stop is on the wrong side of entry' : 'TP1 is on the wrong side of entry' };
+  }
+  return { status: 'watch' as const, ratio: Number((reward / risk).toFixed(2)), reason: 'Provisional · model rule chain requires verification' };
+}
+
 /**
  * Generates read-only STUDY / PAPER signals for Models M1, M2, M3, M4, M5, M7, and M8.
  * Model 6 is strictly Context Only (never emits an entry signal). No Model 9 exists.
@@ -297,7 +313,7 @@ export function evaluateSbtStudySignals(params: {
 
   const h1Struct = structuresByTf['1h'];
   const h4Struct = structuresByTf['4h'];
-  const htfCtx = evaluateModel6Context(structuresByTf, settings);
+  const htfCtx = evaluateModel6Context(structuresByTf);
   const signals: StudyTradeSignal[] = [];
   const dedupe = new Set<string>();
 
@@ -305,7 +321,13 @@ export function evaluateSbtStudySignals(params: {
     const key = `${sig.model}-${sig.time}`;
     if (dedupe.has(key)) return;
     dedupe.add(key);
-    signals.push(sig);
+    const plan = assessStudyPlan(sig.direction, sig.entryPrice, sig.stopLoss, sig.tp1);
+    signals.push({
+      ...sig,
+      planStatus: plan.status,
+      planReason: plan.reason,
+      riskReward: null,
+    });
   };
 
   // Helper to check HTF directional alignment (when HTF is non-neutral)
@@ -612,117 +634,78 @@ export function evaluateSbtStudySignals(params: {
     }
   }
 
-  // 5. M8 (L13 Audio Verified 35:40–37:19): Clean Level 1 Sweep (1-candle wick OR 2-candle close-out + close-in)
-  // Must have NO competing OB/QML/Breaker box at the swept level; TP1 = ERL, SL = beyond sweep wick.
-  const confirmedLevels = primary.points.filter(
-    (p) => p.scope === 'parent' && p.status === 'confirmed' && (p.pointKey === '1' || p.pointKey === '2' || p.pointKey === '3'),
+  // L13: Level 1 only. A bullish structure's former P1 high can support a buy
+  // on a retest from above; the bearish case mirrors it.
+  const levelOnes = primary.points.filter(
+    (p) => p.scope === 'parent' && p.status === 'confirmed' && p.pointKey === '1',
   );
-  for (const lvlPt of confirmedLevels) {
-    if (hasCompetingZoneAtPrice(lvlPt.price, primary.boxes)) continue;
-    const isHighLevel =
-      (lvlPt.direction === 'bullish' && (lvlPt.pointKey === '1' || lvlPt.pointKey === '3')) ||
-      (lvlPt.direction === 'bearish' && lvlPt.pointKey === '2');
-
-    for (let i = (lvlPt.confirmIdx ?? lvlPt.extremeIdx) + 2; i < closed.length; i += 1) {
+  for (const point of levelOnes) {
+    const isLong = point.direction === 'bullish';
+    const direction = isLong ? 'long' : 'short';
+    const level = point.price;
+    const formation = primary.points.find(
+      (p) => p.scope === 'parent' && p.sequenceId === point.sequenceId && p.pointKey === '2',
+    );
+    if (formation?.confirmIdx == null) continue;
+    const firstCandidate = Math.max(1, formation.confirmIdx + 1);
+    for (let i = firstCandidate; i + 1 < closed.length; i += 1) {
       const prev = closed[i - 1];
-      const curr = closed[i];
+      const recovery = closed[i];
+      const next = closed[i + 1];
+      const reclaim = isLong ? recovery.close > level : recovery.close < level;
+      const wick = isLong ? recovery.low < level : recovery.high > level;
+      const priorBeyond = i > firstCandidate && (isLong ? prev.close < level : prev.close > level);
+      if (!reclaim || !(wick || priorBeyond)) continue;
 
-      if (isHighLevel) {
-        // 1-candle wick sweep above high closing back below
-        const oneCandleSweep = curr.high > lvlPt.price && curr.close < lvlPt.price;
-        // 2-candle close-out above then close-back-below
-        const twoCandleReclaim = prev.close > lvlPt.price && curr.close < lvlPt.price;
-        if (!oneCandleSweep && !twoCandleReclaim) continue;
+      const boxesAtRecovery = primary.boxes.filter((box) =>
+        box.revealIdx <= i && (box.endIdx == null || box.endIdx >= i),
+      ).map((box) => ({ ...box, status: 'active' as const }));
+      if (hasCompetingZoneAtPrice(level, boxesAtRecovery)) continue;
 
-        const sweepExtreme = Math.max(prev.high, curr.high);
-        const sl = sweepExtreme * 1.0012;
-        const oppErl = primary.activeParentP2 && primary.activeParentP2 < curr.close
-          ? primary.activeParentP2
-          : curr.close - (sl - curr.close) * 2.2;
-        const rr = Number((Math.abs(curr.close - oppErl) / Math.max(1e-6, sl - curr.close)).toFixed(2));
+      const external = primary.points.filter((p) =>
+        p.scope === 'parent' && p.status === 'confirmed' && p.pointKey === '3' &&
+        p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i &&
+        (isLong ? p.price > next.open : p.price < next.open),
+      ).sort((a, b) => b.extremeTime - a.extremeTime)[0];
+      const recoveryExtreme = isLong ? recovery.low : recovery.high;
+      const sweep = priorBeyond
+        ? (isLong ? Math.min(prev.low, recoveryExtreme) : Math.max(prev.high, recoveryExtreme))
+        : recoveryExtreme;
 
-        pushSignal({
-          id: `SIG-M8-${primaryTf}-${curr.openTime}`,
-          model: 'M8',
-          modelTitle: 'Model 8 · Clean Level 1 Sweep (Short)',
-          direction: 'short',
-          timeframe: primaryTf,
-          htfContextTf: htfCtx.htfTf,
-          time: curr.openTime,
-          candleIdx: i,
-          entryPrice: curr.close,
-          entryZone: [curr.close, sweepExtreme],
-          stopLoss: sl,
-          tp1: oppErl,
-          tp1Label: 'External Range Liquidity (ERL · L13)',
-          tp2: curr.close - Math.abs(curr.close - oppErl) * 1.414,
-          tp2Label: 'Extended ERL (1.414)',
-          riskReward: rr,
-          newsCaution:
-            settings.newsFilterEnabled &&
-            isInNewsWindow(curr.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-          rule: {
-            ruleId: 'L13-M8',
-            lecture: 'Lecture 13 (35:40–37:19 Verified Audio)',
-            summary: `${oneCandleSweep ? '1-candle wick sweep' : '2-candle close-out + close-in'} at clean Level 1 high ${lvlPt.price.toFixed(2)} with zero competing QML/Breaker zones.`,
-            kind: 'teacher-rule',
-          },
-          evidence: [
-            toEv('Clean Level 1 Extreme', closed[lvlPt.extremeIdx]),
-            ...(twoCandleReclaim ? [toEv('M8 Close-Out', prev)] : []),
-            toEv('M8 Reclaim Close (Entry)', curr),
-          ],
-          notes: `L13 verified M8 · SL just beyond sweep (${sl.toFixed(2)}) · TP1 = ERL.`,
-        });
-        break;
-      } else {
-        // Low level sweep -> Long
-        const oneCandleSweep = curr.low < lvlPt.price && curr.close > lvlPt.price;
-        const twoCandleReclaim = prev.close < lvlPt.price && curr.close > lvlPt.price;
-        if (!oneCandleSweep && !twoCandleReclaim) continue;
-
-        const sweepExtreme = Math.min(prev.low, curr.low);
-        const sl = sweepExtreme * 0.9988;
-        const oppErl = primary.activeParentP3 && primary.activeParentP3 > curr.close
-          ? primary.activeParentP3
-          : curr.close + (curr.close - sl) * 2.2;
-        const rr = Number((Math.abs(oppErl - curr.close) / Math.max(1e-6, curr.close - sl)).toFixed(2));
-
-        pushSignal({
-          id: `SIG-M8-${primaryTf}-${curr.openTime}`,
-          model: 'M8',
-          modelTitle: 'Model 8 · Clean Level 1 Sweep (Long)',
-          direction: 'long',
-          timeframe: primaryTf,
-          htfContextTf: htfCtx.htfTf,
-          time: curr.openTime,
-          candleIdx: i,
-          entryPrice: curr.close,
-          entryZone: [sweepExtreme, curr.close],
-          stopLoss: sl,
-          tp1: oppErl,
-          tp1Label: 'External Range Liquidity (ERL · L13)',
-          tp2: curr.close + Math.abs(oppErl - curr.close) * 1.414,
-          tp2Label: 'Extended ERL (1.414)',
-          riskReward: rr,
-          newsCaution:
-            settings.newsFilterEnabled &&
-            isInNewsWindow(curr.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-          rule: {
-            ruleId: 'L13-M8',
-            lecture: 'Lecture 13 (35:40–37:19 Verified Audio)',
-            summary: `${oneCandleSweep ? '1-candle wick sweep' : '2-candle close-out + close-in'} at clean Level 1 low ${lvlPt.price.toFixed(2)} with zero competing QML/Breaker zones.`,
-            kind: 'teacher-rule',
-          },
-          evidence: [
-            toEv('Clean Level 1 Extreme', closed[lvlPt.extremeIdx]),
-            ...(twoCandleReclaim ? [toEv('M8 Close-Out', prev)] : []),
-            toEv('M8 Reclaim Close (Entry)', curr),
-          ],
-          notes: `L13 verified M8 · SL just beyond sweep (${sl.toFixed(2)}) · TP1 = ERL.`,
-        });
-        break;
-      }
+      pushSignal({
+        id: `SIG-M8-${primaryTf}-${next.openTime}`,
+        model: 'M8',
+        modelTitle: 'Model 8 · Clean Level 1 Sweep',
+        direction,
+        timeframe: primaryTf,
+        htfContextTf: htfCtx.htfTf,
+        time: next.openTime,
+        candleIdx: i + 1,
+        entryPrice: next.open,
+        entryZone: [Math.min(next.open, sweep), Math.max(next.open, sweep)],
+        stopLoss: NaN,
+        tp1: external?.price ?? NaN,
+        tp1Label: external ? 'External confirmed swing wick · study setting' : 'TP1 pending',
+        tp2: NaN,
+        tp2Label: 'TP2 not set',
+        riskReward: null,
+        newsCaution: settings.newsFilterEnabled &&
+          isInNewsWindow(next.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
+        rule: {
+          ruleId: 'L13-M8',
+          lecture: 'Lecture 13 (35:40–37:19)',
+          summary: 'P1 sweep recovery; entry reference is the next candle open.',
+          kind: 'draft',
+        },
+        evidence: [
+          toEv('Level 1 wick', closed[point.extremeIdx]),
+          ...(priorBeyond ? [toEv('Close beyond P1', prev)] : []),
+          toEv('Recovery close', recovery),
+          ...(external ? [toEv('External target wick', closed[external.extremeIdx])] : []),
+        ],
+        notes: 'Watch only until the model rule chain and instrument pip size are verified.',
+      });
+      break;
     }
   }
 

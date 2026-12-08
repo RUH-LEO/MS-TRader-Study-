@@ -147,6 +147,7 @@ export interface StructureBoxZone {
   touchedAt?: number;
   invalidatedAt?: number;
   invalidationReason?: string;
+  invalidationCandle?: CandleEvidence;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
 }
@@ -244,7 +245,9 @@ export interface StudyTradeSignal {
   tp1Label: string;
   tp2: number;
   tp2Label: string;
-  riskReward: number;
+  riskReward: number | null;
+  planStatus?: 'invalid' | 'watch';
+  planReason?: string;
   newsCaution: boolean;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
