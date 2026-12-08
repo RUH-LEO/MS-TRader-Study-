@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessStudyPlan, eligibleStudyPlanLines } from './signalsAndOverlays';
+import { assessStudyPlan, eligibleStudyPlanLines, selectFreshStudyPlan } from './signalsAndOverlays';
 
 test('rejects the observed 30m M3 wrong-side stop and its short mirror without R:R', () => {
   assert.deepEqual(assessStudyPlan('long', 45995, 46285.07, 46575.14), {
@@ -59,6 +59,10 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   assert.deepEqual(eligibleStudyPlanLines({...withPip,tp2:100}),[]);
   const [pendingTarget] = run([pointOne, pointTwo, { ...pointThree, confirmIdx: 10 }]);
   assert.ok(pendingTarget);
+  const departure = {...bars[9], openTime: bars[9].closeTime + 1,
+    closeTime: bars[9].closeTime + 60_000, low: 124, high: 130, close: 128};
+  assert.equal(selectFreshStudyPlan([pendingTarget], bars, pendingTarget.time)?.id, pendingTarget.id);
+  assert.equal(selectFreshStudyPlan([pendingTarget], [...bars, departure], departure.closeTime), undefined);
   assert.equal(pendingTarget.tp1Label, 'TP1 pending');
   assert.equal(run([pointTwo, pointThree]).length, 0);
 });

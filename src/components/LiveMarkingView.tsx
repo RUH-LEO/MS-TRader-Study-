@@ -742,6 +742,16 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         parentRegimeStart(primaryStructure, planCutoff))
     : undefined;
 
+  const lastClosedPrice = effectivePrimaryCandles.at(-1)?.close;
+  const nearestWatchZone = !freshPlan && lastClosedPrice != null
+    ? primaryStructure?.boxes.filter(box => box.status === 'active').reduce<
+        TimeframeStructureResult['boxes'][number] | undefined
+      >((nearest, box) => {
+        const distance = (zone: TimeframeStructureResult['boxes'][number]) =>
+          Math.max(zone.bottom - lastClosedPrice, lastClosedPrice - zone.top, 0);
+        return !nearest || distance(box) < distance(nearest) ? box : nearest;
+      }, undefined)
+    : undefined;
   const planContext = freshPlan ? studyPlanContext(freshPlan, structuresByTf) : undefined;
   const [showProjection,setShowProjection] = useState(true);
   const studyRatio = freshPlan
@@ -918,7 +928,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
             {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
             {' · '}{eligibleStudyPlanLines(freshPlan).map(level =>
               `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined,{maximumSignificantDigits:9})}`).join(' · ')}</span>
-          : <span>No qualifying study setup on {selectedTimeframe}</span>)}
+          : <span>No current model trigger on {selectedTimeframe}
+              {nearestWatchZone && ` · Nearest untested ${nearestWatchZone.kind === 'BRK' ? 'breaker' : 'QML'} ${nearestWatchZone.bottom.toLocaleString()}–${nearestWatchZone.top.toLocaleString()}`}</span>)}
         <label><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>10-candle scenario</label>
         {planContext && <span title="Context at the setup trigger. MSS and local handoff are separate from L10 CHoCH.">
           {planContext.biases.map(context => context.tf + ' ' + context.direction).join(' · ')}

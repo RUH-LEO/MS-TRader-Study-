@@ -238,10 +238,17 @@ export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
 export function selectFreshStudyPlan(
   signals: readonly StudyTradeSignal[], candles: readonly LiveCandle[], cutoff: number, regimeStart?: number,
 ): StudyTradeSignal | undefined {
+  const latest = candles.filter(candle => candle.isClosed && candle.closeTime <= cutoff).at(-1);
   for (const signal of [...signals].sort((a,b) => b.time - a.time)) {
     if (signal.time > cutoff || signal.time < (regimeStart ?? -Infinity) ||
         !eligibleStudyPlanLines(signal).length) continue;
     const long = signal.direction === 'long';
+    // An incomplete watch has no target to retire it. Once price has moved
+    // more than its structural risk in the intended direction, keep it in history.
+    if (!Number.isFinite(signal.tp1) && latest && Number.isFinite(signal.stopLoss)) {
+      const travel = long ? latest.close - signal.entryPrice : signal.entryPrice - latest.close;
+      if (travel >= Math.abs(signal.entryPrice - signal.stopLoss)) continue;
+    }
     const retired = candles.some(candle => candle.isClosed && candle.openTime > signal.time &&
       candle.closeTime <= cutoff && (
         (Number.isFinite(signal.stopLoss) && (long ? candle.low <= signal.stopLoss : candle.high >= signal.stopLoss)) ||
@@ -252,7 +259,8 @@ export function selectFreshStudyPlan(
 }
 export function parentRegimeStart(structure: TimeframeStructureResult | null | undefined, cutoff: number) {
   return structure?.events.reduce<number | undefined>((latest, event) =>
-    event.scope === 'parent' && event.kind === 'MSS' && event.time <= cutoff
+    event.scope === 'parent' && (event.kind === 'MSS' ||
+      (event.kind === 'BOS' && event.rule.ruleId === 'L03-BOS-ROLL')) && event.time <= cutoff
       ? Math.max(latest ?? -Infinity, event.time) : latest, undefined);
 }
 

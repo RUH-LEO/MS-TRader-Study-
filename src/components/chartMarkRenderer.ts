@@ -678,8 +678,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ctx.font = '11px ui-monospace, monospace';
         ctx.fillStyle = st.textColor;
         ctx.textAlign = 'left';
-        ctx.fillText((s.structure?.autoFibs?.length ?? 0) > 0
-          ? 'Auto Fib · no enabled anchors in this view'
+        ctx.fillText((s.structure?.autoFibs?.some(fib => fib.triggerTime <= last + 1) ?? false)
+          ? 'Auto Fib · no current anchors match this view and Fib filters'
           : 'Auto Fib · waiting for a qualifying structure and anchors', 8, height - 8);
         ctx.restore();
       });
