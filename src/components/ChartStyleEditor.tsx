@@ -20,6 +20,8 @@ const names: Record<ChartLayer, string> = {
   breaker: 'Breaker zone',
   historical: 'Historical zones',
   fib: 'Auto Fib',
+  fvg: 'Fair value gaps',
+  doubleReturn: 'Double top / bottom return',
   swingParent: 'Parent swings',
   swingLocal: 'Local swings',
   signals: 'Model entries',
@@ -83,7 +85,7 @@ export function ChartStyleEditor({
   const current = value.layers[layer];
   const patch = (s: Partial<LayerAppearance>) =>
     onChange({ ...value, layers: { ...value.layers, [layer]: { ...current, ...s } } });
-  const isZone = ['qml', 'breaker', 'historical', 'mother'].includes(layer);
+  const isZone = ['qml', 'breaker', 'historical', 'mother', 'fvg', 'doubleReturn'].includes(layer);
   const fields: [keyof LayerAppearance, string][] = [
     ['color', 'Line / mark'],
     ['textColor', 'Text'],
@@ -164,8 +166,8 @@ export function ChartStyleEditor({
         {(
           [
             ['badgeOpacity', 'Badge opacity', 0, 1, 0.05],
-            ['textSize', 'Text size', 8, 24, 1],
-            ['width', 'Line width', 1, 5, 0.5],
+            ['textSize', 'Text size', 0, 24, 1],
+            ['width', 'Line width', 0, 5, 0.5],
             ...(isZone ? [['fillOpacity', 'Zone opacity', 0, 1, 0.05]] : []),
           ] as [keyof LayerAppearance, string, number, number, number][]
         ).map(([key, label, min, max, step]) => (
@@ -202,6 +204,11 @@ export function ChartStyleEditor({
             </select>
           </label>
         ))}
+      </div>
+      <div className="desk-bar">
+        <label><input type="checkbox" checked={value.groupPivotLabels} onChange={event => onChange({...value, groupPivotLabels:event.target.checked})}/>Group pivot labels</label>
+        <label>Zone length in bars (0 = extend)<input type="number" min={0} max={360} value={value.zoneBars}
+          onChange={event => onChange({...value, zoneBars:Math.max(0, Math.min(360, Number(event.target.value)))})}/></label>
       </div>
       <details>
         <summary>Layer timeframes</summary>

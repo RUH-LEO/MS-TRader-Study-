@@ -230,7 +230,7 @@ export function LiveCandlestickChart({
   const endIdx =
     anchorTime === null
       ? total
-      : clamp(barAtOrBefore(candles, anchorTime) + 1, Math.min(total, clampedVisible), total);
+      : clamp(barAtOrBefore(candles, anchorTime) + 1, Math.min(total, 5), total);
   const sliceBounds = useMemo(
     () => ({ startIdx: Math.max(0, endIdx - clampedVisible), endIdx }),
     [endIdx, clampedVisible],
@@ -746,11 +746,14 @@ export function LiveCandlestickChart({
         if (g.axis && !scaleLocked) {
           const factor = Math.exp(clamp((y - g.startY) / 160, -6, 6));
           setManualRange(zoomPrice(g.range, g.startY / plotHeight, factor));
+        } else if (!g.axis && !scaleLocked && Math.abs(y - g.startY) > Math.abs(x - g.startX)) {
+          const shift = (y - g.startY) * (g.range.max - g.range.min) / plotHeight;
+          setManualRange({min:g.range.min + shift, max:g.range.max + shift});
         } else if (!g.axis)
           pinEnd(
             clamp(
               g.startEnd - Math.round((x - g.startX) / slotWidth),
-              Math.min(clampedVisible, total),
+              Math.min(5, total),
               total,
             ),
           );
@@ -814,8 +817,8 @@ export function LiveCandlestickChart({
     <div className="study-chart overflow-hidden rounded-lg border border-ivory-line bg-[#0f1318] text-slate-200">
       {/* Top chart readout & zoom toolbar */}
       <div
-        hidden={compact !== 'full'}
-        style={compact !== 'full' ? { display: 'none' } : undefined}
+        hidden={compact === 'chart'}
+        style={compact === 'chart' ? { display: 'none' } : undefined}
         className="study-chart-header flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#131820] px-3 py-2 text-xs"
       >
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">

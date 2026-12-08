@@ -21,6 +21,8 @@ export const chartLayers = [
   'tp1',
   'tp2',
   'mother',
+  'fvg',
+  'doubleReturn',
 ] as const;
 export type ChartLayer = (typeof chartLayers)[number];
 export type LinePattern = 'solid' | 'dashed' | 'dotted';
@@ -49,6 +51,8 @@ export interface LayerAppearance {
 }
 export interface ChartAppearance {
   layers: Record<ChartLayer, LayerAppearance>;
+  groupPivotLabels: boolean;
+  zoneBars: number;
   swingMode: 'off' | 'latest' | 'detailed';
   fibRatios: number[];
   fibBands: boolean;
@@ -83,6 +87,8 @@ const palette: Record<ChartLayer, string> = {
   sl: '#fa758c',
   tp1: '#55dca7',
   tp2: '#9ac1ff',
+  fvg: '#8faeff',
+  doubleReturn: '#e5a165',
   mother: '#caa6ff',
 };
 export const DEFAULT_APPEARANCE: ChartAppearance = {
@@ -117,6 +123,8 @@ export const DEFAULT_APPEARANCE: ChartAppearance = {
       ];
     }),
   ) as Record<ChartLayer, LayerAppearance>,
+  groupPivotLabels: false,
+  zoneBars: 40,
   swingMode: 'off',
   fibKinds: ['FIB-02', 'FIB-03', 'FIB-06'],
   fibRatios: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.414, 1.618, 2],

@@ -731,6 +731,15 @@ export function evaluateTimeframeStructure(
     const bCandle = closedCandles[bIdx];
     const qBounds = computeStructureBoxBounds(qCandle, 'QML', dir, settings);
     const bBounds = computeStructureBoxBounds(bCandle, 'BRK', dir, settings);
+    const priorBodies = closedCandles.slice(Math.max(0, bIdx - 20), bIdx);
+    const averageBody = priorBodies.reduce((sum, bar) => sum + Math.abs(bar.close - bar.open), 0) / 20;
+    const narrowBreaker = priorBodies.length === 20 && averageBody > 0 &&
+      Math.abs(bCandle.close - bCandle.open) >= 2 * averageBody &&
+      (dir === 'bullish' ? bCandle.close < bCandle.open : bCandle.close > bCandle.open);
+    if (narrowBreaker) {
+      if (dir === 'bullish') bBounds.top = bCandle.close;
+      else bBounds.bottom = bCandle.close;
+    }
     const revealAtClose = getCloseBoundaryTime(bosCandle);
 
     boxes.push({
@@ -774,7 +783,7 @@ export function evaluateTimeframeStructure(
       status: 'active',
       rule,
       evidence: [
-        toEvidence(`${bLabel} Breaker Source Candle`, bCandle),
+        toEvidence(`${bLabel} Breaker Source Candle${narrowBreaker ? ' · oversized body, close-to-wick (study preset)' : ''}`, bCandle),
         toEvidence('1-2 Formation Confirm Close', bosCandle),
       ],
     });

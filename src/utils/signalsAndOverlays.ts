@@ -336,6 +336,8 @@ export function evaluateSbtStudySignals(params: {
       if (opposite && touches(c, box) && k < box.revealIdx) ftr = c;
       if (k < 2 || k - 2 < box.sourceCandleIdx) continue;
       const left = candles[k - 2];
+      const middle = candles[k - 1];
+      if (bullish ? middle.close <= middle.open : middle.close >= middle.open) continue;
       const candidate = bullish ? {bottom:left.high, top:c.low} : {bottom:c.high, top:left.low};
       if (candidate.bottom >= candidate.top) continue;
       if (inside(candidate, box)) { gap = candidate; gapStart = left; }

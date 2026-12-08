@@ -108,6 +108,7 @@ interface Label {
   color?: string;
   imports?: CrossTfOverlayItem[];
   painted?: boolean;
+  parts?: Label[];
 }
 export function renderChartMarks(s: Scene): ChartHit[] {
   const { ctx, priceToY, timeToX, width, height, appearance, overlays } = s;
@@ -175,6 +176,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     w: number,
     dash: LinePattern,
   ) => {
+    if (w <= 0) return;
     ctx.save();
     ctx.strokeStyle = color;
     ctx.lineWidth = w;
@@ -202,7 +204,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   };
   const addLabel = (label: Label) => {
     if (label.y < 0 || label.y > height || label.x < 0 || label.x > width) return;
-    labels.push(label);
+    if (appearance.layers[label.layer].textSize > 0) labels.push(label);
   };
   const intersects = (a: Rect, b: Rect) =>
     a.x1 < b.x2 + 2 && a.x2 + 2 > b.x1 && a.y1 < b.y2 + 2 && a.y2 + 2 > b.y1;
@@ -291,7 +293,19 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     ctx.fillStyle = l.color ?? st.textColor;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(l.text, rect.x1 + w / 2, rect.y1 + h / 2, w - 5);
+    if (l.parts) {
+      const measured = ctx.measureText(l.text).width;
+      const ratio = Math.min(1, (w - 5) / measured);
+      let left = rect.x1 + (w - measured * ratio) / 2;
+      ctx.textAlign = 'left';
+      for (const [index, part] of l.parts.entries()) {
+        const word = (index ? ' / ' : '') + part.text;
+        const segment = ctx.measureText(word).width * ratio;
+        ctx.fillStyle = part.color ?? appearance.layers[part.layer].textColor;
+        ctx.fillText(word, left, rect.y1 + h / 2, segment);
+        left += segment;
+      }
+    } else ctx.fillText(l.text, rect.x1 + w / 2, rect.y1 + h / 2, w - 5);
     ctx.restore();
     if (l.target || l.imports)
       hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
@@ -313,8 +327,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       continue;
     if (b.sourceCandleTime > last || (b.endTime !== null && b.endTime < first)) continue;
     const x1 = b.sourceCandleTime < first ? 0 : timeToX(b.sourceCandleTime);
-    const x2 =
+    const end =
       b.endTime === null || b.endTime > last ? width : Math.min(width, timeToX(b.endTime) + s.slot * 0.35);
+    const x2 = appearance.zoneBars && b.sourceCandleTime >= first ? Math.min(end, x1 + s.slot * appearance.zoneBars) : end;
     const y1 = priceToY(b.top),
       y2 = priceToY(b.bottom);
     queue(key, () => borderBox(key, x1, x2, b.top, b.bottom));
@@ -337,8 +352,50 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       up: b.direction === 'bullish',
     });
   }
+  if (!check) {
+    const drawZone = (key: 'fvg' | 'doubleReturn', id: string, text: string, start: number, stop: number, top: number, bottom: number) => {
+      const left = Math.max(0, (start + 0.5) * s.slot);
+      const end = appearance.zoneBars ? Math.min(stop, start + appearance.zoneBars) : stop;
+      const right = Math.min(width, (end + 1) * s.slot);
+      queue(key, () => borderBox(key, left, right, top, bottom));
+      addLabel({id, layer:key, text, x:left, y:priceToY(top)});
+    };
+    if (plane('fvg')) {
+      for (let i = 2; i < s.candles.length; i++) {
+        const [left, middle, right] = s.candles.slice(i - 2, i + 1);
+        const up = middle.close > middle.open && left.high < right.low;
+        const down = middle.close < middle.open && left.low > right.high;
+        if (!right.isClosed || (!up && !down)) continue;
+        const top = up ? right.low : left.low;
+        const bottom = up ? left.high : right.high;
+        const filled = s.candles.findIndex((c, j) => j > i && c.isClosed && (up ? c.low <= bottom : c.high >= top));
+        if (filled >= 0 && !overlays.showHistoricalBoxes) continue;
+        drawZone('fvg', 'fvg-' + right.openTime, up ? 'FVG ↑' : 'FVG ↓', i, filled < 0 ? s.candles.length : filled, top, bottom);
+      }
+    }
+    if (plane('doubleReturn')) for (const event of s.structure?.events ?? []) {
+      if (event.kind !== 'MSS' || event.scope !== 'parent' || !event.sequenceId) continue;
+      const point = s.structure?.points.find(p => p.scope === 'parent' && p.pointKey === '3' &&
+        p.status === 'confirmed' && p.sequenceId === event.sequenceId && p.confirmTime != null && p.confirmTime <= last + 1);
+      const index = point ? s.candles.findIndex(c => c.openTime === point.extremeTime) : -1;
+      if (index < 0) continue;
+      const candle = s.candles[index];
+      const isTop = point!.direction === 'bullish';
+      const top = isTop ? candle.high : candle.open;
+      const bottom = isTop ? candle.open : candle.low;
+      let closes = 0;
+      const invalid = s.candles.findIndex(c => {
+        if (!c.isClosed || c.openTime < point!.confirmTime!) return false;
+        closes = (isTop ? c.close > top : c.close < bottom) ? closes + 1 : 0;
+        return closes === 2;
+      });
+      if (invalid >= 0 && !overlays.showHistoricalBoxes) continue;
+      drawZone('doubleReturn', event.id + '-return', isTop ? 'Double top' : 'Double bottom',
+        index, invalid < 0 ? s.candles.length : invalid, top, bottom);
+    }
+  }
   for (const mc of s.structure?.motherCandles ?? []) {
-    if (check || !overlays.showMotherCandles || !plane('mother') || !visibleTime(mc.openTime)) continue;
+    if (mc.status !== 'qualified' || check || !overlays.showMotherCandles || !plane('mother') || !visibleTime(mc.openTime)) continue;
     const x = timeToX(mc.openTime);
     const top = mc.direction === 'bullish' ? mc.openPrice : mc.highPrice;
     const bottom = mc.direction === 'bullish' ? mc.lowPrice : mc.openPrice;
@@ -591,7 +648,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ctx.font = '11px ui-monospace, monospace';
         ctx.fillStyle = st.textColor;
         ctx.textAlign = 'left';
-        ctx.fillText('Waiting for Fib anchors', 8, height - 8);
+        ctx.fillText((s.structure?.autoFibs?.length ?? 0) > 0
+          ? 'Auto Fib · no enabled anchors in this view'
+          : 'Auto Fib · waiting for a qualifying structure and anchors', 8, height - 8);
         ctx.restore();
       });
     }
@@ -658,6 +717,23 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           color: plan.planStatus ? '#aab3be' : undefined,
         });
       }
+    }
+  }
+  if (appearance.groupPivotLabels) {
+    const groups = new Map<string, Label[]>();
+    for (const label of labels) {
+      if (label.target?.kind !== 'point') continue;
+      const key = label.target.item.extremeTime + ':' + label.target.item.price;
+      const group = groups.get(key) ?? [];
+      group.push(label);
+      groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const firstLabel = group[0];
+      firstLabel.parts = group.map(label => ({...label, parts:undefined}));
+      firstLabel.text = group.map(label => label.text).join(' / ');
+      for (const extra of group.slice(1)) labels.splice(labels.indexOf(extra), 1);
     }
   }
   // Place foreground labels first so imported history cannot displace a selected pivot.

@@ -196,7 +196,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     const parent=preset==='Parent only';
     const full=preset==='Full study';
     setOverlays(prev=>({...DEFAULT_OVERLAY_VISIBILITY,step2CheckMode:parent,crossTfSources:prev.crossTfSources,
-      showLocalAE:!parent && preset!=='Clean',showHistoricalBoxes:full,showSignals:full,showCrossTfOverlays:full,showFibs:false}));
+      showLocalAE:!parent && preset!=='Clean',showHistoricalBoxes:full,showSignals:full,showCrossTfOverlays:full,showFibs:full}));
     setAppearance(prev=>({...prev,layers:Object.fromEntries(chartLayers.map(k=>[k,{...prev.layers[k],visible:DEFAULT_APPEARANCE.layers[k].visible}])) as ChartAppearance['layers']}));
   };
   const [selectedMark, setSelectedMark] = useState<WhyMarkTarget | null>(null);
