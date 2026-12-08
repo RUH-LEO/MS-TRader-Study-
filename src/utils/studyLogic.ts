@@ -3534,7 +3534,11 @@ export function applyImportedReferenceCollection(
   const baseCollections =
     state.referenceCollections && state.referenceCollections.length > 0
       ? state.referenceCollections
-      : DEFAULT_REFERENCE_COLLECTIONS.map((c) => ({ ...c, files: [], fileAudit: [] }));
+      : DEFAULT_REFERENCE_COLLECTIONS.map((c) => ({
+          ...c,
+          files: c.files.map((f) => ({ ...f })),
+          fileAudit: [...c.fileAudit],
+        }));
 
   const updatedCollections = baseCollections.map((col) => {
     if (col.id !== collectionId) return col;
@@ -3719,7 +3723,11 @@ export function verifyReferenceCollectionsAfterReload(
   const base =
     collections && collections.length > 0
       ? collections
-      : DEFAULT_REFERENCE_COLLECTIONS.map((c) => ({ ...c, files: [], fileAudit: [] }));
+      : DEFAULT_REFERENCE_COLLECTIONS.map((c) => ({
+          ...c,
+          files: c.files.map((f) => ({ ...f })),
+          fileAudit: [...c.fileAudit],
+        }));
 
   return base.map((col) => {
     const mediaList = hydratedRefMedia.get(col.id) ?? [];
@@ -3730,6 +3738,12 @@ export function verifyReferenceCollectionsAfterReload(
         return {
           ...f,
           reopenStatus: f.textContent !== undefined ? 'text-saved' : 'missing-blob',
+        };
+      }
+      if (f.url && f.url.startsWith('/assets/')) {
+        return {
+          ...f,
+          reopenStatus: 'verified',
         };
       }
       const hydrated = byName.get(f.name.toLowerCase());
@@ -4514,10 +4528,28 @@ export function mergePersistedState(
         (c) => c.id === seedCol.id,
       );
       if (!savedCol) return seedCol;
+      const savedFiles = Array.isArray(savedCol.files) ? savedCol.files : [];
+      const mergedByName = new Map<string, ReferenceCollectionFileRecord>();
+      for (const sf of seedCol.files) {
+        mergedByName.set(sf.name.toLowerCase(), sf);
+      }
+      for (const f of savedFiles) {
+        const key = f.name.toLowerCase();
+        const seedMatch = mergedByName.get(key);
+        mergedByName.set(
+          key,
+          seedMatch && f.kind !== 'text' && !f.url && seedMatch.url
+            ? { ...f, url: seedMatch.url, reopenStatus: 'verified' }
+            : f,
+        );
+      }
       return {
         ...seedCol,
         ...savedCol,
-        files: Array.isArray(savedCol.files) ? savedCol.files : [],
+        importedAt: savedCol.importedAt || seedCol.importedAt,
+        sourceLabel:
+          savedFiles.length > 0 ? savedCol.sourceLabel : seedCol.sourceLabel,
+        files: Array.from(mergedByName.values()),
         fileAudit: Array.isArray(savedCol.fileAudit) ? savedCol.fileAudit : [],
       };
     });

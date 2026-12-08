@@ -100,6 +100,46 @@ export const VERIFIED_LECTURE_METADATA: Record<number, VerifiedLectureMetadata> 
   },
 };
 
+export const SBT_CROSS_CHECK_AUDIT_TEXT = `SBT A-Z & INFOGRAPHIC SHEETS — CROSS-CHECK AUDIT (STUDY RECORD)
+Verified in this workspace against:
+- Audio clips: L03 (19:30–22:59), L10 (02:28–03:16, 07:31–08:28, 22:10–22:43), L13 (35:40–37:19)
+- Seeded Study Notes: L03 & L15 metadata (src/data/courseSeed.ts)
+- Unverified by workspace audio (audio/transcripts absent here): L01–L02, L03 (25:16–27:05), L04–L09, L11–L12, L14–L18
+
+1. SBT A-Z / PART 04–15 (ZEELA DESK COURSE STUDY GUIDE — CLEANEST SET)
+- Part 04 (Chart markings): 1–2–3 matches L03 (10:25, 17:07, 28:45). A–B–C–D–E schematic uses "reclaims the prior high" for A (Part 09 phrases this more accurately as "sweeps a prior high and closes back below").
+- Part 05 (Fibonacci map): Shallow 0.236–0.382 (BOS) and Deep 0.500–0.618 (MSS) match L15 metadata (13:49, 17:33). Projection 1.414 / 1.618 / 2.000 omits L15 33:01–34:38's 1.38/1.418 two-click projection and L15-Q01 distinction; L15 audio not in workspace.
+- Part 06 (Timeframe map): H4 -> M5 CHoCH, M5 close insufficient for H4 shift, 1 H4 close skip, and 2 H4 closes MSS/buying-zone examples match verified L10 audio (02:28–03:16, 07:31–08:28, 22:10–22:43). Daily area -> H1 CHoCH is from external notes (not in the 3 L10 audio clips here).
+- Part 07 (Three retracement confirmations): Accurate. Correctly flags Engulfing audio pending (25:16–27:05), wick-only rejection (15:33), equality pending (OQ-02), and ZeeLa Open vs. lecture High-wick cancellation conflict (OQ-01, 19:43–22:58).
+- Part 08 (Structure in replay): Clean; matches L03-R04 & L03-R08 (P1/P3 extreme vs. RT done confirmation candle).
+- Part 09 (A–B–C–D–E replay): Clean schematics for Bearish sweep, Bullish mirror, and Failed shift (general notes outside M8/L10 remain unverified by workspace audio).
+- Part 10 (Areas and chart overlays): Course-note reference (oversized-candle exception, FVG outer wicks, breaker/QML, five-wave C->1 / D->2); audio absent in workspace.
+- Part 11 (Entry models M1–M3): Honestly flags M1 touch vs. confirmed entry open; M1–M3 audio absent in workspace.
+- Part 12 (Entry models M4–M5 and M6 watch): Honestly flags exact fill/stop/order timing open; M4–M6 audio absent in workspace.
+- Part 13 (Entry models M7 and M8): M8 Clean Level 1 (no FVG/OB/supply-demand/breaker, 1-candle wick sweep or 2-candle close-out + close-in, next open, SL just beyond sweep, TP1 = external-range liquidity with exact ERL open) matches verified L13 audio (35:40–37:19). M7 Level 2 audio absent in workspace.
+- Part 14 (Risk, exits and no-trade cases): Accurately keeps M8 SL/ERL separate and flags other model stops & P3 half-close / break-even as pending workspace audio verification.
+- Part 15 (Full trade walkthroughs): Clean Long M2 & Short M8 paths; M8 matches L13 audio, M2 pending workspace audio.
+
+2. ISSUES FOUND IN THE 5 GRAPHIC CARDS (FIX BEFORE TREATING AS FINAL)
+- Full SBT trading model (download_b3bbdba4.png):
+  1) AREA 1 / Broken P1 blue band sits below P1's actual swing high wick, so the first green break candle closes below P1's high wick.
+  2) "BOS close above P1" text overlaps the green candle before P3.
+  3) AREA 2 / P2 origin green band starts under RT done (two candles before P2 forms).
+  4) P1's RT done red candle closes nearly flush with P1's lower wick instead of clearly below it.
+- SBT PART 2 | THE DECISION MAP (exec-0613f200):
+  1) Box "3 WAIT FOR THE RETURN" body is completely blank, and the downward arrow branches from Box 2 instead of Box 3.
+  2) P3 half-close + break-even is stated without a pending-audio caveat.
+- SBT PART 3 | RULES & CONFIRMATIONS (exec-32b15561):
+  1) Chart axes show nonsense percentage ticks (10%–90% on X-axis, 27% above 36% on Y-axis).
+  2) P1's "RT done" red candle closes above P1's lower wick (only the 2nd red candle breaks below), and P3 has no qualifying retracement or "RT done" label despite the caption rule.
+  3) Bottom 3 summary boxes (Retracement Checks, M8 Level 1 Sweep, Evidence Status) are accurate and honest.
+- SBT PART 4 | CHART MARKINGS (exec-81a2a7cf):
+  1) Left chart: Area 1 band floats above the P1 horizontal line; "RT done" after P3 points to the 4th red candle instead of the first confirming candle (candle 2).
+  2) Right chart: "D • Bearish shift" points to the swing bottom 2–3 candles AFTER the big red candle that actually closed below B.
+- SBT PART 5 | FIBONACCI MAP (exec-72163e23):
+  1) Panels 1 & 2 invert the Fib labels on bullish pullbacks (0.382 plotted above 0.236; 0.618 plotted above 0.500 — the shallower ratio 0.236 / 0.500 must be higher).
+  2) Panel 3 draws the 1.414 extension line below P1 (mathematically impossible for >1.000 of P1->P2 from P2) and omits the L15-Q01 3-click vs. 2-click distinction.`;
+
 export const DEFAULT_REFERENCE_COLLECTIONS: ReferenceCollectionRecord[] = [
   {
     id: 'plan-z',
@@ -116,9 +156,136 @@ export const DEFAULT_REFERENCE_COLLECTIONS: ReferenceCollectionRecord[] = [
     title: 'Shared Course References',
     description:
       'Shared teacher-frame sheets, SBT handouts, and cross-lecture question sheets stored separately from Lectures 01–18.',
-    importedAt: '',
-    sourceLabel: 'Not yet imported',
-    files: [],
+    importedAt: '2026-12-06T11:25:00.000Z',
+    sourceLabel: 'Saved SBT A-Z Sheets & Cross-Check Audit',
+    files: [
+      {
+        name: 'SBT A-Z Cross-Check Audit.txt',
+        relativePath: 'Shared Course References/SBT A-Z Cross-Check Audit.txt',
+        kind: 'text',
+        textContent: SBT_CROSS_CHECK_AUDIT_TEXT,
+        reopenStatus: 'text-saved',
+      },
+      {
+        name: 'SBT Full Trading Model (download_b3bbdba4).png',
+        relativePath: 'Shared Course References/SBT Full Trading Model (download_b3bbdba4).png',
+        kind: 'image',
+        url: '/assets/aistudio/download_b3bbdba4.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT Part 02 - The Decision Map (exec).png',
+        relativePath: 'Shared Course References/SBT Part 02 - The Decision Map (exec).png',
+        kind: 'image',
+        url: '/assets/aistudio/exec-0613f200-694c-485c-9c2e-f6e4e5958af8_46570729.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT Part 03 - Rules & Confirmations (exec).png',
+        relativePath: 'Shared Course References/SBT Part 03 - Rules & Confirmations (exec).png',
+        kind: 'image',
+        url: '/assets/aistudio/exec-32b15561-548d-456d-ba34-a6a387880423_308102c5.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT Part 04 - Chart Markings (exec).png',
+        relativePath: 'Shared Course References/SBT Part 04 - Chart Markings (exec).png',
+        kind: 'image',
+        url: '/assets/aistudio/exec-81a2a7cf-5e66-4370-a32f-c3067b237505_acd0816d.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT Part 05 - Fibonacci Map (exec).png',
+        relativePath: 'Shared Course References/SBT Part 05 - Fibonacci Map (exec).png',
+        kind: 'image',
+        url: '/assets/aistudio/exec-72163e23-1387-45ed-b375-21511a242c23_15b0ef60.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 04 - Chart Markings.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 04 - Chart Markings.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_04_61505614.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 05 - Fibonacci Map.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 05 - Fibonacci Map.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_05_e9ed90fb.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 06 - Timeframe Map.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 06 - Timeframe Map.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_06_aee87143.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 07 - Three Retracement Confirmations.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 07 - Three Retracement Confirmations.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_07_3a799bd4.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 08 - Structure in Replay.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 08 - Structure in Replay.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_08_3f3aa3c1.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 09 - A-B-C-D-E Replay.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 09 - A-B-C-D-E Replay.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_09_b310fe9c.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 10 - Areas and Chart Overlays.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 10 - Areas and Chart Overlays.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_10_d5a58385.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 11 - Entry Models M1-M3.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 11 - Entry Models M1-M3.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_11_a12767b4.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 12 - Entry Models M4-M5 and M6 Watch.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 12 - Entry Models M4-M5 and M6 Watch.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_12_9dc7d212.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 13 - Entry Models M7 and M8.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 13 - Entry Models M7 and M8.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_13_8686bfb7.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 14 - Risk, Exits and No-Trade Cases.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 14 - Risk, Exits and No-Trade Cases.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_14_2459b2c1.png',
+        reopenStatus: 'verified',
+      },
+      {
+        name: 'SBT A-Z Part 15 - Full Trade Walkthroughs.png',
+        relativePath: 'Shared Course References/SBT A-Z Part 15 - Full Trade Walkthroughs.png',
+        kind: 'image',
+        url: '/assets/aistudio/Part_15_d10dd2f2.png',
+        reopenStatus: 'verified',
+      },
+    ],
     fileAudit: [],
   },
 ];
@@ -1490,8 +1657,8 @@ export function createInitialStudyDeskState(): StudyDeskState {
     glossary: GLOSSARY_TERMS,
     referenceCollections: DEFAULT_REFERENCE_COLLECTIONS.map((col) => ({
       ...col,
-      files: [],
-      fileAudit: [],
+      files: col.files.map((f) => ({ ...f })),
+      fileAudit: [...col.fileAudit],
     })),
     progress: {
       lastView: 'home',

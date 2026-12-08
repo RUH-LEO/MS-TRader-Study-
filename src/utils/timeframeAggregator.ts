@@ -1,0 +1,218 @@
+import {
+  LIVE_TIMEFRAMES,
+  type LiveCandle,
+  type LiveTimeframe,
+  type TimeframeCapability,
+} from '../types/liveMarking';
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const WEEK_MS = 7 * DAY_MS;
+// 1970-01-01 was Thursday; Monday 1970-01-05 00:00 UTC is +4 days from epoch
+const MONDAY_OFFSET_MS = 4 * DAY_MS;
+
+export const TIMEFRAME_APPROX_MS: Record<LiveTimeframe, number> = {
+  '1m': MINUTE_MS,
+  '5m': 5 * MINUTE_MS,
+  '15m': 15 * MINUTE_MS,
+  '30m': 30 * MINUTE_MS,
+  '1h': HOUR_MS,
+  '2h': 2 * HOUR_MS,
+  '4h': 4 * HOUR_MS,
+  '12h': 12 * HOUR_MS,
+  '1d': DAY_MS,
+  '1w': WEEK_MS,
+  '1M': 30 * DAY_MS,
+};
+
+/**
+ * Valid aggregation fallback chains in priority order (largest divisor first for performance & history depth).
+ */
+const AGGREGATION_SOURCES: Record<LiveTimeframe, readonly LiveTimeframe[]> = {
+  '1m': [],
+  '5m': ['1m'],
+  '15m': ['5m', '1m'],
+  '30m': ['15m', '5m', '1m'],
+  '1h': ['30m', '15m', '5m', '1m'],
+  '2h': ['1h', '30m', '15m', '5m'],
+  '4h': ['2h', '1h', '30m', '15m'],
+  '12h': ['4h', '2h', '1h', '30m'],
+  '1d': ['12h', '4h', '2h', '1h'],
+  '1w': ['1d', '12h', '4h', '1h'],
+  '1M': ['1d', '12h', '4h', '1h'],
+};
+
+/**
+ * Returns the UTC-aligned [bucketStart, bucketEndExclusive] for any timestamp and target timeframe.
+ */
+export function getUtcBucketBounds(
+  timestampMs: number,
+  timeframe: LiveTimeframe,
+): { start: number; endExclusive: number } {
+  if (timeframe === '1M') {
+    const d = new Date(timestampMs);
+    const y = d.getUTCFullYear();
+    const m = d.getUTCMonth();
+    const start = Date.UTC(y, m, 1, 0, 0, 0, 0);
+    const endExclusive = Date.UTC(y, m + 1, 1, 0, 0, 0, 0);
+    return { start, endExclusive };
+  }
+
+  if (timeframe === '1w') {
+    const shifted = timestampMs - MONDAY_OFFSET_MS;
+    const weekIdx = Math.floor(shifted / WEEK_MS);
+    const start = weekIdx * WEEK_MS + MONDAY_OFFSET_MS;
+    return { start, endExclusive: start + WEEK_MS };
+  }
+
+  const step = TIMEFRAME_APPROX_MS[timeframe];
+  const start = Math.floor(timestampMs / step) * step;
+  return { start, endExclusive: start + step };
+}
+
+/**
+ * Determines whether a Hyperliquid interval bar is closed at `nowMs`.
+ * Hyperliquid candle `T` is inclusive end ms (e.g. openTime + duration - 1).
+ */
+export function isCandleClosedAt(closeTimeMs: number, nowMs: number = Date.now()): boolean {
+  return nowMs > closeTimeMs;
+}
+
+/**
+ * Aggregates smaller-timeframe candles into UTC-aligned buckets for `targetTf`.
+ * Preserves `isClosed`: an aggregated bar is strictly closed ONLY when `nowMs > bucketEnd - 1`
+ * AND the last constituent candle inside the bucket is closed (or `nowMs >= endExclusive`).
+ */
+export function aggregateCandlesUtc(
+  sourceCandles: readonly LiveCandle[],
+  targetTf: LiveTimeframe,
+  sourceTf: LiveTimeframe,
+  nowMs: number = Date.now(),
+): LiveCandle[] {
+  if (sourceCandles.length === 0) return [];
+  const sorted = [...sourceCandles].sort((a, b) => a.openTime - b.openTime);
+  const buckets = new Map<
+    number,
+    {
+      start: number;
+      endExclusive: number;
+      items: LiveCandle[];
+    }
+  >();
+
+  for (const candle of sorted) {
+    const { start, endExclusive } = getUtcBucketBounds(candle.openTime, targetTf);
+    let bucket = buckets.get(start);
+    if (!bucket) {
+      bucket = { start, endExclusive, items: [] };
+      buckets.set(start, bucket);
+    }
+    bucket.items.push(candle);
+  }
+
+  const out: LiveCandle[] = [];
+  const orderedStarts = Array.from(buckets.keys()).sort((a, b) => a - b);
+
+  for (const start of orderedStarts) {
+    const bucket = buckets.get(start)!;
+    const items = bucket.items;
+    const first = items[0];
+    const last = items[items.length - 1];
+    let high = first.high;
+    let low = first.low;
+    let volume = 0;
+    let trades = 0;
+    for (const c of items) {
+      if (c.high > high) high = c.high;
+      if (c.low < low) low = c.low;
+      volume += c.volume;
+      trades += c.trades;
+    }
+    const closeTime = bucket.endExclusive - 1;
+    const bucketCompleteByClock = nowMs >= bucket.endExclusive;
+    const closed = bucketCompleteByClock && last.isClosed;
+
+    out.push({
+      openTime: bucket.start,
+      closeTime,
+      open: first.open,
+      high,
+      low,
+      close: last.close,
+      volume,
+      trades,
+      isClosed: closed,
+      aggregatedFrom: sourceTf,
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Given the set of intervals confirmed natively supported by Hyperliquid for an asset,
+ * builds the capability table across all 11 target timeframes (`1m`..`1M`).
+ */
+export function buildTimeframeCapabilities(
+  nativeSupported: ReadonlySet<LiveTimeframe>,
+): Record<LiveTimeframe, TimeframeCapability> {
+  const result = {} as Record<LiveTimeframe, TimeframeCapability>;
+
+  for (const tf of LIVE_TIMEFRAMES) {
+    if (nativeSupported.has(tf)) {
+      result[tf] = {
+        timeframe: tf,
+        mode: 'native',
+        sourceTimeframe: tf,
+        label: 'native',
+      };
+      continue;
+    }
+
+    const candidateSource = AGGREGATION_SOURCES[tf].find((src) =>
+      nativeSupported.has(src),
+    );
+    if (candidateSource) {
+      result[tf] = {
+        timeframe: tf,
+        mode: 'aggregated',
+        sourceTimeframe: candidateSource,
+        label: `aggregated from ${candidateSource}`,
+      };
+    } else {
+      result[tf] = {
+        timeframe: tf,
+        mode: 'unavailable',
+        label: 'unavailable',
+      };
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Merges and deduplicates candle arrays by `openTime`, keeping the freshest update per bar.
+ * Also recalculates `isClosed` cleanly against `nowMs`.
+ */
+export function mergeCandlesByOpenTime(
+  existing: readonly LiveCandle[],
+  incoming: readonly LiveCandle[],
+  nowMs: number = Date.now(),
+): LiveCandle[] {
+  const map = new Map<number, LiveCandle>();
+  for (const c of existing) {
+    map.set(c.openTime, {
+      ...c,
+      isClosed: isCandleClosedAt(c.closeTime, nowMs),
+    });
+  }
+  for (const c of incoming) {
+    map.set(c.openTime, {
+      ...c,
+      isClosed: isCandleClosedAt(c.closeTime, nowMs),
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => a.openTime - b.openTime);
+}

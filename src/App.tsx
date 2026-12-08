@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowLeft,
   BookOpen,
@@ -21,6 +22,7 @@ import { FolderImportModal, type ImportTargetMode } from './components/FolderImp
 import { GlossarySearchView } from './components/GlossarySearchView';
 import { HomeOverview } from './components/HomeOverview';
 import { LectureRail } from './components/LectureRail';
+import { LiveMarkingView } from './components/LiveMarkingView';
 import { MarketSessionsView } from './components/MarketSessionsView';
 import { MarkingCheckPanel } from './components/MarkingCheckPanel';
 import { MediaStage } from './components/MediaStage';
@@ -1695,6 +1697,7 @@ export default function App() {
                 [
                   { id: 'home', label: 'Home', icon: Home },
                   { id: 'deep-study', label: 'Deep Study', icon: BookOpen },
+                  { id: 'live-marking', label: 'Live Marking', icon: Activity },
                   { id: 'chart-moments', label: 'Chart Moments', icon: Crosshair },
                   { id: 'market-sessions', label: 'Market Sessions', icon: Clock },
                   { id: 'ask-course', label: 'Ask Course', icon: MessageSquare },
@@ -1766,6 +1769,7 @@ export default function App() {
               { id: 'home', label: 'Home' },
               { id: 'deep-study', label: 'Deep Study' },
               { id: 'quick-review', label: 'Quick Review' },
+              { id: 'live-marking', label: 'Live Marking' },
               { id: 'chart-moments', label: 'Chart Moments' },
               { id: 'market-sessions', label: 'Market Sessions' },
               { id: 'ask-course', label: 'Ask Course' },
@@ -2176,6 +2180,10 @@ export default function App() {
             }
             onAskTutorFromMoment={handleAskTutorFromMoment}
           />
+        )}
+
+        {currentView === 'live-marking' && (
+          <LiveMarkingView studyState={state} />
         )}
 
         {currentView === 'market-sessions' && (

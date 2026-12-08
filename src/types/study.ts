@@ -16,6 +16,7 @@ export type WorkspaceView =
   | 'deep-study'
   | 'quick-review'
   | 'chart-moments'
+  | 'live-marking'
   | 'market-sessions'
   | 'open-questions'
   | 'search-glossary'
