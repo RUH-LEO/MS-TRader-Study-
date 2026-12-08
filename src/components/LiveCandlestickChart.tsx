@@ -156,6 +156,7 @@ export function LiveCandlestickChart({
   const [anchorTime, setAnchorTime] = useState<number | null>(null);
   const [manualRange, setManualRange] = useState<PriceRange | null>(null);
   const [scaleLocked, setScaleLocked] = useState(false);
+  const [rightSpace, setRightSpace] = useState(12);
   const [expandedImports, setExpandedImports] = useState<CrossTfOverlayItem[]>([]);
   // Resolve the open counter against this frame again when the replay cursor, layers or series change.
   const activeImports =
@@ -297,7 +298,7 @@ export function LiveCandlestickChart({
   const plotWidth = Math.max(10, size.width - rightAxisWidth);
   const plotHeight = Math.max(10, size.height - bottomAxisHeight);
 
-  const candlePlotWidth = Math.max(10, plotWidth - Math.min(95, plotWidth * 0.15));
+  const candlePlotWidth = Math.max(10, plotWidth * (1 - rightSpace / 100));
   const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length);
   const hoveredCandle = useMemo(() => {
     if (!hoverPos || visibleCandles.length === 0) return null;
@@ -746,7 +747,8 @@ export function LiveCandlestickChart({
         if (g.axis && !scaleLocked) {
           const factor = Math.exp(clamp((y - g.startY) / 160, -6, 6));
           setManualRange(zoomPrice(g.range, g.startY / plotHeight, factor));
-        } else if (!g.axis && !scaleLocked && Math.abs(y - g.startY) > Math.abs(x - g.startX)) {
+        } else if (!g.axis && Math.abs(y - g.startY) > Math.abs(x - g.startX)) {
+          setScaleLocked(false);
           const shift = (y - g.startY) * (g.range.max - g.range.min) / plotHeight;
           setManualRange({min:g.range.min + shift, max:g.range.max + shift});
         } else if (!g.axis)
@@ -889,6 +891,11 @@ export function LiveCandlestickChart({
           >
             Scale · {scaleLocked ? 'Locked' : manualRange ? 'Manual' : 'Auto'}
           </button>
+          <label className="inline-flex items-center gap-1 px-2" title="Move candles away from the price scale">
+            Right space
+            <input aria-label="Right space" type="range" min={0} max={60} value={rightSpace}
+              onChange={event => setRightSpace(Number(event.target.value))} className="w-16"/>
+          </label>
           <button type="button" className="rounded border border-slate-700 px-2 py-1" onClick={fitPrice}>
             Fit Price
           </button>

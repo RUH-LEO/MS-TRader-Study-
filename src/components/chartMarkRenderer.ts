@@ -155,13 +155,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       ? [...(s.structure?.autoFibs ?? []), ...importedFibs].filter(
           (f) =>
             plane('fib', f.sourceTf) &&
-            !f.historical &&
+            (!f.historical || overlays.showHistoricalBoxes || f.status === 'confirmed') &&
             (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(f.kind) &&
             f.triggerTime <= last + 1 &&
             (!f.confirmedTime || f.confirmedTime <= last + 1) &&
             f.anchors.every((a) => a.time <= last),
         )
       : [];
+  const currentFibs = [...new Map(
+    [...fibs].sort((a,b) => a.triggerTime - b.triggerTime).map(fib => [fib.sourceTf + ':' + fib.kind, fib]),
+  ).values()];
   const drawQueue: { front: boolean; run: () => void }[] = [];
   const labels: Label[] = [];
   const queue = (key: ChartLayer, draw: () => void) =>
@@ -311,7 +314,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
   }
 
-  for (const b of s.structure?.boxes ?? []) {
+  const freshZones = (s.structure?.boxes ?? []).filter(box => box.status === 'active');
+  for (const b of [...(s.structure?.boxes ?? [])].sort((a,b) => Number(a.status === 'active') - Number(b.status === 'active'))) {
     const base = b.kind === 'QML' ? 'qml' : 'breaker',
       key = b.status === 'historical' ? 'historical' : base;
     if (
@@ -327,8 +331,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       continue;
     if (b.sourceCandleTime > last || (b.endTime !== null && b.endTime < first)) continue;
     const x1 = b.sourceCandleTime < first ? 0 : timeToX(b.sourceCandleTime);
+    const filledAt = s.candles.find(candle => candle.isClosed && candle.openTime >= b.revealTime &&
+      (b.direction === 'bullish' ? candle.low <= b.bottom : candle.high >= b.top))?.openTime;
+    if (filledAt != null && !overlays.showHistoricalBoxes) continue;
+    const displayedEnd = Math.min(b.endTime ?? Infinity, filledAt ?? Infinity);
     const end =
-      b.endTime === null || b.endTime > last ? width : Math.min(width, timeToX(b.endTime) + s.slot * 0.35);
+      displayedEnd > last ? width : Math.min(width, timeToX(displayedEnd) + s.slot * 0.35);
     const x2 = appearance.zoneBars && b.sourceCandleTime >= first ? Math.min(end, x1 + s.slot * appearance.zoneBars) : end;
     const y1 = priceToY(b.top),
       y2 = priceToY(b.bottom);
@@ -344,7 +352,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     addLabel({
       id: b.id,
       layer: key,
-      text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}`,
+      text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${filledAt != null && b.status !== 'historical' ? 'filled' : b.status}${star}`,
       x: Math.min(width, x1 + 2),
       y: y1,
       status: b.status,
@@ -368,8 +376,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         if (!right.isClosed || (!up && !down)) continue;
         const top = up ? right.low : left.low;
         const bottom = up ? left.high : right.high;
+        const direction = up ? 'bullish' : 'bearish';
+        const zone = freshZones.find(box => box.direction === direction &&
+          box.sourceCandleTime <= right.closeTime && box.top >= bottom && box.bottom <= top);
+        if (!zone) continue;
         const filled = s.candles.findIndex((c, j) => j > i && c.isClosed && (up ? c.low <= bottom : c.high >= top));
-        if (filled >= 0 && !overlays.showHistoricalBoxes) continue;
+        if (filled >= 0) continue;
         drawZone('fvg', 'fvg-' + right.openTime, up ? 'FVG ↑' : 'FVG ↓', i, filled < 0 ? s.candles.length : filled, top, bottom);
       }
     }
@@ -584,7 +596,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
 
   if (!check && overlays.showFibs && appearance.layers.fib.visible) {
     const st = appearance.layers.fib;
-    for (const fib of fibs) {
+    for (const fib of currentFibs) {
       const anchors = fib.anchors;
       if (!anchors.length) continue;
       const start = Math.max(0, timeToX(Math.max(first, Math.min(...anchors.map((a) => a.time))))),
@@ -694,7 +706,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         (sig.time <= last || sig.time === s.nextOpenTime) &&
         eligibleStudyPlanLines(sig).length > 0 &&
         plane('signals', sig.timeframe) &&
-        (!byTf.has(sig.timeframe) || byTf.get(sig.timeframe)!.time < sig.time)
+        (!byTf.has(sig.timeframe) || (() => {
+          const previous = byTf.get(sig.timeframe)!;
+          const previousLines = eligibleStudyPlanLines(previous).length;
+          const newLines = eligibleStudyPlanLines(sig).length;
+          return (newLines >= 3 && previousLines < 3) ||
+            ((newLines >= 3) === (previousLines >= 3) && previous.time < sig.time);
+        })())
       )
         byTf.set(sig.timeframe, sig);
     for (const plan of selected ? [selected] : byTf.values()) {

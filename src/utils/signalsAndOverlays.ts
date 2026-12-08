@@ -222,9 +222,12 @@ type PlanLine = { key: 'entry' | 'sl' | 'tp1' | 'tp2'; price: number };
 
 /** A provisional card can supply grey levels only when its required anchors are present. */
 export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
-  if (signal.planStatus === 'invalid' || assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).ratio == null) return [];
-  const levels: PlanLine[] = [{key: 'entry', price: signal.entryPrice}, {key: 'sl', price: signal.stopLoss}, {key: 'tp1', price: signal.tp1}];
-  if (Number.isFinite(signal.tp2)) {
+  if (signal.planStatus === 'invalid' || !Number.isFinite(signal.entryPrice) ||
+      assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).status === 'invalid') return [];
+  const levels: PlanLine[] = [{key: 'entry', price: signal.entryPrice}];
+  if (Number.isFinite(signal.stopLoss)) levels.push({key:'sl', price:signal.stopLoss});
+  if (Number.isFinite(signal.tp1)) levels.push({key:'tp1', price:signal.tp1});
+  if (Number.isFinite(signal.tp1) && Number.isFinite(signal.tp2)) {
     if (signal.direction === 'long' ? signal.tp2 < signal.tp1 : signal.tp2 > signal.tp1) return [];
     levels.push({key: 'tp2', price: signal.tp2});
   }
