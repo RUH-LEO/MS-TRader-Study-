@@ -84,13 +84,14 @@ export type FeedConnectionStatus =
 export type ChartVisualStyle = 'classic' | 'hollow' | 'bars';
 export type ChartLabelScale = 'XS' | 'S' | 'M' | 'L';
 
-export type RuleProvenanceKind = 'teacher-rule' | 'draft' | 'study-setting';
+export type RuleProvenanceKind = 'teacher-rule' | 'draft' | 'study-setting' | 'unresolved';
 
 export interface RuleAttribution {
   ruleId: string;
   lecture: string;
   summary: string;
   kind: RuleProvenanceKind;
+  grade?: string;
 }
 
 export interface CandleEvidence {
@@ -118,6 +119,7 @@ export interface StructurePointMark {
   extremeTime: number;
   extremeIdx: number;
   confirmTime: number | null;
+  confirmCandleOpenTime?: number | null;
   confirmIdx: number | null;
   status: 'confirmed' | 'developing';
   isDoubleExtreme?: boolean;
@@ -176,8 +178,9 @@ export interface MotherCandleBox {
   lowPrice: number;
   cancelBoundaryPrice: number;
   qualifyBoundaryPrice: number;
-  status: 'active' | 'qualified' | 'cancelled';
+  status: 'active' | 'qualified' | 'cancelled' | 'unresolved';
   resolvedAt?: number;
+  resolutionNote?: string;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
 }
@@ -276,9 +279,13 @@ export interface LiveStudySettings {
   rtRuleMode: 'codebook-l03' | 'two-candle-only';
   /** OQ-01: Inside Bar Mother Candle opposite cancellation boundary */
   motherCancelBoundary: 'open' | 'extreme-wick';
+  /** L03 Mother candle unresolved (b) invalidates option (default false) */
+  bInvalidates: boolean;
+  /** Study setting: box stops on later closed candle strictly beyond far edge (default true) */
+  boxInvalidation: boolean;
   /** OQ-02: Strict < / > vs <= / >= on exact boundary equality */
   equalBoundaryCounts: boolean;
-  /** L17: Optional oversized wick filter (> N x body) — study setting */
+  /** L17 (09:09-09:22): Wick > 2x body ignored for MARKED PRICES only (default ON) */
   wickFilterEnabled: boolean;
   wickMaxMultipleOfBody: number;
   /** OQ (L17): H1 level entry rule */
@@ -295,6 +302,7 @@ export interface LiveStudySettings {
 }
 
 export interface LiveOverlayVisibility {
+  step2CheckMode: boolean;
   showParent123: boolean;
   showLocalAE: boolean;
   showQmlBoxes: boolean;

@@ -10,6 +10,7 @@ import {
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Maximize2,
   RefreshCw,
   ZoomIn,
@@ -128,6 +129,16 @@ function findBarIndexByTime(visibleCandles: readonly LiveCandle[], timeMs: numbe
   }
   return visibleCandles.length - 1;
 }
+
+function rectsOverlap(
+  a: { x1: number; y1: number; x2: number; y2: number },
+  b: { x1: number; y1: number; x2: number; y2: number },
+  pad = 3,
+): boolean {
+  return !(a.x2 + pad <= b.x1 || b.x2 + pad <= a.x1 || a.y2 + pad <= b.y1 || b.y2 + pad <= a.y1);
+}
+
+const STEP2_POINT_KEYS = new Set(['1', '2', '3', '3?']);
 
 export function LiveCandlestickChart({
   coinLabel,
@@ -375,8 +386,11 @@ export function LiveCandlestickChart({
     ctx.rect(0, 0, plotWidth, plotHeight);
     ctx.clip();
 
-    // 1. Optional Auto-Fib levels on active parent leg (L15)
-    if (overlays.showFibs && structure?.activeParentP2 && structure?.activeParentP3) {
+    const isCheckMode = overlays.step2CheckMode;
+    const placedLabelRects: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
+    // 1. Optional Auto-Fib levels on active parent leg (L15) — hidden in Step 2 check mode
+    if (!isCheckMode && overlays.showFibs && structure?.activeParentP2 && structure?.activeParentP3) {
       const anchorLow = Math.min(structure.activeParentP2, structure.activeParentP3);
       const anchorHigh = Math.max(structure.activeParentP2, structure.activeParentP3);
       const fibSpan = anchorHigh - anchorLow;
@@ -405,8 +419,8 @@ export function LiveCandlestickChart({
       }
     }
 
-    // 2. Cross-TF Source-Tagged Box Overlays (drawn behind own-TF boxes)
-    if (overlays.showCrossTfOverlays) {
+    // 2. Cross-TF Source-Tagged Box Overlays — hidden in Step 2 check mode
+    if (!isCheckMode && overlays.showCrossTfOverlays) {
       for (const item of crossTfOverlays) {
         if (item.category !== 'box' || item.top === undefined || item.bottom === undefined) continue;
         if (item.endTime && item.endTime < firstVisTime) continue;
@@ -443,16 +457,19 @@ export function LiveCandlestickChart({
       }
     }
 
-    // 3. Own-TF QML & Breaker Boxes
+    // 3. Own-TF QML & Breaker Boxes (in Check Mode: parent QML/BRK only, including historical)
     const drawBox = (box: StructureBoxZone) => {
+      if (isCheckMode && box.scope !== 'parent') return;
       if (box.kind === 'QML' && !overlays.showQmlBoxes) return;
       if (box.kind === 'BRK' && !overlays.showBreakerBoxes) return;
-      if (box.status === 'historical' && !overlays.showHistoricalBoxes) return;
+      if (!isCheckMode && box.status === 'historical' && !overlays.showHistoricalBoxes) return;
       if (box.endTime && box.endTime < firstVisTime) return;
       if (box.sourceCandleTime > lastVisTime) return;
 
       const xStart = timeToXCenter(box.sourceCandleTime) ?? 0;
-      const xEnd = box.endTime ? (timeToXCenter(box.endTime) ?? plotWidth) : plotWidth;
+      const xEnd = box.endTime
+        ? Math.min(plotWidth, (timeToXCenter(box.endTime) ?? plotWidth) + Math.min(slotW * 0.35, bodyW * 0.6))
+        : plotWidth;
       if (xEnd <= xStart) return;
 
       const yTop = priceToY(box.top);
@@ -469,7 +486,7 @@ export function LiveCandlestickChart({
       const borderCol = isSelected
         ? '#ffffff'
         : isHist
-          ? 'rgba(148, 163, 184, 0.40)'
+          ? 'rgba(148, 163, 184, 0.48)'
           : box.kind === 'QML'
             ? 'rgba(34, 211, 238, 0.72)'
             : 'rgba(245, 158, 11, 0.76)';
@@ -482,18 +499,31 @@ export function LiveCandlestickChart({
       ctx.lineWidth = isSelected ? 2 : 1.15;
       ctx.strokeRect(xStart + 0.5, yTop + 0.5, Math.max(2, xEnd - xStart - 1), boxH);
 
-      const tagText = `${box.scope === 'local' ? 'Local ' : ''}${box.kind} ${box.sourcePointLabel}${
-        box.status === 'tested' ? ' · tested' : isHist ? ' · hist' : ''
+      const baseKindLabel = box.kind === 'BRK' ? 'Breaker' : 'QML';
+      const tagText = `${box.scope === 'local' ? 'Local ' : ''}${baseKindLabel} ${box.sourcePointLabel}${
+        box.status === 'tested' ? ' · tested' : isHist ? ' · historical' : ''
       }`;
       ctx.font = `600 ${Math.max(9, fontPx - 1)}px "JetBrains Mono", monospace`;
+      const tw = ctx.measureText(tagText).width;
+      const th = Math.max(12, fontPx + 2);
+      const prefX = Math.min(plotWidth - tw - 6, Math.max(4, xStart + 5));
+      let tagY = Math.max(4, Math.min(plotHeight - th - 4, yTop + 3));
+      let tagRect = { x1: prefX, y1: tagY, x2: prefX + tw, y2: tagY + th };
+      for (let step = 0; step < 5; step += 1) {
+        if (!placedLabelRects.some((r) => rectsOverlap(r, tagRect, 2))) break;
+        tagY = Math.max(4, Math.min(plotHeight - th - 4, tagY + th + 2));
+        tagRect = { x1: prefX, y1: tagY, x2: prefX + tw, y2: tagY + th };
+      }
+      placedLabelRects.push(tagRect);
+
       ctx.fillStyle = isHist
-        ? '#94a3b8'
+        ? '#cbd5e1'
         : box.kind === 'QML'
           ? '#67e8f9'
           : '#fcd34d';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      ctx.fillText(tagText, Math.max(4, xStart + 5), yTop + 3);
+      ctx.fillText(tagText, tagRect.x1, tagRect.y1);
       ctx.restore();
 
       hits.push({
@@ -512,8 +542,8 @@ export function LiveCandlestickChart({
       drawBox(box);
     }
 
-    // 4. Mother Candle Zones (L03-R05)
-    if (overlays.showMotherCandles) {
+    // 4. Mother Candle Zones (L03-R05) — hidden in Step 2 check mode
+    if (!isCheckMode && overlays.showMotherCandles) {
       for (const mc of (structure?.motherCandles ?? []).slice(-6)) {
         if (mc.openTime < firstVisTime || mc.openTime > lastVisTime) continue;
         const x1 = timeToXCenter(mc.openTime);
@@ -637,8 +667,9 @@ export function LiveCandlestickChart({
       }
     }
 
-    // 7. Structure Event Lines & Badges (BOS, MSS, Failed MSS, Sweep, Handoff)
+    // 7. Structure Event Lines & Badges — hidden in Step 2 check mode
     const drawEvent = (evt: StructureEventMark) => {
+      if (isCheckMode) return;
       if (evt.kind === 'BOS' && !overlays.showBos) return;
       if (evt.kind === 'MSS' && !overlays.showMss) return;
       if ((evt.kind === 'FAILED_MSS' || evt.kind === 'SWEEP') && !overlays.showSweepsAndFailedMss) return;
@@ -711,85 +742,11 @@ export function LiveCandlestickChart({
       drawEvent(evt);
     }
 
-    // 8. Parent 1-2-3 / 3.1 & Local A-E Points
-    const drawPoint = (pt: StructurePointMark) => {
-      if (pt.scope === 'parent' && !overlays.showParent123) return;
-      if (pt.scope === 'local' && !overlays.showLocalAE) return;
-      if (pt.extremeTime < firstVisTime || pt.extremeTime > lastVisTime) return;
-
-      const x = timeToXCenter(pt.extremeTime);
-      if (x === null) return;
-      const y = priceToY(pt.price);
-      const isSelected = selectedMarkId === pt.id;
-
-      const isHigh =
-        (pt.direction === 'bullish' &&
-          (pt.pointKey === '1' || pt.pointKey === '3' || pt.pointKey === '3.1' || pt.pointKey === '3.2' || pt.pointKey === '3.3' || pt.pointKey === '3?' || pt.pointKey === 'B' || pt.pointKey === 'D')) ||
-        (pt.direction === 'bearish' &&
-          (pt.pointKey === '2' || pt.pointKey === 'A' || pt.pointKey === 'C' || pt.pointKey === 'E' || pt.pointKey === 'E?'));
-
-      const offsetY = isHigh ? (pt.scope === 'local' ? -15 : -24) : (pt.scope === 'local' ? 15 : 24);
-      const labelY = Math.max(12, Math.min(plotHeight - 12, y + offsetY));
-
-      const bgColor =
-        pt.status === 'developing'
-          ? 'rgba(245, 158, 11, 0.22)'
-          : pt.scope === 'parent'
-            ? 'rgba(20, 184, 166, 0.24)'
-            : 'rgba(168, 85, 247, 0.24)';
-      const fgColor =
-        pt.status === 'developing'
-          ? '#fbbf24'
-          : pt.scope === 'parent'
-            ? '#5eead4'
-            : '#d8b4fe';
-      const borderColor = isSelected ? '#ffffff' : fgColor;
-
-      ctx.save();
-      ctx.font = `700 ${fontPx}px "JetBrains Mono", monospace`;
-      const tw = ctx.measureText(pt.label).width;
-      const bw = Math.max(20, tw + 10);
-      const bh = 18;
-      const bx = Math.min(plotWidth - bw - 2, Math.max(2, x - bw / 2));
-      const by = labelY - bh / 2;
-
-      // Connector stem from candle extreme to badge
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, isHigh ? by + bh : by);
-      ctx.stroke();
-
-      ctx.fillStyle = bgColor;
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = isSelected ? 2 : 1.1;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 4);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = fgColor;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(pt.label, bx + bw / 2, labelY);
-      ctx.restore();
-
-      hits.push({
-        id: pt.id,
-        x1: bx,
-        y1: by,
-        x2: bx + bw,
-        y2: by + bh,
-        priority: 5,
-        target: { kind: 'point', item: pt },
-      });
-    };
-
-    // Structural leg connectors (Parent 1-2-3 teal dashed, Local A-E violet dotted)
+    // 8. Parent 1-2-3 (with same-price label merging & non-overlapping leader stagger)
+    // Structural leg connectors (Parent 1-2-3 teal dashed, Local A-E violet dotted when not Check Mode)
     if (overlays.showParent123 && structure) {
       const parentLegPts = structure.points.filter(
-        (p) => p.scope === 'parent' && p.pointKey !== '3.1' && p.pointKey !== '3.2' && p.pointKey !== '3.3',
+        (p) => p.scope === 'parent' && STEP2_POINT_KEYS.has(p.pointKey),
       );
       if (parentLegPts.length >= 2) {
         ctx.save();
@@ -814,7 +771,7 @@ export function LiveCandlestickChart({
       }
     }
 
-    if (overlays.showLocalAE && structure) {
+    if (!isCheckMode && overlays.showLocalAE && structure) {
       const localLegPts = structure.points.filter(
         (p) => p.scope === 'local' && p.label !== 'C→1',
       );
@@ -841,12 +798,147 @@ export function LiveCandlestickChart({
       }
     }
 
+    // Merge visible points that share exact (extremeTime, price) so labels never stack on one anchor
+    interface MergedPointGroup {
+      primary: StructurePointMark;
+      labels: string[];
+      isSelected: boolean;
+    }
+    const mergedPointGroups: MergedPointGroup[] = [];
     for (const pt of structure?.points ?? []) {
-      drawPoint(pt);
+      if (isCheckMode && (pt.scope !== 'parent' || !STEP2_POINT_KEYS.has(pt.pointKey))) continue;
+      if (pt.scope === 'parent' && !overlays.showParent123) continue;
+      if (pt.scope === 'local' && !overlays.showLocalAE) continue;
+      if (pt.extremeTime < firstVisTime || pt.extremeTime > lastVisTime) continue;
+
+      const existing = mergedPointGroups.find(
+        (g) =>
+          g.primary.scope === pt.scope &&
+          g.primary.extremeTime === pt.extremeTime &&
+          Math.abs(g.primary.price - pt.price) < 1e-8,
+      );
+      if (existing) {
+        if (!existing.labels.includes(pt.label)) {
+          existing.labels.push(pt.label);
+        }
+        if (selectedMarkId === pt.id) existing.isSelected = true;
+      } else {
+        mergedPointGroups.push({
+          primary: pt,
+          labels: [pt.label],
+          isSelected: selectedMarkId === pt.id,
+        });
+      }
     }
 
-    // 9. Cross-TF Event Badges ([1m] MSS+, [5m] BOS, etc.)
-    if (overlays.showCrossTfOverlays) {
+    for (const group of mergedPointGroups) {
+      const pt = group.primary;
+      const x = timeToXCenter(pt.extremeTime);
+      if (x === null) continue;
+      const y = priceToY(pt.price);
+      const displayLabel = group.labels.join(' / ');
+      const isSelected = group.isSelected;
+
+      const isHigh =
+        (pt.direction === 'bullish' &&
+          (pt.pointKey === '1' || pt.pointKey === '3' || pt.pointKey === '3.1' || pt.pointKey === '3.2' || pt.pointKey === '3.3' || pt.pointKey === '3?' || pt.pointKey === 'B' || pt.pointKey === 'D')) ||
+        (pt.direction === 'bearish' &&
+          (pt.pointKey === '2' || pt.pointKey === 'A' || pt.pointKey === 'C' || pt.pointKey === 'E' || pt.pointKey === 'E?'));
+
+      const bgColor =
+        pt.status === 'developing'
+          ? 'rgba(245, 158, 11, 0.22)'
+          : pt.scope === 'parent'
+            ? 'rgba(20, 184, 166, 0.24)'
+            : 'rgba(168, 85, 247, 0.24)';
+      const fgColor =
+        pt.status === 'developing'
+          ? '#fbbf24'
+          : pt.scope === 'parent'
+            ? '#5eead4'
+            : '#d8b4fe';
+      const borderColor = isSelected ? '#ffffff' : fgColor;
+
+      ctx.save();
+      ctx.font = `700 ${fontPx}px "JetBrains Mono", monospace`;
+      const tw = ctx.measureText(displayLabel).width;
+      const bw = Math.max(22, tw + 12);
+      const bh = 18;
+
+      // Candidate positions to avoid label overlaps: stagger vertically first, then slightly horizontally
+      const baseOffsetY = isHigh ? (pt.scope === 'local' ? -18 : -26) : (pt.scope === 'local' ? 18 : 26);
+      const yStep = isHigh ? -22 : 22;
+      const xShifts = [0, 22, -22, 42, -42];
+      let chosenRect = {
+        x1: Math.min(plotWidth - bw - 4, Math.max(4, x - bw / 2)),
+        y1: Math.max(6, Math.min(plotHeight - bh - 6, y + baseOffsetY - bh / 2)),
+        x2: 0,
+        y2: 0,
+      };
+      chosenRect.x2 = chosenRect.x1 + bw;
+      chosenRect.y2 = chosenRect.y1 + bh;
+
+      let placed = false;
+      for (let vIdx = 0; vIdx < 6 && !placed; vIdx += 1) {
+        const tryCenterY = Math.max(
+          bh / 2 + 4,
+          Math.min(plotHeight - bh / 2 - 4, y + baseOffsetY + vIdx * yStep),
+        );
+        for (const dx of xShifts) {
+          const bxTry = Math.min(plotWidth - bw - 4, Math.max(4, x - bw / 2 + dx));
+          const byTry = tryCenterY - bh / 2;
+          const cand = { x1: bxTry, y1: byTry, x2: bxTry + bw, y2: byTry + bh };
+          if (!placedLabelRects.some((r) => rectsOverlap(r, cand, 3))) {
+            chosenRect = cand;
+            placed = true;
+            break;
+          }
+        }
+      }
+      placedLabelRects.push(chosenRect);
+
+      // Anchor dot + crisp leader line from extreme wick to nearest horizontal edge of label box
+      ctx.fillStyle = fgColor;
+      ctx.beginPath();
+      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      const targetLineX = chosenRect.x1 + bw / 2;
+      const targetLineY = isHigh ? chosenRect.y2 : chosenRect.y1;
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(targetLineX, targetLineY);
+      ctx.stroke();
+
+      ctx.fillStyle = bgColor;
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = isSelected ? 2 : 1.1;
+      ctx.beginPath();
+      ctx.roundRect(chosenRect.x1, chosenRect.y1, bw, bh, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = fgColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(displayLabel, chosenRect.x1 + bw / 2, chosenRect.y1 + bh / 2);
+      ctx.restore();
+
+      hits.push({
+        id: pt.id,
+        x1: chosenRect.x1,
+        y1: chosenRect.y1,
+        x2: chosenRect.x2,
+        y2: chosenRect.y2,
+        priority: 5,
+        target: { kind: 'point', item: pt },
+      });
+    }
+
+    // 9. Cross-TF Event Badges ([1m] MSS+, [5m] BOS, etc.) — hidden in Step 2 check mode
+    if (!isCheckMode && overlays.showCrossTfOverlays) {
       let stagger = 0;
       for (const item of crossTfOverlays) {
         if (item.category !== 'event' || item.price === undefined) continue;
@@ -877,8 +969,8 @@ export function LiveCandlestickChart({
       }
     }
 
-    // 10. SBT Study Signals (M1–M5, M7, M8)
-    if (overlays.showSignals) {
+    // 10. SBT Study Signals (M1–M5, M7, M8) — hidden in Step 2 check mode
+    if (!isCheckMode && overlays.showSignals) {
       for (const sig of signals) {
         if (sig.time < firstVisTime || sig.time > lastVisTime) continue;
         const x = timeToXCenter(sig.time);
@@ -1265,6 +1357,36 @@ export function LiveCandlestickChart({
               <ChevronRight className="h-3 w-3" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              const canvas = canvasRef.current;
+              if (!canvas) return;
+              const exportCanvas = document.createElement('canvas');
+              const hdrH = 34;
+              exportCanvas.width = canvas.width;
+              exportCanvas.height = canvas.height + hdrH;
+              const ectx = exportCanvas.getContext('2d');
+              if (!ectx) return;
+              ectx.fillStyle = '#131820';
+              ectx.fillRect(0, 0, exportCanvas.width, hdrH);
+              ectx.fillStyle = '#e2e8f0';
+              ectx.font = 'bold 13px "JetBrains Mono", ui-monospace, monospace';
+              ectx.textBaseline = 'middle';
+              const modeStr = overlays.step2CheckMode ? 'Step 2 Check Mode (Parent 1-2-3 + QML/BRK)' : 'Full Multi-Layer';
+              ectx.fillText(`${coinLabel} · ${timeframe} · ${modeStr} · Closed bars: ${candles.filter((c) => c.isClosed).length}`, 12, hdrH / 2);
+              ectx.drawImage(canvas, 0, hdrH);
+              const link = document.createElement('a');
+              link.download = `${coinLabel.replace(/[^a-z0-9_-]+/gi, '_')}_${timeframe}_step2.png`;
+              link.href = exportCanvas.toDataURL('image/png');
+              link.click();
+            }}
+            className="inline-flex items-center gap-1 rounded border border-teal/60 bg-teal/15 px-2 py-1 text-[11px] font-semibold text-teal-300 whitespace-nowrap shrink-0 hover:bg-teal/25"
+            title="Export chart screenshot as PNG"
+          >
+            <Download className="h-3 w-3" />
+            <span>Export chart PNG</span>
+          </button>
         </div>
       </div>
 

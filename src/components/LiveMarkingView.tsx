@@ -91,11 +91,12 @@ const DEFAULT_CHART_SETTINGS: LiveChartSettings = {
 };
 
 const DEFAULT_OVERLAY_VISIBILITY: LiveOverlayVisibility = {
+  step2CheckMode: true,
   showParent123: true,
   showLocalAE: true,
   showQmlBoxes: true,
   showBreakerBoxes: true,
-  showHistoricalBoxes: false,
+  showHistoricalBoxes: true,
   showBos: true,
   showMss: true,
   showSweepsAndFailedMss: true,
@@ -457,7 +458,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
   );
 
   useEffect(() => {
-    if (!selectedCoin || !capabilitiesByCoin[selectedCoin]) return;
+    if (overlays.step2CheckMode || !selectedCoin || !capabilitiesByCoin[selectedCoin]) return;
     const controller = new AbortController();
     const neededTfs = new Set<LiveTimeframe>([
       '1h',
@@ -476,6 +477,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
     fetchAuxiliaryTf,
     overlays.crossTfSources,
     overlays.showCrossTfOverlays,
+    overlays.step2CheckMode,
     selectedCoin,
     selectedTimeframe,
   ]);
@@ -768,9 +770,9 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
 
   const primarySignals = signalsByTf[selectedTimeframe] ?? [];
 
-  // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events
+  // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events (suppressed in Step 2 check mode)
   useEffect(() => {
-    if (replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0) {
+    if (overlays.step2CheckMode || replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0) {
       return;
     }
     const coinTfKey = `${selectedCoin}::${selectedTimeframe}::${reloadNonce}`;
@@ -838,6 +840,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
     chartSettings.browserAlerts,
     chartSettings.soundAlerts,
     effectivePrimaryCandles,
+    overlays.step2CheckMode,
     primarySignals,
     primaryStructure,
     reloadNonce,
@@ -966,10 +969,22 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
           <span>Hyperliquid public read-only feed</span>
           <span aria-hidden="true">·</span>
           <span>No wallet or keys</span>
-          <span aria-hidden="true">·</span>
-          <span>
-            {builderDexNames.length} builder dexes · Codebook {studyState.rules.length} rules ({approvedCodebookCount} approved)
-          </span>
+          {!overlays.step2CheckMode && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                {builderDexNames.length} builder dexes · Codebook {studyState.rules.length} rules ({approvedCodebookCount} approved)
+              </span>
+            </>
+          )}
+          {overlays.step2CheckMode && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-semibold text-teal">
+                Step 2 Check Mode: Parent 1-2-3 &amp; QML/Breaker only
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -1161,6 +1176,32 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
                 </>
               )}
             </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={overlays.step2CheckMode}
+              onClick={() =>
+                setOverlays((prev) => ({
+                  ...prev,
+                  step2CheckMode: !prev.step2CheckMode,
+                }))
+              }
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                overlays.step2CheckMode
+                  ? 'border-teal bg-teal text-white'
+                  : 'border-ivory-line bg-white text-ink hover:bg-ivory-muted'
+              }`}
+              title="Toggle Step 2 check mode: show ONLY own asset/TF parent 1-2-3 + QML/Breaker"
+            >
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  overlays.step2CheckMode ? 'bg-white' : 'bg-slate-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span>Step 2 check mode: {overlays.step2CheckMode ? 'ON' : 'OFF'}</span>
+            </button>
 
             <button
               type="button"
@@ -1390,6 +1431,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
             </div>
             <div className="flex flex-wrap items-center gap-3">
               {[
+                { key: 'step2CheckMode', label: 'Step 2 check mode (Parent only)' },
                 { key: 'showParent123', label: 'Parent 1-2-3' },
                 { key: 'showLocalAE', label: 'Local A–E & Handoff' },
                 { key: 'showQmlBoxes', label: 'QML Boxes (P1)' },
@@ -1638,7 +1680,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
         </div>
       )}
 
-      {/* Below-chart Workspace Grid: Why-This-Mark Inspector + Model 6 & Study Signals */}
+      {/* Below-chart Workspace Grid: Why-This-Mark Inspector (+ Step 2 Check Summary OR Full Study Signals) */}
       <div className="grid gap-4 lg:grid-cols-2">
         <WhyMarkInspectorPanel
           selectedMark={selectedMark}
@@ -1647,25 +1689,98 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
           onJumpToRule={onJumpToRule}
         />
 
-        <StudySignalsPanel
-          primaryTf={selectedTimeframe}
-          model6Context={model6Context}
-          signals={primarySignals}
-          selectedMarkId={getSelectedMarkId(selectedMark)}
-          onSelectSignal={(sig) => setSelectedMark({ kind: 'signal', item: sig })}
-        />
+        {overlays.step2CheckMode ? (
+          <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-ink">
+                Step 2 Check Mode · Parent 1-2-3 &amp; Boxes ({selectedCoin} {selectedTimeframe})
+              </h3>
+              <span className="font-mono text-[11px] font-semibold text-teal">
+                {primaryStructure?.parentDirection?.toUpperCase() ?? 'NEUTRAL'}
+              </span>
+            </div>
+            <div className="rounded border border-ivory-line bg-ivory px-3 py-2 font-mono text-[11px] text-ink-muted">
+              Settings: wickFilter={studySettings.wickFilterEnabled ? `ON (${studySettings.wickMaxMultipleOfBody}x)` : 'OFF'} · bInvalidates={studySettings.bInvalidates ? 'ON' : 'OFF'} · boxInvalidation={studySettings.boxInvalidation ? 'ON' : 'OFF'}
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-ivory-line/60 rounded border border-ivory-line">
+              {(() => {
+                const parentPts = (primaryStructure?.points ?? []).filter(
+                  (p) => p.scope === 'parent' && (p.pointKey === '1' || p.pointKey === '2' || p.pointKey === '3' || p.pointKey === '3?'),
+                );
+                const parentBoxes = (primaryStructure?.boxes ?? []).filter(
+                  (b) => b.scope === 'parent',
+                );
+                if (parentPts.length === 0 && parentBoxes.length === 0) {
+                  return (
+                    <div className="px-3 py-4 text-center text-xs text-ink-muted">
+                      {primaryStructure?.emptyReason ?? 'Waiting for closed parent marks.'}
+                    </div>
+                  );
+                }
+                return (
+                  <>
+                    {parentPts.map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => setSelectedMark({ kind: 'point', item: pt })}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory ${
+                          selectedMark?.item.id === pt.id ? 'bg-teal-soft/50 font-semibold' : ''
+                        }`}
+                      >
+                        <span className="text-ink">
+                          P{pt.label} ({pt.status})
+                        </span>
+                        <span className="text-ink tabular-nums">
+                          {pt.price.toLocaleString('en-US', { maximumFractionDigits: 2 })} · {new Date(pt.extremeTime).toISOString().slice(0, 16).replace('T', ' ')} UTC
+                        </span>
+                      </button>
+                    ))}
+                    {parentBoxes.map((bx) => (
+                      <button
+                        key={bx.id}
+                        type="button"
+                        onClick={() => setSelectedMark({ kind: 'box', item: bx })}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory ${
+                          selectedMark?.item.id === bx.id ? 'bg-teal-soft/50 font-semibold' : ''
+                        }`}
+                      >
+                        <span className="text-ink">
+                          {bx.kind === 'BRK' ? 'Breaker' : 'QML'} {bx.sourcePointLabel} ({bx.status})
+                        </span>
+                        <span className="text-ink tabular-nums">
+                          {bx.bottom.toLocaleString('en-US', { maximumFractionDigits: 2 })}–{bx.top.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        ) : (
+          <StudySignalsPanel
+            primaryTf={selectedTimeframe}
+            model6Context={model6Context}
+            signals={primarySignals}
+            selectedMarkId={getSelectedMarkId(selectedMark)}
+            onSelectSignal={(sig) => setSelectedMark({ kind: 'signal', item: sig })}
+          />
+        )}
       </div>
 
-      {/* Cross-TF Event Matrix (1m - 1M) */}
-      <CrossTfMatrixPanel
-        selectedTimeframe={selectedTimeframe}
-        capabilities={currentCapabilities}
-        structuresByTf={structuresByTf}
-        signalsByTf={signalsByTf}
-        syncingMatrix={syncingMatrix}
-        onSelectTimeframe={setSelectedTimeframe}
-        onSyncAllMatrix={() => void handleSyncAllMatrix()}
-      />
+      {/* Cross-TF Event Matrix (1m - 1M) — hidden in Step 2 check mode */}
+      {!overlays.step2CheckMode && (
+        <CrossTfMatrixPanel
+          selectedTimeframe={selectedTimeframe}
+          capabilities={currentCapabilities}
+          structuresByTf={structuresByTf}
+          signalsByTf={signalsByTf}
+          syncingMatrix={syncingMatrix}
+          onSelectTimeframe={setSelectedTimeframe}
+          onSyncAllMatrix={() => void handleSyncAllMatrix()}
+        />
+      )}
     </div>
   );
 }

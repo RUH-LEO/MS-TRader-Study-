@@ -1,0 +1,30 @@
+{
+  "market": {
+    "exchange": "Hyperliquid public read-only",
+    "coin": "BTC",
+    "dex": "main",
+    "interval": "15m"
+  },
+  "count": 480,
+  "firstOpenTimeMs": 1796298300000,
+  "firstOpenTimeIso": "2026-12-03T11:45:00.000Z",
+  "lastOpenTimeMs": 1796729400000,
+  "lastOpenTimeIso": "2026-12-08T11:30:00.000Z",
+  "sha256": "ba8233d8e1454b594cf1de9a1ca01b85a6ff28c2fce8600c9389e7540ee2d3d9",
+  "fetchedAtIso": "2026-12-08T11:47:37.270Z",
+  "settings": {
+    "rtRuleMode": "codebook-l03",
+    "motherCancelBoundary": "open",
+    "bInvalidates": false,
+    "boxInvalidation": true,
+    "equalBoundaryCounts": false,
+    "wickFilterEnabled": true,
+    "wickMaxMultipleOfBody": 2,
+    "h1LevelEntryRule": "m3-mss",
+    "firstTpRule": "h4-p3",
+    "mssTimeframeRule": "m5-min",
+    "htfCancelCloses": 1,
+    "newsFilterEnabled": false,
+    "newsCooldownMinutes": 30
+  }
+}

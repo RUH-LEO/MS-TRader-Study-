@@ -40,12 +40,12 @@ function bar(
 }
 
 test('computeStructureBoxBounds follows exact QML (P1) and Breaker (P2) table', () => {
-  const bullHighCandle = bar(0, 100, 110, 99, 106); // body low=100, high=110
-  const bullLowCandle = bar(1, 104, 105, 92, 95); // low=92, body high=104
+  const bullHighCandle = bar(0, 100, 110, 99, 106); // Bullish QML: close->high = 106..110; Bearish BRK: open->high = 100..110
+  const bullLowCandle = bar(1, 104, 105, 92, 95); // Bullish BRK: low->open = 92..104; Bearish QML: low->close = 92..95
 
   assert.deepEqual(computeStructureBoxBounds(bullHighCandle, 'QML', 'bullish'), {
     top: 110,
-    bottom: 100,
+    bottom: 106,
   });
   assert.deepEqual(computeStructureBoxBounds(bullLowCandle, 'BRK', 'bullish'), {
     top: 104,
@@ -53,7 +53,7 @@ test('computeStructureBoxBounds follows exact QML (P1) and Breaker (P2) table', 
   });
 
   assert.deepEqual(computeStructureBoxBounds(bullLowCandle, 'QML', 'bearish'), {
-    top: 104,
+    top: 95,
     bottom: 92,
   });
   assert.deepEqual(computeStructureBoxBounds(bullHighCandle, 'BRK', 'bearish'), {
@@ -82,8 +82,8 @@ test('forming candle and wick-only probes never confirm Parent 1-2-3 (L03-R04)',
 
 test('Parent 1-2-3 confirmation, QML/BRK bounds, L03-R08 times, and BOS 3.1 roll on old P3 wick', () => {
   // 0: Up candle 105 (swing high candidate)
-  // 1-2: 2 bearish closes down -> confirms bullish anchor P1 (105) at bar 2
-  // 3: Bullish close 107 > 105 -> locks P2 (low 95, bar 2) at bar 3, reveals QML + BRK
+  // 1-2: 2 bearish closes down -> confirms bullish anchor P1 (105) at bar 2 close
+  // 3: Bullish close 107 > 105 -> locks P2 (low 95, bar 2) at bar 3 close, reveals QML + BRK
   // 4: Push to 112 (new extreme P3 candidate)
   // 5: Single bearish engulfing candle closing at 106 < bar 4 low (106.5) -> locks P3 at bar 4 (112)
   // 6: Slight pullback low 105.5 (above P2=95)
@@ -109,22 +109,23 @@ test('Parent 1-2-3 confirmation, QML/BRK bounds, L03-R08 times, and BOS 3.1 roll
   assert.ok(p1 && p2 && p3 && roll31 && bosEvt);
   assert.equal(p1.price, 105);
   assert.equal(p1.extremeTime, candles[0].openTime);
-  assert.equal(p1.confirmTime, candles[2].openTime); // L03-R08 anti-hindsight separation
+  assert.equal(p1.confirmTime, candles[2].closeTime + 1); // L03-R08 close boundary separation
+  assert.equal(p1.confirmCandleOpenTime, candles[2].openTime);
 
   assert.equal(p2.price, 95);
   assert.equal(p2.extremeTime, candles[2].openTime);
-  assert.equal(p2.confirmTime, candles[3].openTime); // P2 confirmed only on body close > P1
+  assert.equal(p2.confirmTime, candles[3].closeTime + 1); // P2 confirmed only on body close > P1
   assert.equal(p3.price, 112);
   assert.equal(p3.extremeTime, candles[4].openTime);
 
   // BOS roll 3.1 sits on old P3 wick without overwriting old P3
   assert.equal(roll31.price, 112);
   assert.equal(roll31.extremeTime, candles[4].openTime);
-  assert.equal(roll31.confirmTime, candles[7].openTime);
+  assert.equal(roll31.confirmTime, candles[7].closeTime + 1);
   assert.equal(res.points.some((p) => p.pointKey === '3' && p.price === 112), true);
 
-  // QML & Breaker boxes present
-  assert.ok(res.boxes.some((b) => b.kind === 'QML' && b.bottom === 96 && b.top === 105));
+  // QML & Breaker boxes present (QML = close..high = 104..105; BRK = low..open = 95..99)
+  assert.ok(res.boxes.some((b) => b.kind === 'QML' && b.bottom === 104 && b.top === 105));
   assert.ok(res.boxes.some((b) => b.kind === 'BRK' && b.bottom === 95 && b.top === 99));
 });
 

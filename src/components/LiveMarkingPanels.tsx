@@ -83,37 +83,86 @@ export function WhyMarkInspectorPanel({
   const evidence = selectedMark.item.evidence;
   const matchedCodebookRule = codebookRules.find((r) => r.id === rule.ruleId);
 
+  const ruleTagLabel =
+    rule.kind === 'teacher-rule'
+      ? '[Lecture rule]'
+      : rule.kind === 'study-setting'
+        ? '[Study setting]'
+        : rule.kind === 'unresolved'
+          ? '[Unresolved – evidence]'
+          : '[Lecture rule · draft]';
+
+  const ruleGrade =
+    rule.grade ??
+    (rule.kind === 'teacher-rule'
+      ? 'Verified'
+      : rule.kind === 'study-setting'
+        ? 'Study setting'
+        : rule.kind === 'unresolved'
+          ? 'Unresolved'
+          : 'Draft');
+
+  const formatEvidenceCandleLine = (idx: number): string | null => {
+    const ev = evidence[idx];
+    if (!ev) return null;
+    return `${formatUtc(ev.openTime)} (${ev.openTime}) · O ${formatPrice(ev.open)} H ${formatPrice(ev.high)} L ${formatPrice(ev.low)} C ${formatPrice(ev.close)}`;
+  };
+
   let title = '';
   let sourceTf: LiveTimeframe = '15m';
+  let scopeLabel = 'parent';
+  let statusLabel = '';
   let detailRows: Array<{ label: string; value: string }> = [];
 
   if (selectedMark.kind === 'point') {
     const p = selectedMark.item;
     sourceTf = p.sourceTf;
+    scopeLabel = p.scope;
+    statusLabel = p.status;
     title = `${p.scope === 'parent' ? 'Parent' : 'Local'} Point ${p.label} · ${p.direction.toUpperCase()}`;
+    const srcLine = formatEvidenceCandleLine(0) ?? `${formatUtc(p.extremeTime)} (${p.extremeTime})`;
+    const confEv = evidence.length > 1 ? evidence[evidence.length - 1] : null;
+    const confLine =
+      p.status === 'developing'
+        ? 'Pending RT confirmation'
+        : confEv
+          ? `Close ${formatUtc(p.confirmTime)} · Bar ${formatUtc(confEv.openTime)} · O ${formatPrice(confEv.open)} H ${formatPrice(confEv.high)} L ${formatPrice(confEv.low)} C ${formatPrice(confEv.close)}`
+          : formatUtc(p.confirmTime);
     detailRows = [
-      { label: 'Status', value: p.status === 'confirmed' ? 'Confirmed (body close)' : 'Developing (pending RT)' },
-      { label: 'Point Price', value: formatPrice(p.price) },
-      { label: 'Extreme Time', value: formatUtc(p.extremeTime) },
-      { label: 'Confirmed At', value: p.confirmTime ? formatUtc(p.confirmTime) : 'Pending body retracement' },
+      { label: 'Source TF / Scope', value: `${p.sourceTf} · scope=${p.scope}` },
+      { label: 'Status', value: p.status === 'confirmed' ? 'confirmed (body close)' : 'developing (pending RT)' },
+      { label: 'Exact Wick Price', value: formatPrice(p.price) },
+      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade}` },
+      { label: 'Source Candle (open + OHLC)', value: srcLine },
+      { label: 'Confirmation Candle', value: confLine },
     ];
   } else if (selectedMark.kind === 'box') {
     const b = selectedMark.item;
     sourceTf = b.sourceTf;
+    scopeLabel = b.scope;
+    statusLabel = b.status;
     title = `${b.kind === 'QML' ? 'QML (Point 1)' : 'Breaker (Point 2)'} Zone · ${b.sourcePointLabel}`;
+    const srcLine = formatEvidenceCandleLine(0) ?? `${formatUtc(b.sourceCandleTime)} (${b.sourceCandleTime})`;
+    const revLine =
+      formatEvidenceCandleLine(1) ?? `${formatUtc(b.revealTime)} (${b.revealTime})`;
     detailRows = [
-      { label: 'Status', value: b.status.toUpperCase() },
-      { label: 'Zone Bounds', value: `${formatPrice(b.bottom)} – ${formatPrice(b.top)}` },
-      { label: 'Origin Candle', value: formatUtc(b.sourceCandleTime) },
-      { label: 'Revealed At', value: formatUtc(b.revealTime) },
+      { label: 'Source TF / Scope', value: `${b.sourceTf} · scope=${b.scope}` },
+      { label: 'Status', value: b.status },
+      { label: 'Box Bottom – Top', value: `${formatPrice(b.bottom)} – ${formatPrice(b.top)}` },
+      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade}` },
+      { label: 'Source Candle (open + OHLC)', value: srcLine },
+      { label: 'Confirmation / Reveal Candle', value: revLine },
       ...(b.touchedAt ? [{ label: 'First Touch', value: formatUtc(b.touchedAt) }] : []),
-      ...(b.invalidatedAt ? [{ label: 'Frozen / Broken', value: `${formatUtc(b.invalidatedAt)} (${b.invalidationReason ?? 'closed beyond'})` }] : []),
+      ...(b.invalidatedAt ? [{ label: 'Stopped / Historical At', value: `${formatUtc(b.invalidatedAt)} (${b.invalidationReason ?? 'closed beyond'})` }] : []),
     ];
   } else if (selectedMark.kind === 'event') {
     const e = selectedMark.item;
     sourceTf = e.sourceTf;
+    scopeLabel = e.scope;
+    statusLabel = e.kind;
     title = `Event: ${e.label} (${e.kind})`;
     detailRows = [
+      { label: 'Source TF / Scope', value: `${e.sourceTf} · scope=${e.scope}` },
       { label: 'Direction', value: e.direction.toUpperCase() },
       { label: 'Level Price', value: formatPrice(e.price) },
       { label: 'Triggered At', value: formatUtc(e.time) },
@@ -122,6 +171,8 @@ export function WhyMarkInspectorPanel({
   } else if (selectedMark.kind === 'mother') {
     const m = selectedMark.item;
     sourceTf = m.sourceTf;
+    scopeLabel = 'rt-2';
+    statusLabel = m.status;
     title = `Mother Candle (${m.direction.toUpperCase()}) · ${m.status.toUpperCase()}`;
     detailRows = [
       { label: 'Open / High / Low', value: `${formatPrice(m.openPrice)} / ${formatPrice(m.highPrice)} / ${formatPrice(m.lowPrice)}` },
@@ -132,6 +183,8 @@ export function WhyMarkInspectorPanel({
   } else {
     const s = selectedMark.item;
     sourceTf = s.timeframe;
+    scopeLabel = 'signal';
+    statusLabel = 'study';
     title = `${s.modelTitle} (${s.direction.toUpperCase()})`;
     detailRows = [
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
@@ -147,7 +200,7 @@ export function WhyMarkInspectorPanel({
         <div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
             <span className="rounded bg-charcoal px-1.5 py-0.5 font-semibold text-white">
-              {sourceTf}
+              {sourceTf} · scope={scopeLabel}
             </span>
             <span className="font-semibold text-teal">{rule.ruleId}</span>
             <span className="text-ink-muted">{rule.lecture}</span>
@@ -158,11 +211,7 @@ export function WhyMarkInspectorPanel({
                   : 'text-amber font-semibold'
               }
             >
-              {rule.kind === 'teacher-rule'
-                ? 'Course Codebook'
-                : rule.kind === 'draft'
-                  ? 'Draft / Audio Pending'
-                  : 'user setting – not a teacher rule'}
+              {ruleTagLabel} · Grade: {ruleGrade} · {statusLabel}
             </span>
           </div>
           <h3 className="mt-1 font-display text-sm font-semibold text-ink">
@@ -709,6 +758,29 @@ export function StudySettingsDrawer({
             />
             <span className="text-[11px] text-ink-muted">× candle body max</span>
           </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={settings.boxInvalidation}
+              onChange={(e) =>
+                onUpdateSettings({ boxInvalidation: e.target.checked })
+              }
+            />
+            <span>Box Invalidation [Study setting]</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={settings.bInvalidates}
+              onChange={(e) =>
+                onUpdateSettings({ bInvalidates: e.target.checked })
+              }
+            />
+            <span>L03 Mother (b) Invalidates [Study setting]</span>
+          </label>
         </div>
 
         <div className="space-y-1">
