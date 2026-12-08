@@ -746,6 +746,41 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       }
     }
   }
+  // Hypothetical bodies exist only in the paint pass. They have no OHLC, hit regions, or engine inputs.
+  function drawScenario(x: number, waypoints: {bar:number;price:number}[], caption: string, stop?: number) {
+    const color = appearance.layers.signals.color;
+    queue('signals', () => {
+      let open = waypoints[0].price;
+      let segment = 1;
+      for (let bar = 1; bar <= 10; bar++) {
+        while (bar > waypoints[segment].bar) segment++;
+        const previous = waypoints[segment - 1], next = waypoints[segment];
+        const fraction = (bar - previous.bar) / (next.bar - previous.bar);
+        const progress = fraction * fraction * (3 - 2 * fraction);
+        const close = previous.price + (next.price - previous.price) * progress;
+        const center = x + bar * s.slot;
+        const openY = priceToY(open), closeY = priceToY(close);
+        ctx.save();
+        ctx.strokeStyle = close >= open ? appearance.candleUp : appearance.candleDown;
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([2, 2]);
+        ctx.strokeRect(center - s.candleWidth * 0.3, Math.min(openY, closeY),
+          s.candleWidth * 0.6, Math.max(1, Math.abs(closeY - openY)));
+        ctx.restore();
+        line(center - s.slot, openY, center, closeY, color, 1, 'dotted');
+        open = close;
+      }
+      if (stop != null && Number.isFinite(stop)) line(x, priceToY(stop), x + 10 * s.slot,
+        priceToY(stop), appearance.layers.sl.color, 1, 'dashed');
+      ctx.save();
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'right';
+      ctx.fillText(caption, Math.min(width - 4, x + 10 * s.slot), clamp(priceToY(open) + 18, 12, height - 4));
+      ctx.restore();
+    });
+  }
+
   if (!check && overlays.showSignals) {
     const areas = selectContextAreas(s.structure, s.seriesCandles ?? s.candles, last + 1);
     for (const area of areas) {
@@ -761,12 +796,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const area = s.contextScenario;
       const candle = s.candles.at(-1)!;
       const x = timeToX(candle.openTime);
-      const end = Math.min(width - 3, x + 10 * s.slot);
-      const y = priceToY(clamp(candle.close, area.bottom, area.top));
-      const color = appearance.layers.signals.color;
-      queue('signals', () => line(x, priceToY(candle.close), end, y, color, 1, 'dotted'));
-      addLabel({id:'context-scenario',layer:'signals',edge:true,x:end,
-        y:clamp(y,12,height-12),text:'10-bar context watch · trigger pending',target:{kind:'box',item:area}});
+      drawScenario(x, [
+        {bar:0, price:candle.close},
+        {bar:10, price:clamp(candle.close, area.bottom, area.top)},
+      ], 'Hypothetical · 10 bars · trigger pending');
     }
   }
   if (s.projection && !check && overlays.showSignals) {
@@ -775,32 +808,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const x = timeToX(candle.openTime);
     const start = candle.close;
     const target = Number.isFinite(plan.tp2) ? plan.tp2 : plan.tp1;
-    const color = appearance.layers.signals.color;
     const points = [{bar:0,price:start}];
     const entryAhead = plan.direction === 'long' ? start > plan.entryPrice : start < plan.entryPrice;
     if (entryAhead) points.push({bar:3,price:plan.entryPrice});
     points.push({bar:Number.isFinite(plan.tp2) ? 7 : 10,price:plan.tp1});
     if (Number.isFinite(plan.tp2)) points.push({bar:10,price:target});
-    if (Number.isFinite(target)) queue('signals', () => {
-      for (let i = 1; i < points.length; i++) {
-        const previous = points[i - 1], current = points[i];
-        line(x + previous.bar * s.slot, priceToY(previous.price), x + current.bar * s.slot,
-          priceToY(current.price), color, 1, 'dotted');
-      }
-      if (Number.isFinite(plan.stopLoss)) line(x, priceToY(plan.stopLoss), x + 10 * s.slot,
-        priceToY(plan.stopLoss), appearance.layers.sl.color, 1, 'dashed');
-      for (let bar = 1; bar <= 10; bar++) {
-        const tick = x + bar * s.slot;
-        line(tick, height - 7, tick, height, color, 1, 'solid');
-      }
-      ctx.save();
-      ctx.font = '11px ui-monospace, monospace';
-      ctx.fillStyle = color;
-      ctx.textAlign = 'right';
-      ctx.fillText('Conditional path · 10 bars', Math.min(width - 4, x + 10 * s.slot),
-        clamp(priceToY(target) + 18, 12, height - 4));
-      ctx.restore();
-    });
+    if (Number.isFinite(target)) drawScenario(x, points, 'Hypothetical · 10 bars', plan.stopLoss);
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();

@@ -307,11 +307,13 @@ export function LiveCandlestickChart({
   const candlePlotWidth = Math.max(10, plotWidth - 3);
   const currentPlan = useMemo(() => {
     const cutoff = nextOpenTime ?? candles.at(-1)?.closeTime;
-    return cutoff == null || !showProjection ? undefined
+    return cutoff == null || !showProjection || !appearance.layers.signals.visible ||
+      !appearance.layers.signals.sources.includes(timeframe) ? undefined
       : selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
-  }, [candles,nextOpenTime,showProjection,signals,structure]);
+  }, [appearance.layers.signals,candles,nextOpenTime,showProjection,signals,structure,timeframe]);
   const projection = endIdx === total && currentPlan && Number.isFinite(currentPlan.tp1) ? currentPlan : undefined;
-  const contextScenario = showProjection && endIdx === total && !projection
+  const contextScenario = showProjection && appearance.layers.signals.visible &&
+    appearance.layers.signals.sources.includes(timeframe) && endIdx === total && !projection
     ? selectContextAreas(structure, candles, candles.at(-1)?.closeTime ?? 0)
       .sort((a,b) => {
         const price = candles.at(-1)!.close;
@@ -835,11 +837,15 @@ export function LiveCandlestickChart({
   function fitStudyLevels() {
     const cutoff = endIdx === total && nextOpenTime != null ? nextOpenTime : visibleCandles.at(-1)?.closeTime;
     if (cutoff == null) return;
-    const plan = selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
-    const fib = selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
-      (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), cutoff + 1);
+    const plan = signals.find(candidate => candidate.id === selectedMarkId &&
+      candidate.time >= (visibleCandles[0]?.openTime ?? Infinity) && candidate.time <= cutoff)
+      ?? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
+    const fib = appearance.layers.fib.visible && appearance.layers.fib.sources.includes(timeframe) ? selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
+      (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), (visibleCandles.at(-1)?.closeTime ?? cutoff) + 1) : undefined;
     const prices = [
-      ...(overlays.showSignals && plan ? eligibleStudyPlanLines(plan).map(level => level.price) : []),
+      ...(overlays.showSignals && plan ? eligibleStudyPlanLines(plan).filter(level => appearance.layers[level.key].visible &&
+        appearance.layers[level.key].sources.includes(timeframe)).map(level => level.price) : []),
+      ...(contextScenario ? [contextScenario.bottom, contextScenario.top] : []),
       ...(overlays.showFibs && fib ? [...fib.levels, ...fib.anchors].map(level => level.price) : []),
     ];
     if (!prices.length) { fitPrice(); return; }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessStudyPlan, eligibleStudyPlanLines, selectFreshStudyPlan } from './signalsAndOverlays';
+import { assessStudyPlan, eligibleStudyPlanLines, selectContextAreas, selectFreshStudyPlan } from './signalsAndOverlays';
 
 test('rejects the observed 30m M3 wrong-side stop and its short mirror without R:R', () => {
   assert.deepEqual(assessStudyPlan('long', 45995, 46285.07, 46575.14), {
@@ -15,7 +15,7 @@ test('missing anchors never synthesize R:R and valid geometry uses directional d
   assert.equal(assessStudyPlan('long', 100, 90, 120).ratio, 2);
   assert.equal(assessStudyPlan('short', 100, 110, 80).ratio, 2);
 });
-import type { LiveCandle, StructurePointMark } from '../types/liveMarking';
+import type { LiveCandle, StructureBoxZone, StructurePointMark } from '../types/liveMarking';
 import { DEFAULT_LIVE_STUDY_SETTINGS, evaluateTimeframeStructure } from './structureEngine';
 import { evaluateSbtStudySignals } from './signalsAndOverlays';
 
@@ -65,4 +65,21 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   assert.equal(selectFreshStudyPlan([pendingTarget], [...bars, departure], departure.closeTime), undefined);
   assert.equal(pendingTarget.tp1Label, 'TP1 pending');
   assert.equal(run([pointTwo, pointThree]).length, 0);
+});
+
+test('native context areas remain visible while waiting and retire on a full fill only at the closed replay cutoff', () => {
+  const box = (kind: StructureBoxZone['kind'], bottom: number, top: number): StructureBoxZone => ({
+    id:kind, kind, scope:'parent', sourceTf:'4h', direction:'bullish', sourcePointLabel:'test',
+    sourceCandleTime:0, sourceCandleIdx:0, revealTime:60, revealIdx:0,
+    bottom, top, endTime:null, endIdx:null, status:'active',
+    rule:{ruleId:'test', lecture:'L04', summary:'fixture',kind:'teacher-rule'}, evidence:[],
+  });
+  const candles: LiveCandle[] = [
+    {openTime:60,closeTime:119,open:110,high:113,low:104,close:112,volume:0,trades:0,isClosed:true},
+    {openTime:120,closeTime:179,open:112,high:113,low:99,close:105,volume:0,trades:0,isClosed:true},
+  ];
+  const structure = {...evaluateTimeframeStructure([], '4h'), boxes:[box('QML',100,105),box('BRK',90,95)]};
+  assert.deepEqual(selectContextAreas(structure,candles,119).map(area=>area.kind),['QML','BRK']);
+  assert.deepEqual(selectContextAreas(structure,candles,179).map(area=>area.kind),['BRK']);
+  assert.deepEqual(selectContextAreas(structure,[candles[0],{...candles[1],isClosed:false}],179).map(area=>area.kind),['QML','BRK']);
 });

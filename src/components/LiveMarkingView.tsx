@@ -735,11 +735,12 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
 
   const primarySignals = signalsByTf[selectedTimeframe] ?? [];
 
-  const planCutoff = effectiveCandlesByTf[selectedTimeframe]?.at(-1)?.openTime ?? 0;
-  const freshPlan = overlays.showSignals && !overlays.step2CheckMode
-    ? selectFreshStudyPlan(primarySignals, effectivePrimaryCandles,
-        effectiveCandlesByTf[selectedTimeframe]?.at(-1)?.isClosed
-          ? effectivePrimaryCandles.at(-1)?.closeTime ?? planCutoff : planCutoff,
+  const lastPlanCandle = effectiveCandlesByTf[selectedTimeframe]?.at(-1);
+  const planCutoff = lastPlanCandle
+    ? lastPlanCandle.isClosed ? lastPlanCandle.closeTime : lastPlanCandle.openTime : 0;
+  const freshPlan = overlays.showSignals && !overlays.step2CheckMode &&
+    appearance.layers.signals.visible && appearance.layers.signals.sources.includes(selectedTimeframe)
+    ? selectFreshStudyPlan(primarySignals, effectivePrimaryCandles, planCutoff,
         parentRegimeStart(primaryStructure, planCutoff))
     : undefined;
 
