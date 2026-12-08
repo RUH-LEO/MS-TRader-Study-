@@ -351,13 +351,13 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
   latestSeriesRef.current=candlesBySeriesKey;
   // Background fetch for enabled Cross-TF overlay sources & Model 6 HTF (`1h`, `4h`, etc.)
   const fetchAuxiliaryTf = useCallback(
-    async (coin: string, tf: LiveTimeframe, signal?: AbortSignal) => {
+    async (coin: string, tf: LiveTimeframe, signal?: AbortSignal, refresh = false) => {
       const cap = capabilitiesByCoin[coin]?.[tf];
       if (!cap || cap.mode === 'unavailable' || !cap.sourceTimeframe) return;
       const key = `${coin}::${tf}`;
-      if ((latestSeriesRef.current[key]?.length ?? 0) >= 120) return;
+      if (!refresh && (latestSeriesRef.current[key]?.length ?? 0) >= 120) return;
 
-      const cached = await loadCachedCandlesFromIndexedDb(coin, tf);
+      const cached = refresh ? null : await loadCachedCandlesFromIndexedDb(coin, tf);
       if (signal?.aborted) return;
       let base: LiveCandle[] = [];
       if (cached && cached.candles.length > 0) {
@@ -372,7 +372,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
             targetTimeframe: tf,
             capability: cap,
             endTimeMs: Date.now(),
-            targetBars: 240,
+            targetBars: refresh ? 4 : 240,
           },
           postHyperliquidInfo,
           Date.now(),
@@ -381,7 +381,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         if (signal?.aborted) return;
         const merged = mergeCandlesByOpenTime(base, res.candles, Date.now());
         updateSeriesCandles(coin, tf, (prev) => mergeCandlesByOpenTime(prev, merged, Date.now()));
-        void saveCachedCandlesToIndexedDb(coin, tf, merged);
+        if (!refresh) void saveCachedCandlesToIndexedDb(coin, tf, merged);
       } catch {
         // Auxiliary background TF fetch failed silently
       }
@@ -403,8 +403,23 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
       void fetchAuxiliaryTf(selectedCoin, tf, controller.signal);
     }
 
-    return () => controller.abort();
+    let refreshing = false;
+    const timer = replayActive ? undefined : window.setInterval(async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        await Promise.all([...neededTfs].filter(tf => tf !== selectedTimeframe)
+          .map(tf => fetchAuxiliaryTf(selectedCoin, tf, controller.signal, true)));
+      } finally {
+        refreshing = false;
+      }
+    }, 30_000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
   }, [
+    replayActive,
     capabilitiesByCoin,
     fetchAuxiliaryTf,
     overlays.crossTfSources,
@@ -630,7 +645,22 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     return map;
   }, [candlesBySeriesKey, replayActive, replayCutoffMs, selectedCoin]);
 
-  const effectivePrimaryCandles = effectiveCandlesByTf[selectedTimeframe] ?? [];
+  const effectivePrimaryCandles = useMemo(
+    () => (effectiveCandlesByTf[selectedTimeframe] ?? []).filter(candle => candle.isClosed),
+    [effectiveCandlesByTf, selectedTimeframe],
+  );
+
+  // The last update often arrives before the interval boundary. Advance its
+  // closed flag on the clock without waiting for a trade in the next interval.
+  useEffect(() => {
+    const forming = rawPrimaryCandles.at(-1);
+    if (!forming || forming.isClosed || wsStatus !== 'live') return;
+    const timer = window.setTimeout(() => {
+      updateSeriesCandles(selectedCoin, selectedTimeframe, previous =>
+        mergeCandlesByOpenTime(previous, [], Date.now()));
+    }, Math.max(0, forming.closeTime + 1 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [rawPrimaryCandles, selectedCoin, selectedTimeframe, updateSeriesCandles, wsStatus]);
 
   // Run Structure Engine cleanly across loaded TFs
   const structuresByTf = useMemo(() => {
@@ -842,7 +872,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     <div ref={panelRef} className={`desk-chart-panel ${maximized?'is-maximized':''} ${fullscreen?'is-fullscreen':''} view-${compact}`}>
       <nav className="desk-bar pane-bar" aria-label="Chart display controls">
         {compact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
-        {compact!=='full' && <span className="quote-readout">{effectivePrimaryCandles.at(-1)?.close.toLocaleString() ?? '—'} · {effectivePrimaryCandles.at(-1)?.isClosed ? 'Closed' : effectivePrimaryCandles.length ? 'Forming' : 'Waiting'}{replayActive?' · Replay':''}</span>}
+        {compact!=='full' && <span className="quote-readout">{(replayActive ? effectivePrimaryCandles.at(-1)?.close : latestCandle?.close)?.toLocaleString() ?? '—'} · {replayActive ? 'Closed' : 'Live price'}{replayActive?' · Replay':''}</span>}
         {compact!=='chart' && <>
           <button onClick={()=>setMaximized(!maximized)} aria-pressed={maximized} title="Maximize chart (M)">{maximized?'Normal':'Maximize'}</button>
           <button onClick={()=>void toggleFullscreen()} title="Fullscreen (F)">{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
@@ -857,6 +887,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
       {compact!=='full' && compactMenu && <div className="desk-bar">
         <label>Timeframe <select value={selectedTimeframe} onChange={e=>setSelectedTimeframe(e.target.value as LiveTimeframe)}>{LIVE_TIMEFRAMES.map(tf=><option key={tf}>{tf}</option>)}</select></label>
         <button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button>
+        <button onClick={()=>setActiveDrawer(d=>d==='study'?'none':'study')}>Study Rules</button>
         <button onClick={()=>{setToolsRequest(n=>n+1);setCompactMenu(false);}}>Drawing tools</button>
         <button onClick={()=>void toggleFullscreen()}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
         <label><input type="checkbox" checked={showTfStrip} onChange={e=>setShowTfStrip(e.target.checked)}/>Timeframe strip</label>
@@ -1414,6 +1445,11 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               })}
             </div>
 
+            <label className="desk-bar">Price and time tick text size
+              <select value={chartSettings.labelScale} onChange={event => setChartSettings(previous => ({...previous, labelScale:event.target.value as ChartLabelScale}))}>
+                {(['XS', 'S', 'M', 'L'] as const).map(size => <option key={size}>{size}</option>)}
+              </select>
+            </label>
             <ChartStyleEditor value={appearance} onChange={setAppearance} onPreset={applyPreset}/>
             <div className="flex flex-wrap items-center gap-2 border-t border-ivory-line/70 pt-2">
               <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-ink">
@@ -1564,7 +1600,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                     }))
                   }
                 />
-                <span>FORMING badge</span>
+                <span>Forming badge (forming candles are hidden)</span>
               </label>
 
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink">
@@ -1609,6 +1645,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
 
       {/* Main Interactive Candlestick & Structure Chart */}
       <LiveCandlestickChart
+        quote={replayActive ? undefined : latestCandle?.close}
+        nextOpenTime={!replayActive && latestCandle && !latestCandle.isClosed ? latestCandle.openTime : undefined}
         coinLabel={activeAsset?.displaySymbol ?? selectedCoin}
         appearance={appearance}
         importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>structuresByTf[tf]?.autoFibs ?? []) : []}

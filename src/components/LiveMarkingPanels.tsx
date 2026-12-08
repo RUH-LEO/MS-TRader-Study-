@@ -189,6 +189,9 @@ export function WhyMarkInspectorPanel({
     title = `Mother Candle (${m.direction.toUpperCase()}) · ${m.status.toUpperCase()}`;
     detailRows = [
       { label: 'Open / High / Low', value: `${formatPrice(m.openPrice)} / ${formatPrice(m.highPrice)} / ${formatPrice(m.lowPrice)}` },
+      { label: 'Box bottom / top', value: m.direction === 'bullish'
+        ? `${formatPrice(m.lowPrice)} wick / ${formatPrice(m.openPrice)} body`
+        : `${formatPrice(m.openPrice)} body / ${formatPrice(m.highPrice)} wick` },
       { label: 'Qualify Boundary', value: formatPrice(m.qualifyBoundaryPrice) },
       { label: 'Cancel Boundary', value: formatPrice(m.cancelBoundaryPrice) },
       { label: 'Mother Time', value: formatUtc(m.openTime) },
@@ -207,7 +210,7 @@ export function WhyMarkInspectorPanel({
       ] : []),
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
-      { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)}` },
+      { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)} (${s.tp2Label})` },
       { label: 'R:R & HTF', value: s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
     ];
   }

@@ -275,6 +275,20 @@ export function evaluateSbtStudySignals(params: {
       if (pending.length) reason = pending.join(' · ');
       else if (geometry.ratio !== null && geometry.ratio < 2) reason = 'Below lecture minimum 1:2 · provisional study only';
     }
+    const confirmationTime = candles[trigger].closeTime + 1;
+    const laterTarget = Number.isFinite(target) && geometry.status !== 'invalid'
+      ? (primary.autoFibs ?? []).flatMap(fib => {
+          if (fib.kind !== 'FIB-06' || fib.status !== 'confirmed' || fib.confirmedTime == null ||
+              fib.confirmedTime > confirmationTime ||
+              fib.direction !== (direction === 'long' ? 'bullish' : 'bearish')) return [];
+          return fib.levels.flatMap(level => {
+            if (!(direction === 'long' ? level.price > target : level.price < target)) return [];
+            const zone = primary.boxes.find(box => box.kind === 'QML' && isZoneAvailable(box, trigger) &&
+              level.price >= box.bottom && level.price <= box.top);
+            return zone ? [{fib, level, zone}] : [];
+          });
+        }).sort((a, b) => Math.abs(a.level.price - target) - Math.abs(b.level.price - target))[0]
+      : undefined;
     const nextOpen = entryIdx > trigger;
     // Keep historical touches on their bar. OHLC cannot identify a precise intrabar fill time.
     signals.push({
@@ -283,7 +297,11 @@ export function evaluateSbtStudySignals(params: {
       triggerCandleTime: candles[trigger].openTime, triggerConfirmedAt: candles[trigger].closeTime + 1,
       entryTiming: nextOpen ? 'next-open' : 'touch',
       entryPrice: entry, entryZone: [area.bottom, area.top], stopLoss: stop, tp1: target, tp1Label: targetLabel,
-      tp2: NaN, tp2Label: 'TP2 pending · later target needs a confirmed anchor', riskReward: null,
+      tp2: laterTarget?.level.price ?? NaN,
+      tp2Label: laterTarget
+        ? `Later target · [${primaryTf}] FIB-06 ${laterTarget.level.ratio} · ${laterTarget.fib.id} overlaps ${laterTarget.zone.id}`
+        : 'TP2 pending · confirmed extension and structure overlap required',
+      riskReward: null,
       planStatus: geometry.status, planReason: reason,
       newsCaution: settings.newsFilterEnabled && isInNewsWindow(bar.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
       rule: {ruleId: 'SBT-' + model, lecture: citation, kind: 'draft', summary: notes},

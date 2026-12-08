@@ -34,6 +34,7 @@ interface Scene {
   slot: number;
   candleWidth: number;
   candles: readonly LiveCandle[];
+  nextOpenTime?: number;
   appearance: ChartAppearance;
   overlays: LiveOverlayVisibility;
   timeframe: LiveTimeframe;
@@ -205,6 +206,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   };
   const intersects = (a: Rect, b: Rect) =>
     a.x1 < b.x2 + 2 && a.x2 + 2 > b.x1 && a.y1 < b.y2 + 2 && a.y2 + 2 > b.y1;
+  const candleClearance = s.candles.map((c, i) => ({
+    x1: (i + 0.5) * s.slot - s.candleWidth / 2,
+    x2: (i + 0.5) * s.slot + s.candleWidth / 2,
+    y1: priceToY(c.high),
+    y2: priceToY(c.low),
+  }));
   function paintLabel(l: Label) {
     const st = appearance.layers[l.layer],
       textSize = clamp(st.textSize + s.fontOffset, 8, 24);
@@ -223,7 +230,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       for (const dx of shifts) {
         const left = clamp(anchor + dx, 2, Math.max(2, (l.edge ? width : width - reserve) - w - 2));
         const candidate = { x1: left, x2: left + w, y1: top, y2: top + h };
-        if (!occupied.some((r) => intersects(r, candidate))) {
+        if (!occupied.some((r) => intersects(r, candidate)) &&
+          !candleClearance.some((r) => intersects(r, candidate))) {
           rect = candidate;
           break;
         }
@@ -332,13 +340,19 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   for (const mc of s.structure?.motherCandles ?? []) {
     if (check || !overlays.showMotherCandles || !plane('mother') || !visibleTime(mc.openTime)) continue;
     const x = timeToX(mc.openTime);
-    queue('mother', () => borderBox('mother', x, Math.min(width, x + s.slot * 5), mc.highPrice, mc.lowPrice));
+    const top = mc.direction === 'bullish' ? mc.openPrice : mc.highPrice;
+    const bottom = mc.direction === 'bullish' ? mc.lowPrice : mc.openPrice;
+    const resolutionBar = mc.evidence.at(-1);
+    const right = mc.resolvedAt == null || !resolutionBar || resolutionBar.openTime > last
+      ? width
+      : Math.min(width, timeToX(resolutionBar.openTime) + s.slot / 2);
+    queue('mother', () => borderBox('mother', x, Math.max(x + 1, right), top, bottom));
     addLabel({
       id: mc.id,
       layer: 'mother',
       text: 'MC',
       x,
-      y: priceToY(mc.highPrice),
+      y: priceToY(top),
       target: { kind: 'mother', item: mc },
       status: mc.status,
     });
@@ -460,7 +474,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         addLabel({
           id: 'swing-' + p.id,
           layer: key,
-          text: `${scope === 'parent' ? 'Swing' : 'Local'} ${high ? 'SELL ▼' : 'BUY ▲'}`,
+          text: `${scope === 'parent' ? 'S' : 'L'}.${high ? 'SELL' : 'BUY'}`,
           x: timeToX(p.extremeTime),
           y: priceToY(p.price),
           high,
@@ -592,14 +606,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           plane('imports', p.timeframe),
       ),
     ];
+    const signalInView = (time: number) => visibleTime(time) || time === s.nextOpenTime;
     for (const sig of all) {
-      if (!plane('signals', sig.timeframe) || !visibleTime(sig.time)) continue;
+      if (!plane('signals', sig.timeframe) || !signalInView(sig.time)) continue;
       const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time),
         up = sig.direction === 'long';
       addLabel({
         id: sig.id,
         layer: 'signals',
-        text: `[${sig.timeframe}] ${sig.model} ${sig.planStatus?.toUpperCase() ?? (up ? 'Study Long' : 'Study Short')}`,
+        text: `[${sig.timeframe}] ${sig.model} ${up ? 'BUY' : 'SELL'}${sig.planStatus ? ' · ' + sig.planStatus.toUpperCase() : ''}`,
         x: timeToX(sig.time),
         y: priceToY(candle ? (up ? candle.low : candle.high) : sig.entryPrice),
         high: !up,
@@ -613,11 +628,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         target: { kind: 'signal', item: sig },
       });
     }
-    const selected = all.find((p) => p.id === s.selectedId && p.time <= last);
+    const selected = all.find((p) => p.id === s.selectedId && signalInView(p.time));
     const byTf = new Map<LiveTimeframe, StudyTradeSignal>();
     for (const sig of all)
       if (
-        sig.time <= last &&
+        (sig.time <= last || sig.time === s.nextOpenTime) &&
+        eligibleStudyPlanLines(sig).length > 0 &&
         plane('signals', sig.timeframe) &&
         (!byTf.has(sig.timeframe) || byTf.get(sig.timeframe)!.time < sig.time)
       )

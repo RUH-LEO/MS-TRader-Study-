@@ -37,6 +37,8 @@ interface LiveCandlestickChartProps {
   fitRequest?: number;
   toolsRequest?: number;
   coinLabel: string;
+  quote?: number;
+  nextOpenTime?: number;
   timeframe: LiveTimeframe;
   capability: TimeframeCapability;
   candles: LiveCandle[];
@@ -122,6 +124,8 @@ export function LiveCandlestickChart({
   fitRequest = 0,
   toolsRequest = 0,
   coinLabel,
+  quote,
+  nextOpenTime,
   timeframe,
   capability,
   candles,
@@ -371,7 +375,7 @@ export function LiveCandlestickChart({
 
     const timeToXCenter = (timeMs: number) => {
       if (timeMs < firstVisTime) return 0;
-      if (timeMs > lastVisTime) return plotWidth;
+      if (timeMs > lastVisTime) return timeMs === nextOpenTime && endIdx === total ? Math.min(plotWidth - 3, (count + 0.5) * slotW) : plotWidth;
       return (barAtOrBefore(visibleCandles, timeMs) + 0.5) * slotW;
     };
 
@@ -498,6 +502,7 @@ export function LiveCandlestickChart({
       slot: slotW,
       candleWidth: bodyW,
       candles: visibleCandles,
+      nextOpenTime: endIdx === total ? nextOpenTime : undefined,
       appearance,
       overlays,
       timeframe,
@@ -519,7 +524,8 @@ export function LiveCandlestickChart({
     // Current latest close price dashed line & right-scale pill
     const latest = visibleCandles[visibleCandles.length - 1];
     if (latest) {
-      const yLast = priceToY(latest.close);
+      const quotePrice = !replayActive && Number.isFinite(quote) ? quote! : latest.close;
+      const yLast = priceToY(quotePrice);
       const isBull = latest.close >= latest.open;
       const lineColor = isBull ? appearance.candleUp : appearance.candleDown;
       ctx.save();
@@ -540,7 +546,7 @@ export function LiveCandlestickChart({
       ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPriceSmart(latest.close), plotWidth + 7, tagY);
+      ctx.fillText(formatPriceSmart(quotePrice), plotWidth + 7, tagY);
     }
 
     if (!hoverPos && crosshairTime != null && crosshairTime >= firstVisTime && crosshairTime <= lastVisTime) {
@@ -621,6 +627,11 @@ export function LiveCandlestickChart({
     size.width,
     structure,
     timeframe,
+    quote,
+    nextOpenTime,
+    endIdx,
+    total,
+    replayActive,
     visibleCandles,
   ]);
 
@@ -733,8 +744,8 @@ export function LiveCandlestickChart({
       if (Math.hypot(x - g.startX, y - g.startY) > 3) g.moved = true;
       if (g.moved) {
         if (g.axis && !scaleLocked) {
-          const d = ((y - g.startY) * (g.range.max - g.range.min)) / plotHeight;
-          setManualRange({ min: g.range.min + d, max: g.range.max + d });
+          const factor = Math.exp(clamp((y - g.startY) / 160, -6, 6));
+          setManualRange(zoomPrice(g.range, g.startY / plotHeight, factor));
         } else if (!g.axis)
           pinEnd(
             clamp(
