@@ -285,6 +285,21 @@ export function studyPlanContext(plan: StudyTradeSignal, structures: Partial<Rec
   };
 }
 
+export function selectContextAreas(
+  structure: TimeframeStructureResult | null | undefined, candles: readonly LiveCandle[], cutoff: number,
+): StructureBoxZone[] {
+  const closed = candles.filter(candle => candle.isClosed && candle.closeTime <= cutoff);
+  const last = closed.at(-1);
+  if (!last || !structure) return [];
+  const distance = (box: StructureBoxZone) => Math.max(box.bottom - last.close, last.close - box.top, 0);
+  const areas = structure.boxes.filter(box => box.revealTime <= cutoff &&
+    (box.invalidatedAt == null || box.invalidatedAt > cutoff) &&
+    !closed.some(candle => candle.openTime >= box.revealTime &&
+      (box.direction === 'bullish' ? candle.low <= box.bottom : candle.high >= box.top)))
+    .sort((a,b) => distance(a) - distance(b) || b.revealTime - a.revealTime);
+  return (['QML','BRK'] as const).flatMap(kind => areas.find(area => area.kind === kind) ?? []);
+}
+
 function isZoneAvailable(box: StructureBoxZone, i: number) {
   return box.revealIdx < i && (box.endIdx == null || i < box.endIdx);
 }

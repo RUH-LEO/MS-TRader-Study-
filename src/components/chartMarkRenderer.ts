@@ -5,12 +5,13 @@ import type {
   LiveOverlayVisibility,
   LiveTimeframe,
   StructurePointMark,
+  StructureBoxZone,
   StudyTradeSignal,
   TimeframeStructureResult,
   WhyMarkTarget,
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { eligibleStudyPlanLines, parentRegimeStart, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
 import { fibConfluence, fibLevels, selectFreshAutoFib } from '../utils/autoFibs';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
@@ -37,6 +38,7 @@ interface Scene {
   nextOpenTime?: number;
   seriesCandles?: readonly LiveCandle[];
   projection?: StudyTradeSignal;
+  contextScenario?: StructureBoxZone;
   appearance: ChartAppearance;
   overlays: LiveOverlayVisibility;
   timeframe: LiveTimeframe;
@@ -742,6 +744,29 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           color: st.textColor,
         });
       }
+    }
+  }
+  if (!check && overlays.showSignals) {
+    const areas = selectContextAreas(s.structure, s.seriesCandles ?? s.candles, last + 1);
+    for (const area of areas) {
+      const key = area.kind === 'QML' ? 'qml' : 'breaker';
+      if (!plane(key) || !enabledLayer(key)) continue;
+      const left = Math.max(0, timeToX(area.sourceCandleTime));
+      queue(key, () => borderBox(key, left, width, area.top, area.bottom));
+      addLabel({id:'context-' + area.id, layer:key, edge:true, x:width,
+        y:priceToY((area.top + area.bottom) / 2), target:{kind:'box',item:area},
+        text:`[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope}`});
+    }
+    if (s.contextScenario) {
+      const area = s.contextScenario;
+      const candle = s.candles.at(-1)!;
+      const x = timeToX(candle.openTime);
+      const end = Math.min(width - 3, x + 10 * s.slot);
+      const y = priceToY(clamp(candle.close, area.bottom, area.top));
+      const color = appearance.layers.signals.color;
+      queue('signals', () => line(x, priceToY(candle.close), end, y, color, 1, 'dotted'));
+      addLabel({id:'context-scenario',layer:'signals',edge:true,x:end,
+        y:clamp(y,12,height-12),text:'10-bar context watch · trigger pending',target:{kind:'box',item:area}});
     }
   }
   if (s.projection && !check && overlays.showSignals) {

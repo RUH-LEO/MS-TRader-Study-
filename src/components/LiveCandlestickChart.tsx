@@ -1,4 +1,4 @@
-import { eligibleStudyPlanLines, parentRegimeStart, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
 import { selectFreshAutoFib } from '../utils/autoFibs';
 import {
   type PointerEvent as ReactPointerEvent,
@@ -311,7 +311,13 @@ export function LiveCandlestickChart({
       : selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
   }, [candles,nextOpenTime,showProjection,signals,structure]);
   const projection = endIdx === total && currentPlan && Number.isFinite(currentPlan.tp1) ? currentPlan : undefined;
-  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, projection ? 10 : 0));
+  const contextScenario = showProjection && endIdx === total && !projection
+    ? selectContextAreas(structure, candles, candles.at(-1)?.closeTime ?? 0)
+      .sort((a,b) => {
+        const price = candles.at(-1)!.close;
+        return Math.abs((a.bottom+a.top)/2-price) - Math.abs((b.bottom+b.top)/2-price);
+      })[0] : undefined;
+  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, projection || contextScenario ? 10 : 0));
   const hoveredCandle = useMemo(() => {
     if (!hoverPos || visibleCandles.length === 0) return null;
     if (hoverPos.x < 0 || hoverPos.x > plotWidth) return null;
@@ -517,6 +523,7 @@ export function LiveCandlestickChart({
       candles: visibleCandles,
       seriesCandles: candles,
       projection,
+      contextScenario,
       nextOpenTime: endIdx === total ? nextOpenTime : undefined,
       appearance,
       overlays,
@@ -645,6 +652,7 @@ export function LiveCandlestickChart({
     quote,
     nextOpenTime,
     projection,
+    contextScenario,
     endIdx,
     total,
     replayActive,
