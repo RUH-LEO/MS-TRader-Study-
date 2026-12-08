@@ -24,7 +24,6 @@ import {
   LIVE_TIMEFRAMES,
   type ChartLabelScale,
   type ChartVisualStyle,
-  type DiscoveredAsset,
   type FeedConnectionStatus,
   type LiveCandle,
   type LiveChartSettings,
@@ -35,7 +34,6 @@ import {
   type StudyTradeSignal,
   type TimeframeCapability,
   type TimeframeStructureResult,
-  type WatchlistSlot,
   type WhyMarkTarget,
 } from '../types/liveMarking';
 import type { StudyDeskState } from '../types/study';
@@ -45,11 +43,9 @@ import {
   saveCachedCandlesToIndexedDb,
 } from '../utils/candleCacheDb';
 import {
-  discoverHyperliquidAssets,
   fetchCandleHistoryRange,
   HyperliquidWsClient,
   postHyperliquidInfo,
-  probeTimeframeCapabilities,
 } from '../utils/hyperliquidClient';
 import {
   buildCrossTfOverlays,
@@ -75,7 +71,13 @@ import {
   WhyMarkInspectorPanel,
 } from './LiveMarkingPanels';
 
-interface LiveMarkingViewProps {
+import { ChartStyleEditor, readPanelPreference, savePanelPreference, type Preset } from './ChartStyleEditor';
+import { DEFAULT_APPEARANCE, chartLayers, type ChartAppearance } from './chartAppearance';
+import type { ChartMarkets } from './useChartMarkets';
+import type { ChartPanelBinding } from './ChartWorkspace';
+import { useChartScreen } from './useChartScreen';
+
+export interface LiveMarkingViewProps {
   studyState: StudyDeskState;
   onJumpToRule?: (ruleId: string) => void;
 }
@@ -104,7 +106,7 @@ const DEFAULT_OVERLAY_VISIBILITY: LiveOverlayVisibility = {
   showCrossTfOverlays: true,
   crossTfSources: [...DEFAULT_CROSS_TF_OVERLAY_SOURCES],
   showSignals: true,
-  showFibs: true,
+  showFibs: false,
 };
 
 const FALLBACK_CAPABILITIES: Record<LiveTimeframe, TimeframeCapability> =
@@ -139,21 +141,17 @@ function parseNewsTimestampsInput(input: string): number[] {
     .filter((ms) => Number.isFinite(ms));
 }
 
-export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewProps) {
-  const [discovering, setDiscovering] = useState(true);
-  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-  const [assets, setAssets] = useState<DiscoveredAsset[]>([]);
-  const [watchlist, setWatchlist] = useState<WatchlistSlot[]>([]);
-  const [builderDexNames, setBuilderDexNames] = useState<string[]>([]);
-  const [allMids, setAllMids] = useState<Record<string, number>>({});
-
-  const [selectedCoin, setSelectedCoin] = useState<string>('BTC');
-  const [selectedTimeframe, setSelectedTimeframe] = useState<LiveTimeframe>('15m');
-
-  const [capabilitiesByCoin, setCapabilitiesByCoin] = useState<
-    Record<string, Record<LiveTimeframe, TimeframeCapability>>
-  >({});
-  const [probingCoin, setProbingCoin] = useState<string | null>(null);
+export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: LiveMarkingViewProps & {panel:ChartPanelBinding;markets:ChartMarkets}) {
+  const {panelRef,maximized,setMaximized,fullscreen,toggleFullscreen}=useChartScreen(panel.selected,panel.popped);
+  const [compact,setCompact]=useState<'full'|'slim'|'chart'>(()=>readPanelPreference(panel.index,'compact',panel.index === 0 ? 'full' : 'slim'));
+  const [compactMenu,setCompactMenu]=useState(false);
+  const [showTfStrip,setShowTfStrip]=useState(()=>readPanelPreference(panel.index,'strip',false));
+  const [fitRequest,setFitRequest]=useState(0);
+  const [toolsRequest,setToolsRequest]=useState(0);
+  const [appearance,setAppearance]=useState<ChartAppearance>(()=>readPanelPreference(panel.index,'appearance',DEFAULT_APPEARANCE));
+  const {coin:selectedCoin,timeframe:selectedTimeframe,setCoin:setSelectedCoin,setTimeframe:setSelectedTimeframe}=panel;
+  const {assets,watchlist,allMids,builderDexNames,discovering,discoveryError,runDiscovery,capabilitiesByCoin}=markets;
+  const probingCoin=!capabilitiesByCoin[selectedCoin] && assets.length ? selectedCoin : null;
 
   // Candle storage keyed by `${coin}::${tf}` so switching/cross-TF stays cached in memory too
   const [candlesBySeriesKey, setCandlesBySeriesKey] = useState<
@@ -174,16 +172,33 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
   const [assetSearch, setAssetSearch] = useState('');
   const [activeDrawer, setActiveDrawer] = useState<'none' | 'layers' | 'study' | 'chart'>('none');
 
-  const [chartSettings, setChartSettings] = useState<LiveChartSettings>(DEFAULT_CHART_SETTINGS);
-  const [studySettings, setStudySettings] = useState<LiveStudySettings>(DEFAULT_LIVE_STUDY_SETTINGS);
-  const [overlays, setOverlays] = useState<LiveOverlayVisibility>(DEFAULT_OVERLAY_VISIBILITY);
+  const [chartSettings, setChartSettings] = useState<LiveChartSettings>(()=>readPanelPreference(panel.index,'chart',DEFAULT_CHART_SETTINGS));
+  const [studySettings, setStudySettings] = useState<LiveStudySettings>(()=>{const rules=readPanelPreference(panel.index,'rules',DEFAULT_LIVE_STUDY_SETTINGS); const pips=readPanelPreference(panel.index,'pips','{}'); try {rules.pipSizes={...DEFAULT_LIVE_STUDY_SETTINGS.pipSizes,...JSON.parse(pips)};} catch {rules.pipSizes={};} return rules;});
+  const [overlays, setOverlays] = useState<LiveOverlayVisibility>(()=>readPanelPreference(panel.index,'overlays',DEFAULT_OVERLAY_VISIBILITY));
   const [newsWindowsInput, setNewsWindowsInput] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
 
   // Stage 7: Replay & Inspector state
-  const [replayActive, setReplayActive] = useState(false);
+  const replayActive = panel.replay.active;
   const [replayPlaying, setReplayPlaying] = useState(false);
-  const [replayCutoffMs, setReplayCutoffMs] = useState<number>(0);
+  const replayCutoffMs = panel.replay.cutoff;
+  const setReplayCutoffMs = (cutoff:number) => panel.setReplay({cutoff});
+  useEffect(()=>{
+    savePanelPreference(panel.index,'appearance',appearance);
+    savePanelPreference(panel.index,'chart',chartSettings);
+    savePanelPreference(panel.index,'overlays',overlays);
+    savePanelPreference(panel.index,'rules',studySettings);
+    savePanelPreference(panel.index,'pips',JSON.stringify(studySettings.pipSizes ?? {}));
+    savePanelPreference(panel.index,'compact',compact);
+    savePanelPreference(panel.index,'strip',showTfStrip);
+  },[appearance,chartSettings,overlays,studySettings,compact,showTfStrip,panel.index]);
+  const applyPreset=(preset:Preset)=>{
+    const parent=preset==='Parent only';
+    const full=preset==='Full study';
+    setOverlays(prev=>({...DEFAULT_OVERLAY_VISIBILITY,step2CheckMode:parent,crossTfSources:prev.crossTfSources,
+      showLocalAE:!parent && preset!=='Clean',showHistoricalBoxes:full,showSignals:full,showCrossTfOverlays:full,showFibs:false}));
+    setAppearance(prev=>({...prev,layers:Object.fromEntries(chartLayers.map(k=>[k,{...prev.layers[k],visible:DEFAULT_APPEARANCE.layers[k].visible}])) as ChartAppearance['layers']}));
+  };
   const [selectedMark, setSelectedMark] = useState<WhyMarkTarget | null>(null);
 
   // Stage 5: Non-blocking toast alerts for newly closed live events
@@ -215,100 +230,15 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
         setAssetPickerOpen(false);
       }
     };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
-
-  // Discover all Hyperliquid assets (perp, spot, builder-dex) on mount
-  const runDiscovery = useCallback(async (signal?: AbortSignal) => {
-    setDiscovering(true);
-    setDiscoveryError(null);
-    try {
-      const result = await discoverHyperliquidAssets(postHyperliquidInfo, signal);
-      if (signal?.aborted) return;
-      setAssets(result.assets);
-      setWatchlist(result.watchlist);
-      setBuilderDexNames(result.builderDexNames);
-      setAllMids(result.allMids);
-
-      setSelectedCoin((prev) => {
-        if (result.assets.some((a) => a.coin === prev)) return prev;
-        const btcSlot = result.watchlist.find((w) => w.id === 'BTC' && w.asset);
-        return btcSlot?.asset?.coin ?? result.assets[0]?.coin ?? prev;
-      });
-    } catch (err) {
-      if (signal?.aborted) return;
-      setDiscoveryError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to discover Hyperliquid public markets.',
-      );
-    } finally {
-      if (!signal?.aborted) setDiscovering(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void runDiscovery(controller.signal);
-    return () => controller.abort();
-  }, [runDiscovery]);
-
-  // Periodically refresh allMids live reference prices (every 20s)
-  useEffect(() => {
-    const timer = window.setInterval(async () => {
-      try {
-        const mids = (await postHyperliquidInfo({ type: 'allMids' })) as Record<
-          string,
-          string | number
-        >;
-        if (!mids || typeof mids !== 'object') return;
-        const parsed: Record<string, number> = {};
-        for (const [k, v] of Object.entries(mids)) {
-          const n = Number(v);
-          if (Number.isFinite(n)) parsed[k] = n;
-        }
-        setAllMids((prev) => ({ ...prev, ...parsed }));
-      } catch {
-        // Non-fatal background mid refresh
-      }
-    }, 20_000);
-    return () => window.clearInterval(timer);
-  }, []);
+    const owner=panelRef.current?.ownerDocument ?? document;
+    owner.addEventListener('mousedown',onDocClick);
+    return ()=>owner.removeEventListener('mousedown',onDocClick);
+  },[panel.popped]);
 
   const activeAsset = useMemo(
     () => assets.find((a) => a.coin === selectedCoin) ?? null,
     [assets, selectedCoin],
   );
-
-  // Per-asset capability probe across all 11 timeframes
-  useEffect(() => {
-    if (!selectedCoin || assets.length === 0) return;
-    if (capabilitiesByCoin[selectedCoin]) return;
-
-    const controller = new AbortController();
-    setProbingCoin(selectedCoin);
-    probeTimeframeCapabilities(
-      selectedCoin,
-      postHyperliquidInfo,
-      Date.now(),
-      controller.signal,
-    )
-      .then((capMap) => {
-        if (controller.signal.aborted) return;
-        setCapabilitiesByCoin((prev) => ({
-          ...prev,
-          [selectedCoin]: capMap,
-        }));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setProbingCoin((curr) => (curr === selectedCoin ? null : curr));
-        }
-      });
-
-    return () => controller.abort();
-  }, [assets.length, capabilitiesByCoin, selectedCoin]);
 
   const currentCapabilities =
     capabilitiesByCoin[selectedCoin] ?? FALLBACK_CAPABILITIES;
@@ -324,8 +254,8 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
   useEffect(() => {
     setSelectedMark(null);
     setReplayPlaying(false);
-    setReplayActive(false);
   }, [selectedCoin, selectedTimeframe]);
+  useEffect(()=>{ if(!replayActive || (panel.linkedReplay && !panel.selected)) setReplayPlaying(false); },[replayActive,panel.linkedReplay,panel.selected]);
 
   const updateSeriesCandles = useCallback(
     (coin: string, tf: LiveTimeframe, updater: (prev: LiveCandle[]) => LiveCandle[]) => {
@@ -417,13 +347,15 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
     };
   }, [capabilitiesByCoin, reloadNonce, selectedCoin, selectedTimeframe, updateSeriesCandles]);
 
+  const latestSeriesRef=useRef(candlesBySeriesKey);
+  latestSeriesRef.current=candlesBySeriesKey;
   // Background fetch for enabled Cross-TF overlay sources & Model 6 HTF (`1h`, `4h`, etc.)
   const fetchAuxiliaryTf = useCallback(
     async (coin: string, tf: LiveTimeframe, signal?: AbortSignal) => {
       const cap = capabilitiesByCoin[coin]?.[tf];
       if (!cap || cap.mode === 'unavailable' || !cap.sourceTimeframe) return;
       const key = `${coin}::${tf}`;
-      if (candlesBySeriesKey[key] && candlesBySeriesKey[key].length >= 120) return;
+      if ((latestSeriesRef.current[key]?.length ?? 0) >= 120) return;
 
       const cached = await loadCachedCandlesFromIndexedDb(coin, tf);
       if (signal?.aborted) return;
@@ -454,7 +386,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
         // Auxiliary background TF fetch failed silently
       }
     },
-    [candlesBySeriesKey, capabilitiesByCoin, updateSeriesCandles],
+    [capabilitiesByCoin, updateSeriesCandles],
   );
 
   useEffect(() => {
@@ -504,8 +436,9 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       onError: (msg) => {
         setWsNote(msg);
       },
-      onCandle: (incoming) => {
+      onCandle: (incoming, coin, interval) => {
         const ctx = activeContextRef.current;
+        if (coin !== ctx.coin || interval !== ctx.capability.sourceTimeframe) return;
         if (!ctx.capability || ctx.capability.mode === 'unavailable') return;
         const nowMs = Date.now();
 
@@ -555,7 +488,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
           Date.now(),
         )
           .then((res) => {
-            if (activeContextRef.current.coin !== coin) return;
+            if (activeContextRef.current.coin !== coin || activeContextRef.current.tf !== ctx.tf) return;
             const nowMs = Date.now();
             rawSourceCandlesRef.current = mergeCandlesByOpenTime(
               rawSourceCandlesRef.current,
@@ -650,22 +583,13 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
     [rawPrimaryCandles],
   );
 
-  const toggleReplayMode = useCallback(() => {
-    setReplayActive((prev) => {
-      if (!prev) {
-        const defaultIdx = Math.max(
-          Math.min(closedPrimaryCandles.length - 1, 30),
-          Math.floor(closedPrimaryCandles.length * 0.65),
-        );
-        const target = closedPrimaryCandles[defaultIdx] ?? closedPrimaryCandles[closedPrimaryCandles.length - 1];
-        setReplayCutoffMs(target ? target.closeTime : Date.now());
-        setReplayPlaying(false);
-        return true;
-      }
-      setReplayPlaying(false);
-      return false;
-    });
-  }, [closedPrimaryCandles]);
+  const toggleReplayMode = () => {
+    setReplayPlaying(false);
+    if(replayActive) { panel.setReplay({active:false}); return; }
+    const idx=Math.min(closedPrimaryCandles.length-1,Math.max(30,Math.floor(closedPrimaryCandles.length*0.65)));
+    const target=closedPrimaryCandles[idx];
+    if(target) panel.setReplay({active:true,cutoff:target.closeTime});
+  };
 
   const stepReplayBars = useCallback(
     (delta: number) => {
@@ -673,7 +597,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       let currIdx = closedPrimaryCandles.findIndex((c) => c.closeTime >= replayCutoffMs);
       if (currIdx === -1) currIdx = closedPrimaryCandles.length - 1;
       const nextIdx = Math.max(
-        5,
+        0,
         Math.min(closedPrimaryCandles.length - 1, currIdx + delta),
       );
       setReplayCutoffMs(closedPrimaryCandles[nextIdx].closeTime);
@@ -681,7 +605,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
         setReplayPlaying(false);
       }
     },
-    [closedPrimaryCandles, replayCutoffMs],
+    [closedPrimaryCandles, replayCutoffMs, panel.setReplay],
   );
 
   useEffect(() => {
@@ -759,6 +683,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       if (!series || !structuresByTf[tf]) continue;
       out[tf] = evaluateSbtStudySignals({
         primaryTf: tf,
+        instrument: selectedCoin,
         candles: series,
         structuresByTf,
         settings: studySettings,
@@ -766,7 +691,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       });
     }
     return out;
-  }, [effectiveCandlesByTf, newsWindowsUtc, structuresByTf, studySettings]);
+  }, [effectiveCandlesByTf, newsWindowsUtc, structuresByTf, studySettings, selectedCoin]);
 
   const primarySignals = signalsByTf[selectedTimeframe] ?? [];
 
@@ -873,7 +798,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
     return list.slice(0, 80);
   }, [assetSearch, assets]);
 
-  const activeMidPrice =
+  const activeMidPrice = replayActive ? effectivePrimaryCandles.at(-1)?.close :
     allMids[selectedCoin] ??
     activeAsset?.midPrice ??
     effectivePrimaryCandles[effectivePrimaryCandles.length - 1]?.close;
@@ -914,7 +839,29 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
   };
 
   return (
-    <div className="space-y-4">
+    <div ref={panelRef} className={`desk-chart-panel ${maximized?'is-maximized':''} ${fullscreen?'is-fullscreen':''} view-${compact}`}>
+      <nav className="desk-bar pane-bar" aria-label="Chart display controls">
+        {compact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
+        {compact!=='full' && <span className="quote-readout">{effectivePrimaryCandles.at(-1)?.close.toLocaleString() ?? '—'} · {effectivePrimaryCandles.at(-1)?.isClosed ? 'Closed' : effectivePrimaryCandles.length ? 'Forming' : 'Waiting'}{replayActive?' · Replay':''}</span>}
+        {compact!=='chart' && <>
+          <button onClick={()=>setMaximized(!maximized)} aria-pressed={maximized} title="Maximize chart (M)">{maximized?'Normal':'Maximize'}</button>
+          <button onClick={()=>void toggleFullscreen()} title="Fullscreen (F)">{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
+          <button onClick={()=>{setCompact(compact==='full'?'slim':'chart');setActiveDrawer('none');setCompactMenu(false);}}>{compact==='full'?'Hide controls':'Chart only'}</button>
+          <button className="pop-chart" onClick={panel.popOut}>{panel.popped?'Dock chart':'Pop out'}</button>
+        </>}
+        {compact!=='full' && <><button onClick={()=>{setCompact('full');setCompactMenu(false);}}>Restore controls</button>
+          <button onClick={()=>setCompactMenu(v=>!v)} aria-expanded={compactMenu}>Menu</button></>}
+        {compact==='slim' && <><button onClick={toggleReplayMode}>{replayActive?'Exit replay':'Replay'}</button>
+          <button onClick={()=>setFitRequest(n=>n+1)}>Fit price</button><button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button></>}
+      </nav>
+      {compact!=='full' && compactMenu && <div className="desk-bar">
+        <label>Timeframe <select value={selectedTimeframe} onChange={e=>setSelectedTimeframe(e.target.value as LiveTimeframe)}>{LIVE_TIMEFRAMES.map(tf=><option key={tf}>{tf}</option>)}</select></label>
+        <button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button>
+        <button onClick={()=>{setToolsRequest(n=>n+1);setCompactMenu(false);}}>Drawing tools</button>
+        <button onClick={()=>void toggleFullscreen()}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
+        <label><input type="checkbox" checked={showTfStrip} onChange={e=>setShowTfStrip(e.target.checked)}/>Timeframe strip</label>
+      </div>}
+      {compact==='slim' && showTfStrip && <div className="desk-bar">{LIVE_TIMEFRAMES.map(tf=><button key={tf} aria-pressed={selectedTimeframe===tf} onClick={()=>setSelectedTimeframe(tf)}>{tf}</button>)}</div>}
       {/* Non-blocking Live Toast Alerts Stack */}
       {toasts.length > 0 && (
         <div
@@ -960,7 +907,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       {/* Hard Limit §0 Fixed Read-Only Banner */}
       <div
         role="status"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber/35 bg-amber-soft px-4 py-2.5 text-xs text-ink"
+        className="desk-regular flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber/35 bg-amber-soft px-4 py-2.5 text-xs text-ink"
       >
         <div className="flex items-center gap-2 font-semibold">
           <ShieldCheck className="h-4 w-4 shrink-0 text-amber" aria-hidden="true" />
@@ -990,7 +937,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       </div>
 
       {/* Market, Timeframe, Layers, Study Rules & Replay Control Strip */}
-      <div className="rounded-lg border border-ivory-line bg-white p-3.5 space-y-3">
+      <div className={`desk-main-controls rounded-lg border border-ivory-line bg-white p-3.5 space-y-3 ${activeDrawer!=='none'?'has-drawer':''}`}>
         {/* Row 1: Watchlist + Dynamic Search + Stream + Drawers */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -1161,7 +1108,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-ink">
-                    Mid{' '}
+                    {replayActive ? 'Replay close' : 'Mid'}{' '}
                     <strong>
                       {activeMidPrice.toLocaleString('en-US', {
                         maximumFractionDigits: activeMidPrice >= 100 ? 2 : 4,
@@ -1393,7 +1340,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
               </button>
               <input
                 type="range"
-                min={Math.min(5, Math.max(0, closedPrimaryCandles.length - 1))}
+                min={0}
                 max={Math.max(0, closedPrimaryCandles.length - 1)}
                 value={replayBarIndex}
                 onChange={(e) => {
@@ -1407,7 +1354,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
               <button
                 type="button"
                 onClick={() => {
-                  setReplayActive(false);
+                  panel.setReplay({active:false});
                   setReplayPlaying(false);
                 }}
                 className="inline-flex items-center gap-1 rounded border border-teal bg-white px-2 py-1 text-[11px] font-semibold text-teal hover:bg-teal-soft"
@@ -1421,7 +1368,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
 
         {/* Drawer: Structure Layers & Cross-TF Source Tags */}
         {activeDrawer === 'layers' && (
-          <div className="border-t border-ivory-line pt-3 text-xs space-y-2.5">
+          <div data-desk-drawer className="border-t border-ivory-line pt-3 text-xs space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-ink">
                 Structure &amp; Overlay Layers
@@ -1467,6 +1414,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
               })}
             </div>
 
+            <ChartStyleEditor value={appearance} onChange={setAppearance} onPreset={applyPreset}/>
             <div className="flex flex-wrap items-center gap-2 border-t border-ivory-line/70 pt-2">
               <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-ink">
                 <input
@@ -1481,7 +1429,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
                 />
                 <span>Cross-TF Overlays:</span>
               </label>
-              {(['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as LiveTimeframe[]).map((tf) => {
+              {LIVE_TIMEFRAMES.map((tf) => {
                 const enabled = overlays.crossTfSources.includes(tf);
                 const isSameAsPrimary = tf === selectedTimeframe;
                 return (
@@ -1507,7 +1455,13 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
         )}
 
         {/* Drawer: Open-Question & Study Rule Settings */}
-        {activeDrawer === 'study' && (
+        {activeDrawer === 'study' && (<div data-desk-drawer>
+          <div className="desk-bar"><label>{selectedCoin} pip size · study setting
+            <input type="number" min="0" step="any" placeholder="Set pip size" value={studySettings.pipSizes?.[selectedCoin] ?? ''}
+              onChange={e=>{const value=Number(e.target.value); setStudySettings(old=>{
+                const pipSizes={...old.pipSizes}; if(Number.isFinite(value)&&value>0) pipSizes[selectedCoin]=value;else delete pipSizes[selectedCoin];return {...old,pipSizes};
+              });}}/></label><label>General stop buffer (pips)<select value={studySettings.stopBufferPips ?? 3}
+              onChange={e=>setStudySettings(old=>({...old,stopBufferPips:Number(e.target.value)}))}>{[2,3,4].map(n=><option key={n}>{n}</option>)}</select></label></div>
           <StudySettingsDrawer
             settings={studySettings}
             newsWindowsInput={newsWindowsInput}
@@ -1519,7 +1473,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
               setStudySettings(DEFAULT_LIVE_STUDY_SETTINGS);
               setNewsWindowsInput('');
             }}
-          />
+          /></div>
         )}
 
         {/* Drawer: Chart Visual & Alert Preferences */}
@@ -1656,6 +1610,12 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       {/* Main Interactive Candlestick & Structure Chart */}
       <LiveCandlestickChart
         coinLabel={activeAsset?.displaySymbol ?? selectedCoin}
+        appearance={appearance}
+        importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>structuresByTf[tf]?.autoFibs ?? []) : []}
+        importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>signalsByTf[tf] ?? []) : []}
+        onEmptyDoubleClick={()=>void toggleFullscreen()}
+        compact={compact} fitRequest={fitRequest} toolsRequest={toolsRequest}
+        crosshairTime={panel.crosshairTime} onCrosshairTime={panel.onCrosshairTime}
         timeframe={selectedTimeframe}
         capability={activeCapability}
         candles={effectivePrimaryCandles}
@@ -1682,7 +1642,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       )}
 
       {/* Below-chart Workspace Grid: Why-This-Mark Inspector (+ Step 2 Check Summary OR Full Study Signals) */}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="desk-regular grid gap-4 lg:grid-cols-2">
         <WhyMarkInspectorPanel
           selectedMark={selectedMark}
           codebookRules={studyState.rules}
@@ -1771,7 +1731,7 @@ export function LiveMarkingView({ studyState, onJumpToRule }: LiveMarkingViewPro
       </div>
 
       {/* Cross-TF Event Matrix (1m - 1M) — hidden in Step 2 check mode */}
-      {!overlays.step2CheckMode && (
+      {!overlays.step2CheckMode && compact==='full' && !maximized && !fullscreen && (
         <CrossTfMatrixPanel
           selectedTimeframe={selectedTimeframe}
           capabilities={currentCapabilities}

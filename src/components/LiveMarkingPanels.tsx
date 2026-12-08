@@ -95,8 +95,7 @@ export function WhyMarkInspectorPanel({
       : approvalLabel === 'Unresolved' ? '[Unresolved – evidence]' : '[Lecture rule · provisional]';
   const ruleGrade = ['TQ', 'AC', 'DR', 'MC'].includes(rule.grade ?? '') ? rule.grade : 'Unresolved';
 
-  const formatEvidenceCandleLine = (idx: number): string | null => {
-    const ev = evidence[idx];
+  const formatEvidenceCandleLine = (ev: typeof evidence[number] | undefined): string | null => {
     if (!ev) return null;
     return `${formatUtc(ev.openTime)} (${ev.openTime}) · O ${formatPrice(ev.open)} H ${formatPrice(ev.high)} L ${formatPrice(ev.low)} C ${formatPrice(ev.close)}`;
   };
@@ -113,9 +112,9 @@ export function WhyMarkInspectorPanel({
     scopeLabel = p.scope;
     statusLabel = p.status;
     title = `${p.scope === 'parent' ? 'Parent' : 'Local'} Point ${p.label} · ${p.direction.toUpperCase()}`;
-    const srcLine = formatEvidenceCandleLine(0) ?? `${formatUtc(p.extremeTime)} (${p.extremeTime})`;
+    const source = evidence.find(ev => ev.openTime === p.extremeTime);
+    const srcLine = formatEvidenceCandleLine(source) ?? formatUtc(p.extremeTime);
     const confEv = evidence.find((item) => item.openTime === p.confirmCandleOpenTime);
-    const source = evidence[0];
     const confLine =
       p.status === 'developing'
         ? 'Pending RT confirmation'
@@ -125,7 +124,9 @@ export function WhyMarkInspectorPanel({
     detailRows = [
       { label: 'Source TF / Scope', value: `${p.sourceTf} · scope=${p.scope}` },
       { label: 'Status', value: p.status === 'confirmed' ? 'confirmed (body close)' : 'developing (pending RT)' },
-      { label: 'Exact Wick Price', value: formatPrice(p.price) },
+      { label: 'Marked price', value: formatPrice(p.price) },
+      ...(p.rawPrice == null ? [] : [{label: 'Raw wick', value: formatPrice(p.rawPrice)}]),
+      ...(p.scope === 'local' && (p.label === 'D.2' || p.pointKey === 'D') ? [{label:'Evidence note',value:'D-close reference unresolved · short-clip evidence. FU04 16:56–17:35 uses the retracement after C.'}] : []),
       { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
       { label: 'Source Candle (open + OHLC)', value: srcLine },
       { label: 'Confirmation Candle', value: confLine },
@@ -143,9 +144,9 @@ export function WhyMarkInspectorPanel({
     scopeLabel = b.scope;
     statusLabel = b.status;
     title = `${b.kind === 'QML' ? 'QML (Point 1)' : 'Breaker (Point 2)'} Zone · ${b.sourcePointLabel}`;
-    const srcLine = formatEvidenceCandleLine(0) ?? `${formatUtc(b.sourceCandleTime)} (${b.sourceCandleTime})`;
+    const srcLine = formatEvidenceCandleLine(evidence.find(ev => ev.openTime === b.sourceCandleTime)) ?? formatUtc(b.sourceCandleTime);
     const revLine =
-      formatEvidenceCandleLine(1) ?? `${formatUtc(b.revealTime)} (${b.revealTime})`;
+      formatEvidenceCandleLine(evidence.find(ev => ev.closeTime != null && (ev.closeTime + 1 === b.revealTime || ev.closeTime === b.revealTime))) ?? `${formatUtc(b.revealTime)} (${b.revealTime})`;
     detailRows = [
       { label: 'Source TF / Scope', value: `${b.sourceTf} · scope=${b.scope}` },
       { label: 'Status', value: b.status },
@@ -172,7 +173,11 @@ export function WhyMarkInspectorPanel({
     detailRows = [
       { label: 'Source TF / Scope', value: `${e.sourceTf} · scope=${e.scope}` },
       { label: 'Direction', value: e.direction.toUpperCase() },
-      { label: 'Level Price', value: formatPrice(e.price) },
+      { label: 'Break reference price', value: formatPrice(e.price) },
+      ...(e.markedReferencePrice == null ? [] : [{label: 'Filtered mark', value: formatPrice(e.markedReferencePrice)}]),
+      ...(e.referenceTime == null ? [] : [{label: 'Reference candle opens', value: formatUtc(e.referenceTime)}]),
+      ...(e.confirmationTime == null ? [] : [{label: 'Confirmation candle closes', value: formatUtc(e.confirmationTime)}]),
+      ...(e.kind === 'HANDOFF' ? [{label:'Evidence note',value:'D-close reference unresolved · short-clip evidence.'}] : []),
       { label: 'Triggered At', value: formatUtc(e.time) },
       ...(e.firstCloseTime ? [{ label: '1st Close Time', value: formatUtc(e.firstCloseTime) }] : []),
     ];
@@ -195,6 +200,11 @@ export function WhyMarkInspectorPanel({
     statusLabel = 'study';
     title = `${s.modelTitle} (${s.direction.toUpperCase()})`;
     detailRows = [
+      { label: 'Plan evidence', value: s.notes },
+      ...(s.triggerCandleTime != null && s.triggerConfirmedAt != null ? [
+        {label: 'Trigger bar', value: formatUtc(s.triggerCandleTime) + ' · closed ' + formatUtc(s.triggerConfirmedAt)},
+        {label: 'Entry reference', value: s.entryTiming === 'next-open' ? 'Next open ' + formatUtc(s.time) : 'Touch within trigger bar · exact intrabar time unknown'},
+      ] : []),
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
       { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)}` },
@@ -702,44 +712,14 @@ export function StudySettingsDrawer({
           </select>
         </label>
 
-        <label className="space-y-1">
-          <span className="block font-medium text-ink-muted">
-            L17 H1 Level Entry <span className="text-amber">(study setting)</span>
-          </span>
-          <select
-            value={settings.h1LevelEntryRule}
-            onChange={(e) =>
-              onUpdateSettings({
-                h1LevelEntryRule: e.target.value as LiveStudySettings['h1LevelEntryRule'],
-              })
-            }
-            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
-          >
-            <option value="m3-mss">Wait for 5m M3 / MSS confirmation</option>
-            <option value="next-candle">Immediate next candle close</option>
-          </select>
-        </label>
+        <div className="space-y-1 text-xs">
+          <strong>L10 confirmation</strong>
+          <p>At an opposing H4 level, the setup watches for an M5 CHoCH in the H4 direction. Entry then follows the qualifying M5 model.</p>
+          <p>One H4 close beyond the area before CHoCH cancels that pending setup. Two consecutive H4 closes through protected H4 P2 confirm H4 MSS.</p>
+        </div>
 
-        <label className="space-y-1">
-          <span className="block font-medium text-ink-muted">
-            HTF Bias Cancel Rule <span className="text-amber">(unresolved)</span>
-          </span>
-          <select
-            value={String(settings.htfCancelCloses)}
-            onChange={(e) =>
-              onUpdateSettings({
-                htfCancelCloses: Number(e.target.value) === 2 ? 2 : 1,
-              })
-            }
-            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
-          >
-            <option value="1">1 H4 Close (Study default)</option>
-            <option value="2">2 Consecutive H4 Closes</option>
-          </select>
-        </label>
-
-        <div className="space-y-1">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+        <div className="space-y-1.5">
+        <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
             <input
               type="checkbox"
               checked={settings.wickFilterEnabled}

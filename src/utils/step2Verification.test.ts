@@ -1,8 +1,15 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { WhyMarkInspectorPanel } from '../components/LiveMarkingPanels';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
+import { renderChartMarks } from '../components/chartMarkRenderer';
+import { initialPanelSelections } from './chartPanelSelections';
+import type { LiveOverlayVisibility } from '../types/liveMarking';
 import type { LiveCandle, LiveStudySettings, StructureBoxZone, StructurePointMark } from '../types/liveMarking';
 import {
   computeStructureBoxBounds,
@@ -547,21 +554,43 @@ test('T2-13 Safety grep & T2-14 read-only assets/courseSeed presence check', () 
 test('T2-17 Check mode hides non-parent layers & Why-this-mark fields populated for all 5 objects', () => {
   const liveViewSrc = readFileSync(resolve(process.cwd(), 'src/components/LiveMarkingView.tsx'), 'utf8');
   assert.match(liveViewSrc, /step2CheckMode:\s*true/);
-  assert.match(liveViewSrc, /useState<string>\('BTC'\)/);
-  assert.match(liveViewSrc, /useState<LiveTimeframe>\('15m'\)/);
-
-  const chartSrc = readFileSync(resolve(process.cwd(), 'src/components/LiveCandlestickChart.tsx'), 'utf8');
-  assert.match(chartSrc, /!isCheckMode && overlays\.showFibs/);
-  assert.match(chartSrc, /!isCheckMode && overlays\.showCrossTfOverlays/);
-  assert.match(chartSrc, /!isCheckMode && overlays\.showMotherCandles/);
-  assert.match(chartSrc, /if \(isCheckMode\) return;/); // drawEvent gated
-  assert.match(chartSrc, /!isCheckMode && overlays\.showLocalAE/);
-  assert.match(chartSrc, /!isCheckMode && overlays\.showSignals/);
-  assert.match(chartSrc, /if \(isCheckMode && \(pt\.scope !== 'parent' \|\| !STEP2_POINT_KEYS\.has\(pt\.pointKey\)\)\) continue;/);
-  assert.match(chartSrc, /if \(isCheckMode && box\.scope !== 'parent'\) return;/);
+  assert.equal(initialPanelSelections()[0].coin, 'BTC');
+  assert.equal(initialPanelSelections()[0].tf, '15m');
 
   // Verify Why-this-mark fields on all 5 objects in Fixture A
   const res = evaluateTimeframeStructure(fixtureA, '15m', PINNED_FIXTURE_A_SETTINGS);
+  const texts: string[] = [];
+  const ctx = new Proxy({}, {
+    get: (_, key) => key === 'measureText' ? (text: string) => ({ width: text.length * 5 })
+      : key === 'fillText' ? (text: string) => texts.push(text) : () => undefined,
+    set: () => true,
+  }) as CanvasRenderingContext2D;
+  const overlays: LiveOverlayVisibility = {
+    step2CheckMode: true, showParent123: true, showLocalAE: true,
+    showQmlBoxes: true, showBreakerBoxes: true, showHistoricalBoxes: true, showBos: true,
+    showMss: true, showSweepsAndFailedMss: true, showMotherCandles: true,
+    showCrossTfOverlays: true, crossTfSources: ['1m'], showSignals: true, showFibs: true,
+  };
+  const localPoint = { ...res.points[0], scope: 'local' as const, label: 'D.2', id: 'local-test' };
+  const event = {
+    id: 'event-test', kind: 'BOS' as const, scope: 'parent' as const, sourceTf: '15m' as const,
+    direction: 'bullish' as const, label: 'Test BOS', time: fixtureA[8].openTime, price: 103,
+    candleIdx: 8, rule: localPoint.rule, evidence: [],
+  };
+  const hits = renderChartMarks({
+    ctx, width: 1800, height: 480, slot: 50, candleWidth: 20, candles: fixtureA, timeframe: '15m',
+    appearance: { ...DEFAULT_APPEARANCE, swingMode: 'detailed' }, overlays,
+    structure: { ...res, points: [...res.points, localPoint], events: [...res.events, event],
+      boxes: [...res.boxes, { ...res.boxes[0], id: 'local-box', scope: 'local' }] },
+    signals: [], importedPlans: [], imports: [{...event, sourceTf: '1m', category: 'event'}], selectedId: null,
+    priceToY: price => 250 - (price - 100) * 5, timeToX: time => 30 + (time - BASE_T) / STEP_15M * 40,
+    formatPrice: String, drawCandles: () => {}, fontOffset: 0,
+  });
+  assert.ok(hits.some(h => h.target?.kind === 'point' && h.target.item.scope === 'parent'));
+  assert.ok(hits.some(h => h.target?.kind === 'box' && h.target.item.scope === 'parent'));
+  assert.ok(hits.every(h => h.target?.kind === 'point' && h.target.item.scope === 'parent'
+    || h.target?.kind === 'box' && h.target.item.scope === 'parent'));
+  assert.ok(texts.every(label => !/BOS|Waiting for Fib|D\.2|Sweep|Swing (?:BUY|SELL)|Study (?:Long|Short)|MC|imports/.test(label)));
   const p1 = res.points.find((p) => p.scope === 'parent' && p.pointKey === '1');
   const p2 = res.points.find((p) => p.scope === 'parent' && p.pointKey === '2');
   const p3 = res.points.find((p) => p.scope === 'parent' && p.pointKey === '3');
@@ -631,6 +660,12 @@ test('Frozen BTC 15m window: SHA-256 integrity, determinism, and zero-repaint re
     Date.parse('2026-12-03T13:00:00Z'), Date.parse('2026-12-03T14:15:00Z'), Date.parse('2026-12-03T17:00:00Z'),
   ]);
   assert.deepEqual([qml.bottom, qml.top, brk.bottom, brk.top], [52482, 52975, 50939, 51278]);
+  // The P2 evidence list also contains P1. Its source row must use the P2 candle.
+  const inspector = renderToStaticMarkup(createElement(WhyMarkInspectorPanel, {
+    selectedMark: {kind:'point',item:p2}, codebookRules:[], onClearSelection:()=>{},
+  }));
+  assert.match(inspector, /Source Candle \(open \+ OHLC\)<\/span><span[^>]*>2026-12-03 12:15 UTC/);
+  assert.match(inspector, /P2 candle colour edge case/);
   assert.deepEqual([qml.endTime, brk.endTime], [
     Date.parse('2026-12-03T18:00:00Z'), Date.parse('2026-12-04T07:45:00Z'),
   ]);
@@ -669,6 +704,33 @@ test('Frozen BTC 15m window: SHA-256 integrity, determinism, and zero-repaint re
       } else {
         seenBoxes.set(bx.id, structuredClone(bx));
       }
+    }
+  }
+});
+
+
+test('F1–F6 · raw continuation, eligible developing Fib, RT freeze and fresh-zone confluence', async () => {
+  const { fibLevels, fibConfluence } = await import('./autoFibs');
+  const anchors = [{ time: 0, price: 100 }, { time: 1, price: 125 }];
+  assert.deepEqual(fibLevels(anchors, [.236,.382,.5,.618]).map(l => l.price), [119.1,115.45,112.5,109.55]);
+  const bars = [...fixtureA,
+    cndl(20,117.5,128,116.5,127), cndl(21,127,129,126,128),
+    cndl(22,128,128.5,126.5,127), cndl(23,127,127.5,125,125.5)];
+  const run = (k: number) => evaluateTimeframeStructure(bars.slice(0,k+1), '15m', PINNED_FIXTURE_A_SETTINGS);
+  assert.deepEqual(run(19).autoFibs, []);
+  for (const k of [20,21,22,23]) {
+    const res = run(k);
+    const fib = res.autoFibs!.find(f => f.kind === 'FIB-03')!;
+    assert.ok(fib);
+    assert.deepEqual(fib.anchors.map(a => a.price), [116,k === 20 ? 128 : 129]);
+    assert.equal(fib.status,k === 23 ? 'confirmed' : 'developing');
+    const box: StructureBoxZone = { ...res.boxes[0], status:'active', bottom:120, top:121 };
+    assert.deepEqual(fibConfluence([fib],box).map(hit => hit.ratio), k === 23 ? [0.618] : []);
+    assert.deepEqual(fibConfluence([fib],{...box,status:'tested'}),[]);
+    assert.deepEqual(res.autoFibs,run(k).autoFibs);
+    if (k === 23) {
+      assert.equal(fib.confirmedTime, bars[23].closeTime + 1);
+      assert.deepEqual(fib.levels.slice(0,4).map(l => Number(l.price.toFixed(3))), [125.932,124.034,122.5,120.966]);
     }
   }
 });

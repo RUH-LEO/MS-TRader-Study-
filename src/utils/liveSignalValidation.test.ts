@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assessStudyPlan } from './signalsAndOverlays';
+import { assessStudyPlan, eligibleStudyPlanLines } from './signalsAndOverlays';
 
 test('rejects the observed 30m M3 wrong-side stop and its short mirror without R:R', () => {
   assert.deepEqual(assessStudyPlan('long', 45995, 46285.07, 46575.14), {
@@ -37,8 +37,8 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   const pointOne = make('1', 100, 0, 1);
   const pointTwo = make('2', 95, 1, 2);
   const pointThree = make('3', 122, 4, 5);
-  const run = (points: StructurePointMark[]) => evaluateSbtStudySignals({
-    primaryTf: '1m', candles: bars, settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  const run = (points: StructurePointMark[], pip?: number) => evaluateSbtStudySignals({
+    primaryTf: '1m', instrument:'BTC', candles: bars, settings: {...DEFAULT_LIVE_STUDY_SETTINGS, pipSizes:pip ? {BTC:pip} : {}},
     structuresByTf: { '1m': { ...evaluateTimeframeStructure([], '1m'), points } },
   }).filter((candidate) => candidate.model === 'M8');
 
@@ -50,6 +50,13 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   assert.equal(signal.tp1, 122);
   assert.equal(signal.planStatus, 'watch');
   assert.equal(signal.riskReward, null);
+  assert.deepEqual(eligibleStudyPlanLines(signal),[]);
+  assert.match(signal.planReason!, /pip size required/);
+  const [withPip] = run([pointOne,pointTwo,pointThree],.1);
+  assert.equal(withPip.stopLoss, 96.7);
+  assert.deepEqual(eligibleStudyPlanLines(withPip).map(l => l.key),['entry','sl','tp1']);
+  assert.deepEqual(eligibleStudyPlanLines({...withPip,stopLoss:110}),[]);
+  assert.deepEqual(eligibleStudyPlanLines({...withPip,tp2:100}),[]);
   const [pendingTarget] = run([pointOne, pointTwo, { ...pointThree, confirmIdx: 10 }]);
   assert.ok(pendingTarget);
   assert.equal(pendingTarget.tp1Label, 'TP1 pending');

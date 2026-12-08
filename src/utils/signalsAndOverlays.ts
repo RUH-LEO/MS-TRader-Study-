@@ -72,6 +72,7 @@ export function buildCrossTfOverlays(
         id: `XTF-BOX-${box.id}`,
         sourceTf: srcTf,
         category: 'box',
+        chartLayer: box.kind === 'QML' ? 'qml' : 'breaker',
         label: `[${srcTf}] ${box.kind} ${box.sourcePointLabel}`,
         time: box.sourceCandleTime,
         endTime: box.endTime,
@@ -90,7 +91,7 @@ export function buildCrossTfOverlays(
         (e) =>
           e.kind === 'MSS' ||
           e.kind === 'BOS' ||
-          e.kind === 'HANDOFF',
+          e.kind === 'HANDOFF' || e.kind === 'SWEEP' || e.kind === 'FAILED_MSS',
       )
       .slice(-5);
 
@@ -99,6 +100,7 @@ export function buildCrossTfOverlays(
         id: `XTF-EVT-${evt.id}`,
         sourceTf: srcTf,
         category: 'event',
+        chartLayer: evt.kind === 'MSS' ? 'mss' : evt.kind === 'SWEEP' || evt.kind === 'FAILED_MSS' ? 'sweep' : 'bos',
         label: `[${srcTf}] ${evt.label}`,
         time: evt.time,
         price: evt.price,
@@ -113,12 +115,14 @@ export function buildCrossTfOverlays(
     const recentParentPts = res.points
       .filter((p) => p.scope === 'parent' && p.status === 'confirmed')
       .slice(-4);
-    for (const pt of recentParentPts) {
+    const recentLocalPts = res.points.filter(p => p.scope === 'local' && !(p.pointKey === 'D' && p.label === 'D.2')).slice(-6);
+    for (const pt of [...recentParentPts, ...recentLocalPts]) {
       overlays.push({
         id: `XTF-PT-${pt.id}`,
         sourceTf: srcTf,
         category: 'point',
-        label: `[${srcTf}] P${pt.label}`,
+        chartLayer: pt.scope,
+        label: `[${srcTf}] ${pt.scope === 'parent' ? 'P' : ''}${pt.label}`,
         time: pt.extremeTime,
         price: pt.price,
         direction: pt.direction,
@@ -194,85 +198,6 @@ function isInNewsWindow(
   return newsTimestampsMs.some((t) => Math.abs(candleOpenMs - t) <= halfWindow);
 }
 
-function buildTradeTargets(params: {
-  direction: 'long' | 'short';
-  entry: number;
-  stopLoss: number;
-  primaryStruct: TimeframeStructureResult;
-  h1Struct?: TimeframeStructureResult;
-  h4Struct?: TimeframeStructureResult;
-  settings: LiveStudySettings;
-}): {
-  tp1: number;
-  tp1Label: string;
-  tp2: number;
-  tp2Label: string;
-  rr: number;
-} {
-  const { direction, entry, stopLoss, primaryStruct, h1Struct, h4Struct, settings } =
-    params;
-  const risk = Math.max(entry * 0.001, Math.abs(entry - stopLoss));
-
-  let tp1 =
-    direction === 'long' ? entry + risk * 2 : entry - risk * 2;
-  let tp1Label = '1:2 Structural R:R (L02)';
-
-  if (
-    settings.firstTpRule === 'h4-p3' &&
-    h4Struct?.activeParentP3 &&
-    ((direction === 'long' && h4Struct.activeParentP3 > entry) ||
-      (direction === 'short' && h4Struct.activeParentP3 < entry))
-  ) {
-    tp1 = h4Struct.activeParentP3;
-    tp1Label = 'H4 P3 (L10 default)';
-  } else if (
-    settings.firstTpRule === 'h1-area' &&
-    h1Struct &&
-    h1Struct.boxes.length > 0
-  ) {
-    const oppBox = h1Struct.boxes.find(
-      (b) =>
-        b.status !== 'historical' &&
-        ((direction === 'long' && b.bottom > entry) ||
-          (direction === 'short' && b.top < entry)),
-    );
-    if (oppBox) {
-      tp1 = direction === 'long' ? oppBox.bottom : oppBox.top;
-      tp1Label = 'H1 Opposing Area (study setting)';
-    }
-  } else if (
-    primaryStruct.activeParentP3 &&
-    ((direction === 'long' && primaryStruct.activeParentP3 > entry + risk * 0.5) ||
-      (direction === 'short' && primaryStruct.activeParentP3 < entry - risk * 0.5))
-  ) {
-    tp1 = primaryStruct.activeParentP3;
-    tp1Label = 'Parent P3 External Liquidity';
-  }
-
-  const tp2 =
-    direction === 'long'
-      ? entry + Math.max(risk * 3, Math.abs(tp1 - entry) * 1.414)
-      : entry - Math.max(risk * 3, Math.abs(entry - tp1) * 1.414);
-  const tp2Label = '1.414–1.618 Extension (L15-Q01)';
-
-  const reward = Math.abs(tp1 - entry);
-  const rr = Number((reward / risk).toFixed(2));
-
-  return { tp1, tp1Label, tp2, tp2Label, rr };
-}
-
-function hasCompetingZoneAtPrice(
-  price: number,
-  boxes: readonly StructureBoxZone[],
-  tolerancePct: number = 0.002,
-): boolean {
-  return boxes.some((b) => {
-    if (b.status === 'historical') return false;
-    const pad = price * tolerancePct;
-    return price >= b.bottom - pad && price <= b.top + pad;
-  });
-}
-
 /** Validate direction before computing R:R. Missing evidence is a watch, never a trade. */
 export function assessStudyPlan(
   direction: StudyTradeSignal['direction'],
@@ -280,434 +205,210 @@ export function assessStudyPlan(
   stop: number,
   target: number,
 ) {
-  if (![entry, stop, target].every(Number.isFinite)) {
-    return { status: 'watch' as const, ratio: null, reason: !Number.isFinite(stop)
-      ? 'SL pending · pip size or stop evidence required'
-      : 'TP1 pending · external liquidity evidence required' };
-  }
   const risk = direction === 'long' ? entry - stop : stop - entry;
   const reward = direction === 'long' ? target - entry : entry - target;
   if (risk <= 0 || reward <= 0) {
     return { status: 'invalid' as const, ratio: null, reason: risk <= 0 ? 'Stop is on the wrong side of entry' : 'TP1 is on the wrong side of entry' };
   }
+  if (![entry, stop, target].every(Number.isFinite)) {
+    const reason = !Number.isFinite(entry) ? 'Entry pending · entry anchor required'
+      : !Number.isFinite(stop) ? 'SL pending · pip size or stop evidence required' : 'TP1 pending · target evidence required';
+    return { status: 'watch' as const, ratio: null, reason };
+  }
   return { status: 'watch' as const, ratio: Number((reward / risk).toFixed(2)), reason: 'Provisional · model rule chain requires verification' };
 }
 
-/**
- * Generates read-only STUDY / PAPER signals for Models M1, M2, M3, M4, M5, M7, and M8.
- * Model 6 is strictly Context Only (never emits an entry signal). No Model 9 exists.
- */
+type PlanLine = { key: 'entry' | 'sl' | 'tp1' | 'tp2'; price: number };
+
+/** A provisional card can supply grey levels only when its required anchors are present. */
+export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
+  if (signal.planStatus === 'invalid' || assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).ratio == null) return [];
+  const levels: PlanLine[] = [{key: 'entry', price: signal.entryPrice}, {key: 'sl', price: signal.stopLoss}, {key: 'tp1', price: signal.tp1}];
+  if (Number.isFinite(signal.tp2)) {
+    if (signal.direction === 'long' ? signal.tp2 < signal.tp1 : signal.tp2 > signal.tp1) return [];
+    levels.push({key: 'tp2', price: signal.tp2});
+  }
+  return levels;
+}
+
+function isZoneAvailable(box: StructureBoxZone, i: number) {
+  return box.revealIdx < i && (box.endIdx == null || i < box.endIdx);
+}
+
+type PriceArea = { bottom: number; top: number };
+const inside = (a: PriceArea, b: PriceArea) => a.bottom <= b.top && b.bottom <= a.top;
+const touches = (c: LiveCandle, area: PriceArea) => c.high >= area.bottom && c.low <= area.top;
+
 export function evaluateSbtStudySignals(params: {
   primaryTf: LiveTimeframe;
   candles: readonly LiveCandle[];
   structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>;
   settings: LiveStudySettings;
+  instrument?: string;
   newsWindowsUtc?: readonly number[];
 }): StudyTradeSignal[] {
-  const { primaryTf, candles, structuresByTf, settings, newsWindowsUtc = [] } = params;
+  const { primaryTf, candles, structuresByTf, settings, instrument = '', newsWindowsUtc = [] } = params;
   const primary = structuresByTf[primaryTf];
-  if (!primary) return [];
-
-  const closed = candles.filter((c) => c.isClosed);
-  if (closed.length < 10) return [];
-
-  const h1Struct = structuresByTf['1h'];
-  const h4Struct = structuresByTf['4h'];
-  const htfCtx = evaluateModel6Context(structuresByTf);
+  if (!primary || candles.length < 3) return [];
+  const pip = settings.pipSizes?.[instrument];
+  const knownPip = pip != null && Number.isFinite(pip) && pip > 0;
+  const buffer = Math.min(4, Math.max(2, settings.stopBufferPips ?? 3));
   const signals: StudyTradeSignal[] = [];
-  const dedupe = new Set<string>();
 
-  const pushSignal = (sig: StudyTradeSignal) => {
-    const key = `${sig.model}-${sig.time}`;
-    if (dedupe.has(key)) return;
-    dedupe.add(key);
-    const plan = assessStudyPlan(sig.direction, sig.entryPrice, sig.stopLoss, sig.tp1);
+  const add = (
+    model: StudyTradeSignal['model'], title: string, direction: 'long' | 'short',
+    sourceId: string, trigger: number, entryIdx: number, entry: number, area: PriceArea,
+    stopAnchor: number, target: number, targetLabel: string, evidence: CandleEvidence[], citation: string,
+    notes: string, sweep = false,
+  ) => {
+    const bar = candles[entryIdx];
+    if (!bar || !candles[trigger].isClosed) return;
+    const margin = sweep ? Math.min(3, buffer) : buffer;
+    const stop = knownPip ? stopAnchor + (direction === 'long' ? -1 : 1) * margin * pip : NaN;
+    const geometry = assessStudyPlan(direction, entry, stop, target);
+    let reason = geometry.reason;
+    if (geometry.status !== 'invalid') {
+      const pending = [];
+      if (!knownPip) pending.push('SL pending · pip size required');
+      else if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
+      if (!Number.isFinite(target)) pending.push(targetLabel);
+      if (pending.length) reason = pending.join(' · ');
+      else if (geometry.ratio !== null && geometry.ratio < 2) reason = 'Below lecture minimum 1:2 · provisional study only';
+    }
+    const nextOpen = entryIdx > trigger;
+    // Keep historical touches on their bar. OHLC cannot identify a precise intrabar fill time.
     signals.push({
-      ...sig,
-      planStatus: plan.status,
-      planReason: plan.reason,
-      riskReward: null,
+      id: [primaryTf, model, sourceId, bar.openTime].join('-'), model, modelTitle: title, direction,
+      timeframe: primaryTf, htfContextTf: '4h', time: bar.openTime, candleIdx: entryIdx,
+      triggerCandleTime: candles[trigger].openTime, triggerConfirmedAt: candles[trigger].closeTime + 1,
+      entryTiming: nextOpen ? 'next-open' : 'touch',
+      entryPrice: entry, entryZone: [area.bottom, area.top], stopLoss: stop, tp1: target, tp1Label: targetLabel,
+      tp2: NaN, tp2Label: 'TP2 pending · later target needs a confirmed anchor', riskReward: null,
+      planStatus: geometry.status, planReason: reason,
+      newsCaution: settings.newsFilterEnabled && isInNewsWindow(bar.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
+      rule: {ruleId: 'SBT-' + model, lecture: citation, kind: 'draft', summary: notes},
+      evidence: [...evidence, toEv(nextOpen ? 'Closed test / recovery' : 'Touch and close confirmation', candles[trigger])],
+      notes: notes + ' · ' + (sweep ? 'Sweep stop' : 'General L14 stop') +
+        (knownPip ? ' · ' + margin + ' pips at ' + pip : '') + ' · ' + targetLabel +
+        (nextOpen ? ' · next candle open' : ' · touch time within candle unknown') +
+        ' · provisional pending model and higher-timeframe verification',
     });
   };
 
-  // Helper to check HTF directional alignment (when HTF is non-neutral)
-  const isAlignedWithHtf = (dir: 'long' | 'short'): boolean => {
-    if (htfCtx.direction === 'neutral') return true;
-    return (
-      (dir === 'long' && htfCtx.direction === 'bullish') ||
-      (dir === 'short' && htfCtx.direction === 'bearish')
-    );
-  };
-
-  // 1. M1 (QML Reaction) & M4 (Shallow BOS Retrace 0.236–0.382 into QML/BRK)
   for (const box of primary.boxes) {
-    if (box.status === 'historical') continue;
-    const dir: 'long' | 'short' = box.direction === 'bullish' ? 'long' : 'short';
-    if (!isAlignedWithHtf(dir)) continue;
-
-    // Look for first closed bar after reveal that touches the zone and closes in impulse direction
-    for (let i = box.revealIdx + 1; i < closed.length; i += 1) {
-      const c = closed[i];
-      if (box.endIdx !== null && i > box.endIdx) break;
-      const touches = c.low <= box.top && c.high >= box.bottom;
-      const rejects = dir === 'long' ? c.close > c.open && c.close >= box.bottom : c.close < c.open && c.close <= box.top;
-      if (!touches || !rejects) continue;
-
-      const sl =
-        dir === 'long'
-          ? Math.min(box.bottom, c.low) * 0.9985
-          : Math.max(box.top, c.high) * 1.0015;
-      const targets = buildTradeTargets({
-        direction: dir,
-        entry: c.close,
-        stopLoss: sl,
-        primaryStruct: primary,
-        h1Struct,
-        h4Struct,
-        settings,
-      });
-
-      const isShallowBosZone = box.sourcePointLabel.includes('3·') || box.kind === 'BRK';
-      const model = isShallowBosZone ? 'M4' : 'M1';
-
-      pushSignal({
-        id: `SIG-${model}-${primaryTf}-${c.openTime}`,
-        model,
-        modelTitle:
-          model === 'M1'
-            ? 'Model 1 · QML Reaction'
-            : 'Model 4 · Shallow BOS Continuation',
-        direction: dir,
-        timeframe: primaryTf,
-        htfContextTf: htfCtx.htfTf,
-        time: c.openTime,
-        candleIdx: i,
-        entryPrice: c.close,
-        entryZone: [box.bottom, box.top],
-        stopLoss: sl,
-        tp1: targets.tp1,
-        tp1Label: targets.tp1Label,
-        tp2: targets.tp2,
-        tp2Label: targets.tp2Label,
-        riskReward: targets.rr,
-        newsCaution:
-          settings.newsFilterEnabled &&
-          isInNewsWindow(c.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-        rule: {
-          ruleId: model === 'M1' ? 'SBT-M1' : 'SBT-M4',
-          lecture: model === 'M1' ? 'Part 11 (Draft – audio pending)' : 'Part 12 / L15 0.236–0.382',
-          summary:
-            model === 'M1'
-              ? `Closed candle reacted inside active ${box.scope} ${box.kind} (${box.bottom.toFixed(2)}–${box.top.toFixed(2)}) aligned with ${htfCtx.htfTf}.`
-              : `Shallow continuation reaction at ${box.kind} (${box.sourcePointLabel}) aligned with BOS trend.`,
-          kind: 'draft',
-        },
-        evidence: [
-          ...box.evidence,
-          toEv(`${model} Confirm Candle`, c),
-        ],
-        notes: `${model} paper setup · R:R ${targets.rr}:1 · ${htfCtx.htfTf} context ${htfCtx.direction}.`,
-      });
-      break;
+    const bullish = box.direction === 'bullish';
+    const direction = bullish ? 'long' : 'short';
+    const source = candles[box.sourceCandleIdx];
+    if (!source) continue;
+    const sourcePoint = primary.points.find(p => p.scope === box.scope && p.direction === box.direction &&
+      p.extremeIdx === box.sourceCandleIdx &&
+      (box.kind === 'BRK' ? p.pointKey === '2' : p.pointKey === '1' || p.pointKey.startsWith('3.')));
+    if (!sourcePoint) continue;
+    const third = primary.points.find(p => p.scope === box.scope && p.direction === box.direction &&
+      p.sequenceId === sourcePoint.sequenceId && (p.pointKey === '3' || p.pointKey === 'E') && p.status === 'confirmed' &&
+      p.confirmIdx !== null && p.confirmIdx >= box.revealIdx);
+    const availableFrom = box.revealIdx + 1;
+    let ftr: LiveCandle | undefined;
+    let gap: PriceArea | undefined;
+    let gapStart: LiveCandle | undefined;
+    let orderBlock: LiveCandle | undefined;
+    for (let k = box.sourceCandleIdx; k <= box.revealIdx; k++) {
+      const c = candles[k];
+      const opposite = bullish ? c.close < c.open : c.close > c.open;
+      if (opposite && touches(c, box) && k < box.revealIdx) ftr = c;
+      if (k < 2 || k - 2 < box.sourceCandleIdx) continue;
+      const left = candles[k - 2];
+      const candidate = bullish ? {bottom:left.high, top:c.low} : {bottom:c.high, top:left.low};
+      if (candidate.bottom >= candidate.top) continue;
+      if (inside(candidate, box)) { gap = candidate; gapStart = left; }
+      // A displaced opposite candle and adjacent three-candle imbalance locate a
+      // provisional OB. The course-specific CISD qualification remains on the card.
+      if ((bullish ? left.close < left.open && c.close > left.open : left.close > left.open && c.close < left.open) &&
+          touches(left, box)) orderBlock = left;
+    }
+    const done = new Set<string>();
+    for (let i = availableFrom; i < candles.length && isZoneAvailable(box, i); i++) {
+      const c = candles[i];
+      if (!c.isClosed || !touches(c, box)) continue;
+      const stopBox = primary.boxes.filter(b => b.direction === box.direction && isZoneAvailable(b, i) &&
+        (bullish ? b.bottom < box.top : b.top > box.bottom))
+        .sort((a,b) => bullish ? b.bottom - a.bottom : a.top - b.top)[0];
+      const stop = stopBox ? (bullish ? stopBox.bottom : stopBox.top) : NaN;
+      const targetBar = third?.confirmIdx != null && third.confirmIdx <= i ? candles[third.extremeIdx] : undefined;
+      const target = targetBar?.close ?? NaN;
+      const tpLabel = targetBar ? 'TP1 · P3 source candle close' : 'TP1 pending · P3 confirmation required';
+      const evidence = [toEv('Source zone', source), ...(targetBar ? [toEv('P3 target source', targetBar)] : [])];
+      const touch = (model: StudyTradeSignal['model'], label: string, region: PriceArea, citation: string) => {
+        if (done.has(model) || !touches(c, region)) return;
+        done.add(model);
+        const entry = Math.min(region.top, Math.max(region.bottom, c.open));
+        add(model, label, direction, box.id, i, i, entry, region, stop, target, tpLabel, evidence, citation,
+          'First closed touch of ' + box.scope + ' ' + box.kind + ' · ' + (model === 'M1' ? 'P2' : 'OB + FVG candidate'));
+      };
+      if (box.kind === 'BRK') touch('M1', 'Model 1 · Area 2 first touch', box, 'L06 16:35–23:40');
+      if (orderBlock) touch(box.kind === 'BRK' ? 'M4' : 'M5',
+        box.kind === 'BRK' ? 'Model 4 · OB and FVG at Area 2' : 'Model 5 · OB and FVG at Area 1',
+        {bottom:Math.max(box.bottom, orderBlock.low), top:Math.min(box.top, orderBlock.high)}, 'L12 10:33–19:55');
+      if (box.kind !== 'QML' || !candles[i + 1]) continue;
+      const next = candles[i + 1];
+      if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
+        done.add('M2');
+        add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, next.open, box, stop, target, tpLabel,
+          [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30', 'FTR zone test closed on the qualifying side');
+      }
+      if (gap && gapStart && !done.has('M3')) {
+        const overlap = {bottom:Math.max(box.bottom, gap.bottom), top:Math.min(box.top, gap.top)};
+        if (touches(c,overlap)) {
+          done.add('M3');
+          if (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)
+            add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,next.open,overlap,stop,target,tpLabel,
+              [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53','Closed test of the overlapping FVG and Area 1');
+        }
+      }
     }
   }
 
-  // 2. M2 (MSS 2-Close Confirmation) & M3 (Deep 0.50–0.618 Retrace after MSS)
-  for (const evt of primary.events) {
-    if (evt.kind !== 'MSS') continue;
-    const dir: 'long' | 'short' = evt.direction === 'bullish' ? 'long' : 'short';
-    const c = closed[evt.candleIdx];
-    if (!c) continue;
-
-    // M2 directly on MSS + HTF zone alignment (or study confirmation)
-    const sl =
-      dir === 'long' ? c.low * 0.9975 : c.high * 1.0025;
-    const targets = buildTradeTargets({
-      direction: dir,
-      entry: c.close,
-      stopLoss: sl,
-      primaryStruct: primary,
-      h1Struct,
-      h4Struct,
-      settings,
-    });
-
-    pushSignal({
-      id: `SIG-M2-${primaryTf}-${c.openTime}`,
-      model: 'M2',
-      modelTitle: 'Model 2 · MSS Shift Confirmation',
-      direction: dir,
-      timeframe: primaryTf,
-      htfContextTf: htfCtx.htfTf,
-      time: c.openTime,
-      candleIdx: evt.candleIdx,
-      entryPrice: c.close,
-      entryZone: [Math.min(c.open, c.close), Math.max(c.open, c.close)],
-      stopLoss: sl,
-      tp1: targets.tp1,
-      tp1Label: targets.tp1Label,
-      tp2: targets.tp2,
-      tp2Label: targets.tp2Label,
-      riskReward: targets.rr,
-      newsCaution:
-        settings.newsFilterEnabled &&
-        isInNewsWindow(c.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-      rule: {
-        ruleId: 'SBT-M2',
-        lecture: 'Lecture 10 (02:28) / Part 11',
-        summary: `2 consecutive body closes confirmed ${evt.label} past protected P2 (${evt.price.toFixed(2)}).`,
-        kind: 'teacher-rule',
-      },
-      evidence: evt.evidence,
-      notes: `M2 paper shift · MSS timeframe rule: ${settings.mssTimeframeRule}.`,
-    });
-
-    // M3: Watch up to 16 bars after MSS for deep 0.50–0.618 retracement back toward impulse origin
-    const legAnchor = evt.price;
-    const legExtreme = dir === 'long' ? c.high : c.low;
-    const fib50 = legExtreme - (legExtreme - legAnchor) * 0.5;
-    const fib618 = legExtreme - (legExtreme - legAnchor) * 0.618;
-    const zoneLow = Math.min(fib50, fib618);
-    const zoneHigh = Math.max(fib50, fib618);
-
-    for (let j = evt.candleIdx + 2; j < Math.min(closed.length, evt.candleIdx + 18); j += 1) {
-      const rc = closed[j];
-      const inDeepZone = rc.low <= zoneHigh && rc.high >= zoneLow;
-      const bounce = dir === 'long' ? rc.close > rc.open : rc.close < rc.open;
-      if (!inDeepZone || !bounce) continue;
-
-      const m3Sl =
-        dir === 'long' ? zoneLow * 0.997 : zoneHigh * 1.003;
-      const m3Targets = buildTradeTargets({
-        direction: dir,
-        entry: rc.close,
-        stopLoss: m3Sl,
-        primaryStruct: primary,
-        h1Struct,
-        h4Struct,
-        settings,
-      });
-
-      pushSignal({
-        id: `SIG-M3-${primaryTf}-${rc.openTime}`,
-        model: 'M3',
-        modelTitle: 'Model 3 · Deep Fib (0.50–0.618) Post-MSS',
-        direction: dir,
-        timeframe: primaryTf,
-        htfContextTf: htfCtx.htfTf,
-        time: rc.openTime,
-        candleIdx: j,
-        entryPrice: rc.close,
-        entryZone: [zoneLow, zoneHigh],
-        stopLoss: m3Sl,
-        tp1: m3Targets.tp1,
-        tp1Label: m3Targets.tp1Label,
-        tp2: m3Targets.tp2,
-        tp2Label: m3Targets.tp2Label,
-        riskReward: m3Targets.rr,
-        newsCaution:
-          settings.newsFilterEnabled &&
-          isInNewsWindow(rc.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-        rule: {
-          ruleId: 'SBT-M3',
-          lecture: 'Lecture 15 (13:49) / Part 11',
-          summary: `Deep 0.50–0.618 retracement (${zoneLow.toFixed(2)}–${zoneHigh.toFixed(2)}) after MSS · H1 entry setting: ${settings.h1LevelEntryRule}.`,
-          kind: 'draft',
-        },
-        evidence: [...evt.evidence, toEv('M3 Deep Fib Bounce', rc)],
-        notes: `M3 deep Fib setup (${settings.h1LevelEntryRule}).`,
-      });
-      break;
-    }
-  }
-
-  // 3. M5 (Local A-E Handoff C->1 / D->2 BOS)
-  for (const evt of primary.events) {
-    if (evt.kind !== 'HANDOFF') continue;
-    const c = closed[evt.candleIdx];
-    if (!c) continue;
-    const dir: 'long' | 'short' = evt.direction === 'bullish' ? 'long' : 'short';
-    const sl = dir === 'long' ? c.low * 0.998 : c.high * 1.002;
-    const targets = buildTradeTargets({
-      direction: dir,
-      entry: c.close,
-      stopLoss: sl,
-      primaryStruct: primary,
-      h1Struct,
-      h4Struct,
-      settings,
-    });
-
-    pushSignal({
-      id: `SIG-M5-${primaryTf}-${c.openTime}`,
-      model: 'M5',
-      modelTitle: 'Model 5 · Local A–E Handoff (C→1, D→2)',
-      direction: dir,
-      timeframe: primaryTf,
-      htfContextTf: htfCtx.htfTf,
-      time: c.openTime,
-      candleIdx: evt.candleIdx,
-      entryPrice: c.close,
-      entryZone: [Math.min(c.open, c.close), Math.max(c.open, c.close)],
-      stopLoss: sl,
-      tp1: targets.tp1,
-      tp1Label: targets.tp1Label,
-      tp2: targets.tp2,
-      tp2Label: targets.tp2Label,
-      riskReward: targets.rr,
-      newsCaution:
-        settings.newsFilterEnabled &&
-        isInNewsWindow(c.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-      rule: {
-        ruleId: 'SBT-M5',
-        lecture: 'Lecture 05 / Part 12 (Draft – audio pending)',
-        summary: 'Body close through Wave C promoted C→1 (QML) & D→2 (Breaker) with E? developing.',
-        kind: 'draft',
-      },
-      evidence: evt.evidence,
-      notes: 'M5 handoff setup into Local P3 (E?).',
-    });
-  }
-
-  // 4. M7 (Nested HTF Zone + LTF Confirmation Overlap)
-  const htfBoxes = [
-    ...(h4Struct?.boxes ?? []),
-    ...(h1Struct?.boxes ?? []),
-  ].filter((b) => b.status !== 'historical');
-
-  if (htfBoxes.length > 0) {
-    for (const hBox of htfBoxes) {
-      const nestedLtf = primary.boxes.find(
-        (lBox) =>
-          lBox.status !== 'historical' &&
-          lBox.direction === hBox.direction &&
-          lBox.bottom <= hBox.top &&
-          lBox.top >= hBox.bottom,
-      );
-      if (!nestedLtf) continue;
-      const rc = closed[nestedLtf.revealIdx];
-      if (!rc) continue;
-      const dir: 'long' | 'short' = hBox.direction === 'bullish' ? 'long' : 'short';
-      const sl = dir === 'long' ? hBox.bottom * 0.998 : hBox.top * 1.002;
-      const targets = buildTradeTargets({
-        direction: dir,
-        entry: rc.close,
-        stopLoss: sl,
-        primaryStruct: primary,
-        h1Struct,
-        h4Struct,
-        settings,
-      });
-
-      pushSignal({
-        id: `SIG-M7-${primaryTf}-${rc.openTime}`,
-        model: 'M7',
-        modelTitle: 'Model 7 · Nested HTF + LTF Zone',
-        direction: dir,
-        timeframe: primaryTf,
-        htfContextTf: hBox.sourceTf,
-        time: rc.openTime,
-        candleIdx: nestedLtf.revealIdx,
-        entryPrice: rc.close,
-        entryZone: [
-          Math.max(hBox.bottom, nestedLtf.bottom),
-          Math.min(hBox.top, nestedLtf.top),
-        ],
-        stopLoss: sl,
-        tp1: targets.tp1,
-        tp1Label: targets.tp1Label,
-        tp2: targets.tp2,
-        tp2Label: targets.tp2Label,
-        riskReward: targets.rr,
-        newsCaution:
-          settings.newsFilterEnabled &&
-          isInNewsWindow(rc.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-        rule: {
-          ruleId: 'SBT-M7',
-          lecture: 'Part 13 · Level 2 Nested (Draft – audio pending)',
-          summary: `${primaryTf} ${nestedLtf.kind} (${nestedLtf.sourcePointLabel}) is nested directly inside active ${hBox.sourceTf} ${hBox.kind}.`,
-          kind: 'draft',
-        },
-        evidence: [...hBox.evidence.slice(0, 1), ...nestedLtf.evidence],
-        notes: `M7 nested confluence (${hBox.sourceTf} + ${primaryTf}).`,
-      });
-    }
-  }
-
-  // L13: Level 1 only. A bullish structure's former P1 high can support a buy
-  // on a retest from above; the bearish case mirrors it.
-  const levelOnes = primary.points.filter(
-    (p) => p.scope === 'parent' && p.status === 'confirmed' && p.pointKey === '1',
-  );
-  for (const point of levelOnes) {
+  for (const point of primary.points.filter(p => p.scope === 'parent' && p.status === 'confirmed' && (p.pointKey === '1' || p.pointKey === '2'))) {
+    const isM8 = point.pointKey === '1';
+    const model = isM8 ? 'M8' : 'M7';
     const isLong = point.direction === 'bullish';
-    const direction = isLong ? 'long' : 'short';
-    const level = point.price;
-    const formation = primary.points.find(
-      (p) => p.scope === 'parent' && p.sequenceId === point.sequenceId && p.pointKey === '2',
-    );
+    const formation = primary.points.find(p => p.scope === 'parent' && p.sequenceId === point.sequenceId && p.pointKey === '2');
     if (formation?.confirmIdx == null) continue;
-    const firstCandidate = Math.max(1, formation.confirmIdx + 1);
-    for (let i = firstCandidate; i + 1 < closed.length; i += 1) {
-      const prev = closed[i - 1];
-      const recovery = closed[i];
-      const next = closed[i + 1];
-      const reclaim = isLong ? recovery.close > level : recovery.close < level;
-      const wick = isLong ? recovery.low < level : recovery.high > level;
-      const priorBeyond = i > firstCandidate && (isLong ? prev.close < level : prev.close > level);
-      if (!reclaim || !(wick || priorBeyond)) continue;
-
-      const boxesAtRecovery = primary.boxes.filter((box) =>
-        box.revealIdx <= i && (box.endIdx == null || box.endIdx >= i),
-      ).map((box) => ({ ...box, status: 'active' as const }));
-      if (hasCompetingZoneAtPrice(level, boxesAtRecovery)) continue;
-
-      const external = primary.points.filter((p) =>
-        p.scope === 'parent' && p.status === 'confirmed' && p.pointKey === '3' &&
-        p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i &&
-        (isLong ? p.price > next.open : p.price < next.open),
-      ).sort((a, b) => b.extremeTime - a.extremeTime)[0];
-      const recoveryExtreme = isLong ? recovery.low : recovery.high;
-      const sweep = priorBeyond
-        ? (isLong ? Math.min(prev.low, recoveryExtreme) : Math.max(prev.high, recoveryExtreme))
-        : recoveryExtreme;
-
-      pushSignal({
-        id: `SIG-M8-${primaryTf}-${next.openTime}`,
-        model: 'M8',
-        modelTitle: 'Model 8 · Clean Level 1 Sweep',
-        direction,
-        timeframe: primaryTf,
-        htfContextTf: htfCtx.htfTf,
-        time: next.openTime,
-        candleIdx: i + 1,
-        entryPrice: next.open,
-        entryZone: [Math.min(next.open, sweep), Math.max(next.open, sweep)],
-        stopLoss: NaN,
-        tp1: external?.price ?? NaN,
-        tp1Label: external ? 'External confirmed swing wick · study setting' : 'TP1 pending',
-        tp2: NaN,
-        tp2Label: 'TP2 not set',
-        riskReward: null,
-        newsCaution: settings.newsFilterEnabled &&
-          isInNewsWindow(next.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
-        rule: {
-          ruleId: 'L13-M8',
-          lecture: 'Lecture 13 (35:40–37:19)',
-          summary: 'P1 sweep recovery; entry reference is the next candle open.',
-          kind: 'draft',
-        },
-        evidence: [
-          toEv('Level 1 wick', closed[point.extremeIdx]),
-          ...(priorBeyond ? [toEv('Close beyond P1', prev)] : []),
-          toEv('Recovery close', recovery),
-          ...(external ? [toEv('External target wick', closed[external.extremeIdx])] : []),
-        ],
-        notes: 'Watch only until the model rule chain and instrument pip size are verified.',
-      });
+    const level = point.price;
+    const source = candles[point.extremeIdx];
+    if (!source) continue;
+    let touched = false;
+    for (let i = Math.max(1,formation.confirmIdx+1); i + 1 < candles.length; i++) {
+      const prev = candles[i-1], c = candles[i], next = candles[i+1];
+      if (!c.isClosed) break;
+      const wick = isLong ? c.low < level : c.high > level;
+      const beyond = (price:number) => isLong ? price < level : price > level;
+      if (!isM8 && beyond(prev.close) && beyond(c.close) && i > formation.confirmIdx + 1) break;
+      const priorBeyond = i > formation.confirmIdx + 1 && beyond(prev.close);
+      const reclaim = isLong ? c.close > level : c.close < level;
+      const previouslyTested = touched;
+      touched ||= c.low <= level && c.high >= level;
+      if (!reclaim || !(wick || priorBeyond) || (!isM8 && !previouslyTested && !priorBeyond)) continue;
+      const competing = primary.boxes.some(b => isZoneAvailable(b,i) && (b.touchedAt == null || b.touchedAt >= c.closeTime+1) &&
+        b.sourceCandleIdx !== point.extremeIdx && level >= b.bottom && level <= b.top);
+      if (competing) continue;
+      const sweep = isLong ? Math.min(c.low,priorBeyond ? prev.low : c.low) : Math.max(c.high,priorBeyond ? prev.high : c.high);
+      const candidates = primary.points.filter(p => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' &&
+        p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i);
+      const rawWick = (p: typeof point) => {
+        const ev = p.evidence.find(e => e.openTime === p.extremeTime);
+        return ev ? (isLong ? ev.high : ev.low) : p.price;
+      };
+      const external = isM8 ? candidates.filter(p => isLong ? rawWick(p) > next.open : rawWick(p) < next.open)
+        .sort((a,b) => b.extremeTime-a.extremeTime)[0] : undefined;
+      add(model,isM8 ? 'Model 8 · Clean Level 1 Sweep' : 'Model 7 · Retested Level 2 Sweep',
+        isLong ? 'long':'short',point.id,i,i+1,next.open,{bottom:Math.min(sweep,next.open),top:Math.max(sweep,next.open)},
+        sweep,external ? rawWick(external) : NaN,external ? 'External confirmed swing wick · study setting' : isM8 ? 'TP1 pending' : 'TP1 pending evidence',
+        [toEv('Source '+point.pointKey,source),...(priorBeyond ? [toEv('Initial close beyond',prev)] : []),
+          ...(external ? [toEv('External target '+external.id,candles[external.extremeIdx])] : [])],
+        'L13 28:53–37:30', 'Sweep recovery' + (isM8 && isLong ? ' · bullish TP1 word “excel” interpreted as external in translation' : ''));
       break;
     }
   }
-
-  return signals.sort((a, b) => a.time - b.time);
+  return signals.sort((a,b) => a.time-b.time);
 }

@@ -200,7 +200,7 @@ test('SWEEP vs FAILED_MSS (1 close) vs MSS (2 consecutive closes past protected 
   assert.equal(mssRes.parentDirection, 'bearish');
 });
 
-test('Local A-E tracking & C->1 / D->2 handoff promotes local boxes and emits M5 study signal', () => {
+test('Local A-E handoff promotes local boxes and alone cannot qualify M5', () => {
   const candles: LiveCandle[] = [
     // Parent bullish 1-2-3: P1=105, P2=95, P3=120
     bar(0, 96, 105, 95.5, 104),
@@ -246,13 +246,36 @@ test('Local A-E tracking & C->1 / D->2 handoff promotes local boxes and emits M5
     ),
   );
 
+  const handoff = res.events.find(e => e.kind === 'HANDOFF')!;
+  const localOne = res.points.find(p => p.scope === 'local' && p.pointKey === '1')!;
+  const localTwo = res.points.find(p => p.scope === 'local' && p.pointKey === '2')!;
+  assert.equal(handoff.price,102);
+  assert.equal(handoff.referenceTime,candles[11].openTime);
+  assert.equal(handoff.confirmationTime,candles[16].closeTime+1);
+  assert.deepEqual([localOne.label, localTwo.label, localTwo.extremeIdx], ['C.1','D.2',14]);
+  assert.match(localTwo.rule.summary,/D-close reference unresolved/);
+  const withBreakSpike = candles.map((c,i) => i === 16 ? { ...c, high: 119 } : c);
+  const spiked = evaluateTimeframeStructure(withBreakSpike, '15m');
+  assert.equal(spiked.points.find(p => p.label === 'D.2')?.extremeIdx, 14);
+  assert.ok(res.points.some(p => p.pointKey === 'E?'));
+  assert.ok(!res.points.some(p => p.pointKey === 'E'));
+  const opposingClose = bar(18, 99.8, 105, 99.7, 103);
+  const forming = evaluateTimeframeStructure([...candles,{...opposingClose,isClosed:false}], '15m');
+  assert.equal(forming.points.some(p => p.pointKey === 'E'),false);
+  const confirmed = evaluateTimeframeStructure([...candles,opposingClose], '15m');
+  assert.equal(confirmed.points.find(p => p.pointKey === 'E')?.label, 'E Done');
+  assert.equal(confirmed.points.find(p => p.pointKey === 'E')?.confirmIdx,18);
+  const extension = res.autoFibs?.find(f => f.kind === 'FIB-06');
+  assert.equal(extension?.anchors.length,3);
+  assert.equal(extension?.levels.every(l => l.price < extension.anchors[2].price),true);
+
   const signals = evaluateSbtStudySignals({
     primaryTf: '15m',
     candles,
     structuresByTf: { '15m': res },
     settings: DEFAULT_LIVE_STUDY_SETTINGS,
   });
-  assert.ok(signals.some((s) => s.model === 'M5'));
+  assert.ok(!signals.some(s => s.model === 'M5' && s.time === candles[16].openTime), 'handoff by itself does not qualify an M5 retest');
 });
 
 test('Model 6 is strictly Context-Only and zero-lookahead Replay hides future bars', () => {

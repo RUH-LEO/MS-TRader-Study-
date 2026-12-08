@@ -22,7 +22,7 @@ import { FolderImportModal, type ImportTargetMode } from './components/FolderImp
 import { GlossarySearchView } from './components/GlossarySearchView';
 import { HomeOverview } from './components/HomeOverview';
 import { LectureRail } from './components/LectureRail';
-import { LiveMarkingView } from './components/LiveMarkingView';
+import { ChartWorkspace } from './components/ChartWorkspace';
 import { MarketSessionsView } from './components/MarketSessionsView';
 import { MarkingCheckPanel } from './components/MarkingCheckPanel';
 import { MediaStage } from './components/MediaStage';
@@ -2183,7 +2183,7 @@ export default function App() {
         )}
 
         {currentView === 'live-marking' && (
-          <LiveMarkingView
+          <ChartWorkspace
             studyState={state}
             onJumpToRule={(ruleId) => {
               const targetRule = state.rules.find((r) => r.id === ruleId);

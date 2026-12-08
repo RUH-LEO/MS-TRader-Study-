@@ -96,6 +96,7 @@ export interface RuleAttribution {
 
 export interface CandleEvidence {
   role: string;
+  closeTime?: number;
   openTime: number;
   open: number;
   high: number;
@@ -113,7 +114,7 @@ export interface StructurePointMark {
   sourceTf: LiveTimeframe;
   direction: StructureDirection;
   sequenceId: number;
-  pointKey: '1' | '2' | '3' | '3.1' | '3.2' | '3.3' | '3?' | 'A' | 'B' | 'C' | 'D' | 'E' | 'E?';
+  pointKey: '1' | '2' | '3' | `3.${number}` | '3?' | 'A' | 'B' | 'C' | 'D' | 'E' | 'E?';
   label: string;
   price: number;
   extremeTime: number;
@@ -124,6 +125,7 @@ export interface StructurePointMark {
   status: 'confirmed' | 'developing';
   isDoubleExtreme?: boolean;
   doubleExtremeRefPrice?: number;
+  rawPrice?: number;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
 }
@@ -163,6 +165,10 @@ export interface StructureEventMark {
   time: number;
   candleIdx: number;
   referenceTime?: number;
+  markedReferencePrice?: number;
+  confirmationTime?: number;
+  fibOriginIdx?: number;
+  sequenceId?: number;
   firstCloseTime?: number;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
@@ -197,7 +203,22 @@ export interface LocalWaveState {
   note: string;
 }
 
+export interface AutoFib {
+  id: string;
+  kind: 'FIB-02' | 'FIB-03' | 'FIB-06';
+  sourceTf: LiveTimeframe;
+  scope: StructureScope;
+  direction: StructureDirection;
+  status: 'developing' | 'confirmed';
+  historical: boolean;
+  triggerTime: number;
+  confirmedTime: number | null;
+  anchors: { time: number; price: number }[];
+  levels: { ratio: number; price: number }[];
+}
+
 export interface TimeframeStructureResult {
+  autoFibs?: AutoFib[];
   timeframe: LiveTimeframe;
   candleCount: number;
   closedCandleCount: number;
@@ -239,6 +260,9 @@ export interface StudyTradeSignal {
   time: number;
   candleIdx: number;
   entryPrice: number;
+  triggerCandleTime?: number;
+  triggerConfirmedAt?: number;
+  entryTiming?: 'touch' | 'next-open';
   entryZone: [number, number];
   stopLoss: number;
   tp1: number;
@@ -255,6 +279,7 @@ export interface StudyTradeSignal {
 }
 
 export interface CrossTfOverlayItem {
+  chartLayer?: 'parent' | 'local' | 'bos' | 'mss' | 'choch' | 'sweep' | 'qml' | 'breaker';
   id: string;
   sourceTf: LiveTimeframe;
   category: 'point' | 'box' | 'event';
@@ -278,6 +303,8 @@ export type WhyMarkTarget =
   | { kind: 'mother'; item: MotherCandleBox };
 
 export interface LiveStudySettings {
+  pipSizes?: Record<string, number>;
+  stopBufferPips?: number;
   /** L03 codebook OR rules vs strict 2-candle only (study setting) */
   rtRuleMode: 'codebook-l03' | 'two-candle-only';
   /** OQ-01: Inside Bar Mother Candle opposite cancellation boundary */

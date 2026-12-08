@@ -1,0 +1,180 @@
+.study-workspace {
+  color: var(--color-ink);
+  min-width: 0;
+}
+.desk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.6rem;
+  align-items: center;
+  font-size: 0.75rem;
+}
+.desk-bar :is(button, select),
+.style-editor select,
+.desk-action {
+  border: 1px solid var(--color-ivory-line);
+  border-radius: 4px;
+  background: white;
+  padding: 0.28rem 0.52rem;
+  color: var(--color-ink);
+  cursor: pointer;
+}
+.desk-bar :is(button, select):hover,
+.desk-action:hover {
+  border-color: var(--color-teal);
+}
+.desk-bar button[aria-pressed='true'] {
+  background: var(--color-teal);
+  color: white;
+  border-color: var(--color-teal);
+}
+.desk-bar label,
+.style-fields label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+.desk-bar input,
+.style-fields input {
+  accent-color: var(--color-teal);
+}
+.layout-bar {
+  margin-bottom: 0.65rem;
+}
+.study-layout {
+  display: grid;
+  gap: 0.75rem;
+  align-items: start;
+}
+.study-layout:is(.cols-2, .cols-4) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.study-pane,
+.study-dock,
+.desk-chart-panel {
+  min-width: 0;
+}
+.study-layout:not(.cols-1) .study-pane {
+  border: 1px solid var(--color-ivory-line);
+  border-radius: 8px;
+  padding: 0.4rem;
+}
+.study-layout:not(.cols-1) .study-pane.active {
+  border-color: var(--color-teal);
+}
+.desk-chart-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  background: var(--color-ivory);
+}
+.pane-bar {
+  background: white;
+  border: 1px solid var(--color-ivory-line);
+  border-radius: 6px;
+  padding: 0.4rem 0.55rem;
+}
+.pane-bar strong {
+  margin-right: auto;
+}
+.quote-readout {
+  font: 600 11px var(--font-mono);
+  color: var(--color-teal);
+}
+.style-editor {
+  border-top: 1px solid var(--color-ivory-line);
+  margin-top: 0.6rem;
+  padding: 0.6rem 0;
+  display: grid;
+  gap: 0.6rem;
+}
+.style-editor summary {
+  cursor: pointer;
+  padding: 0.3rem 0;
+  font-weight: 600;
+}
+.style-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.45rem 0.8rem;
+}
+.style-fields label {
+  justify-content: space-between;
+}
+.style-fields input[type='color'] {
+  width: 2.1rem;
+  height: 1.55rem;
+  padding: 0;
+  cursor: pointer;
+}
+.style-fields input[type='range'] {
+  width: 4.2rem;
+}
+.style-fields output {
+  font: 10px var(--font-mono);
+}
+.desk-chart-panel:is(.view-chart, .view-slim) .desk-regular,
+.desk-chart-panel:is(.view-chart, .view-slim) .desk-main-controls:not(.has-drawer),
+.desk-chart-panel:is(.view-chart, .view-slim) .desk-main-controls.has-drawer > :not([data-desk-drawer]) {
+  display: none;
+}
+.desk-chart-panel:is(.is-maximized, .is-fullscreen),
+.study-window .desk-chart-panel {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  padding: 0.45rem;
+  overflow: auto;
+  gap: 0.35rem;
+}
+.desk-chart-panel:is(.is-maximized, .is-fullscreen) {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+}
+.desk-chart-panel:is(.is-maximized, .is-fullscreen) .desk-regular {
+  display: none;
+}
+.desk-chart-panel:is(.is-maximized, .is-fullscreen) .desk-main-controls {
+  max-height: 34vh;
+  flex-shrink: 0;
+  overflow: auto;
+}
+.desk-chart-panel:is(.is-maximized, .is-fullscreen) .study-chart,
+.study-window .study-chart {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 220px;
+  min-height: 0;
+}
+.desk-chart-panel:is(.is-maximized, .is-fullscreen) .study-chart-viewport,
+.study-window .study-chart-viewport {
+  flex: 1;
+  min-height: 170px;
+  height: auto;
+}
+.study-layout:not(.cols-1) .desk-chart-panel:not(.is-maximized, .is-fullscreen) .study-chart-viewport {
+  height: clamp(280px, 44vh, 540px);
+}
+.panel-switch {
+  margin-left: auto;
+}
+@media (max-width: 720px) {
+  .study-layout:is(.cols-2, .cols-4) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .study-layout .study-pane:not(.active) {
+    display: none;
+  }
+  .pop-chart {
+    display: none;
+  }
+  .pane-bar {
+    gap: 0.25rem;
+  }
+  .desk-chart-panel:is(.is-maximized, .is-fullscreen) {
+    padding: env(safe-area-inset-top, 0) env(safe-area-inset-right, 0) env(safe-area-inset-bottom, 0)
+      env(safe-area-inset-left, 0);
+  }
+}

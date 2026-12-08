@@ -1,0 +1,336 @@
+import { useState } from 'react';
+import { LIVE_TIMEFRAMES } from '../types/liveMarking';
+import {
+  DEFAULT_APPEARANCE,
+  chartLayers,
+  type ChartAppearance,
+  type ChartLayer,
+  type LayerAppearance,
+} from './chartAppearance';
+
+const names: Record<ChartLayer, string> = {
+  parent: 'Parent structure',
+  local: 'Local A–E',
+  imports: 'Imported marks',
+  bos: 'BOS',
+  mss: 'MSS',
+  choch: 'CHoCH',
+  sweep: 'Sweep',
+  qml: 'QML zone',
+  breaker: 'Breaker zone',
+  historical: 'Historical zones',
+  fib: 'Auto Fib',
+  swingParent: 'Parent swings',
+  swingLocal: 'Local swings',
+  signals: 'Model entries',
+  entry: 'Entry line',
+  sl: 'Stop loss',
+  tp1: 'TP1',
+  tp2: 'TP2',
+  mother: 'Mother candle',
+};
+type Preset = 'Clean' | 'Structure' | 'Full study' | 'Parent only';
+export type { Preset };
+
+function mergeSaved<T>(defaults: T, stored: unknown): T {
+  if (Array.isArray(defaults))
+    return (
+      Array.isArray(stored) ? stored.filter((x) => ['string', 'number'].includes(typeof x)) : defaults
+    ) as T;
+  if (defaults && typeof defaults === 'object') {
+    const filtered = { ...defaults };
+    if (stored && typeof stored === 'object')
+      for (const key of Object.keys(defaults) as (keyof T)[]) {
+        filtered[key] = mergeSaved(defaults[key], (stored as Partial<T>)[key]);
+      }
+    return filtered;
+  }
+  return (
+    typeof defaults === typeof stored && (typeof stored !== 'number' || Number.isFinite(stored))
+      ? stored
+      : defaults
+  ) as T;
+}
+
+export function readPanelPreference<T>(index: number, name: string, defaults: T): T {
+  try {
+    return mergeSaved(
+      defaults,
+      JSON.parse(localStorage.getItem('ms-study.chart.v1.' + index + '.' + name) || 'null'),
+    );
+  } catch {
+    return defaults;
+  }
+}
+export function savePanelPreference(index: number, name: string, value: unknown) {
+  try {
+    localStorage.setItem('ms-study.chart.v1.' + index + '.' + name, JSON.stringify(value));
+  } catch {
+    /* Storage is optional. */
+  }
+}
+
+export function ChartStyleEditor({
+  value,
+  onChange,
+  onPreset,
+}: {
+  value: ChartAppearance;
+  onChange: (v: ChartAppearance) => void;
+  onPreset: (v: Preset) => void;
+}) {
+  const [layer, setLayer] = useState<ChartLayer>('parent');
+  const current = value.layers[layer];
+  const patch = (s: Partial<LayerAppearance>) =>
+    onChange({ ...value, layers: { ...value.layers, [layer]: { ...current, ...s } } });
+  const isZone = ['qml', 'breaker', 'historical', 'mother'].includes(layer);
+  const fields: [keyof LayerAppearance, string][] = [
+    ['color', 'Line / mark'],
+    ['textColor', 'Text'],
+    ['badgeColor', 'Badge fill'],
+    ['upColor', 'Up / buy'],
+    ['downColor', 'Down / sell'],
+    ['highColor', 'High'],
+    ['lowColor', 'Low'],
+    ...(isZone
+      ? ([
+          ['fill', 'Zone fill'],
+          ['topColor', 'Top edge'],
+          ['bottomColor', 'Bottom edge'],
+        ] as [keyof LayerAppearance, string][])
+      : []),
+  ];
+  return (
+    <section className="style-editor">
+      <div className="desk-bar">
+        <strong>Overlay presets</strong>
+        {(['Clean', 'Structure', 'Full study', 'Parent only'] as Preset[]).map((p) => (
+          <button key={p} onClick={() => onPreset(p)}>
+            {p}
+          </button>
+        ))}
+      </div>
+      <div className="desk-bar">
+        <label>
+          Style layer{' '}
+          <select value={layer} onChange={(e) => setLayer(e.target.value as ChartLayer)}>
+            {chartLayers.map((l) => (
+              <option key={l} value={l}>
+                {names[l]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={current.visible}
+            onChange={(e) => patch({ visible: e.target.checked })}
+          />
+          Visible
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={current.front}
+            onChange={(e) => patch({ front: e.target.checked })}
+          />
+          In front of candles
+        </label>
+        <button onClick={() => patch(DEFAULT_APPEARANCE.layers[layer])}>Reset layer</button>
+      </div>
+      <div className="style-fields">
+        {fields.map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="color"
+              value={String(current[key])}
+              onChange={(e) => patch({ [key]: e.target.value })}
+            />
+          </label>
+        ))}
+        <label>
+          Badge colors
+          <select
+            value={current.badgeMode}
+            onChange={(e) => patch({ badgeMode: e.target.value as LayerAppearance['badgeMode'] })}
+          >
+            {['fixed', 'layer', 'extreme', 'direction', 'timeframe', 'status'].map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        </label>
+        {(
+          [
+            ['badgeOpacity', 'Badge opacity', 0, 1, 0.05],
+            ['textSize', 'Text size', 8, 24, 1],
+            ['width', 'Line width', 1, 5, 0.5],
+            ...(isZone ? [['fillOpacity', 'Zone opacity', 0, 1, 0.05]] : []),
+          ] as [keyof LayerAppearance, string, number, number, number][]
+        ).map(([key, label, min, max, step]) => (
+          <label key={key}>
+            {label}
+            <input
+              type="range"
+              min={min}
+              max={max}
+              step={step}
+              value={Number(current[key])}
+              onChange={(e) => patch({ [key]: Number(e.target.value) })}
+            />
+            <output>{String(current[key])}</output>
+          </label>
+        ))}
+        {(
+          [
+            ['dash', 'Line pattern'],
+            ...(isZone
+              ? [
+                  ['topDash', 'Top edge pattern'],
+                  ['bottomDash', 'Bottom edge pattern'],
+                ]
+              : []),
+          ] as [keyof LayerAppearance, string][]
+        ).map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <select value={String(current[key])} onChange={(e) => patch({ [key]: e.target.value })}>
+              {['solid', 'dashed', 'dotted'].map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+      <details>
+        <summary>Layer timeframes</summary>
+        <div className="desk-bar">
+          {LIVE_TIMEFRAMES.map((tf) => (
+            <label key={tf}>
+              <input
+                type="checkbox"
+                checked={current.sources.includes(tf)}
+                onChange={(e) =>
+                  patch({
+                    sources: e.target.checked
+                      ? [...current.sources, tf]
+                      : current.sources.filter((t) => t !== tf),
+                  })
+                }
+              />
+              {tf}
+            </label>
+          ))}
+        </div>
+      </details>
+      <details>
+        <summary>Candle colors, swing labels and Fibonacci</summary>
+        <div className="style-fields">
+          {(
+            [
+              ['candleUp', 'Bull candle'],
+              ['candleDown', 'Bear candle'],
+              ['background', 'Plot background'],
+              ['grid', 'Grid'],
+              ['fibShallowColor', 'Shallow Fib band'],
+              ['fibDeepColor', 'Deep Fib band'],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key}>
+              {label}
+              <input
+                type="color"
+                value={value[key]}
+                onChange={(e) => onChange({ ...value, [key]: e.target.value })}
+              />
+            </label>
+          ))}
+          <label>
+            Swing labels
+            <select
+              value={value.swingMode}
+              onChange={(e) =>
+                onChange({ ...value, swingMode: e.target.value as ChartAppearance['swingMode'] })
+              }
+            >
+              <option value="off">Off</option>
+              <option value="latest">Latest pair</option>
+              <option value="detailed">Detailed</option>
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={value.fibBands}
+              onChange={(e) => onChange({ ...value, fibBands: e.target.checked })}
+            />
+            Fib bands
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={value.fibShallowBand}
+              onChange={(e) => onChange({ ...value, fibShallowBand: e.target.checked })}
+            />
+            Shallow band
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={value.fibDeepBand}
+              onChange={(e) => onChange({ ...value, fibDeepBand: e.target.checked })}
+            />
+            Deep band
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={value.fibExtend}
+              onChange={(e) => onChange({ ...value, fibExtend: e.target.checked })}
+            />
+            Extend Fib right
+          </label>
+        </div>
+        <div className="desk-bar">
+          {(['FIB-02', 'FIB-03', 'FIB-06'] as const).map((k) => (
+            <label key={k}>
+              <input
+                type="checkbox"
+                checked={value.fibKinds?.includes(k) ?? true}
+                onChange={(e) => {
+                  const kinds = value.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
+                  onChange({
+                    ...value,
+                    fibKinds: e.target.checked ? [...kinds, k] : kinds.filter((a) => a !== k),
+                  });
+                }}
+              />
+              {k}
+            </label>
+          ))}
+        </div>
+        <div className="desk-bar">
+          <strong>Fib levels</strong>
+          {[0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.414, 1.618, 2].map((n) => (
+            <label key={n}>
+              <input
+                type="checkbox"
+                checked={value.fibRatios.includes(n)}
+                onChange={(e) =>
+                  onChange({
+                    ...value,
+                    fibRatios: e.target.checked
+                      ? [...value.fibRatios, n].sort((a, b) => a - b)
+                      : value.fibRatios.filter((r) => r !== n),
+                  })
+                }
+              />
+              {n}
+            </label>
+          ))}
+        </div>
+      </details>
+    </section>
+  );
+}

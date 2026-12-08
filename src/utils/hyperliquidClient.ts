@@ -559,7 +559,7 @@ export async function fetchCandleHistoryRange(
 
 export interface CandleWsHandlers {
   onStatusChange: (status: FeedConnectionStatus) => void;
-  onCandle: (candle: LiveCandle) => void;
+  onCandle: (candle: LiveCandle, coin: string, interval: LiveTimeframe) => void;
   onReconnectGapRefill: (coin: string, interval: LiveTimeframe) => void;
   onError?: (message: string) => void;
 }
@@ -722,8 +722,8 @@ export class HyperliquidWsClient {
           if (row.s && this.coin && row.s !== this.coin) continue;
           if (row.i && this.interval && row.i !== this.interval) continue;
           const candle = parseHyperliquidCandle(row, nowMs);
-          if (candle) {
-            this.handlers.onCandle(candle);
+          if (candle && this.coin && this.interval) {
+            this.handlers.onCandle(candle, this.coin, this.interval);
           }
         }
       } catch {

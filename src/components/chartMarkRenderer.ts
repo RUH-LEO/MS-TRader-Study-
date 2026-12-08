@@ -1,0 +1,658 @@
+import type {
+  AutoFib,
+  CrossTfOverlayItem,
+  LiveCandle,
+  LiveOverlayVisibility,
+  LiveTimeframe,
+  StructurePointMark,
+  StudyTradeSignal,
+  TimeframeStructureResult,
+  WhyMarkTarget,
+} from '../types/liveMarking';
+import { LIVE_TIMEFRAMES } from '../types/liveMarking';
+import { eligibleStudyPlanLines } from '../utils/signalsAndOverlays';
+import { fibConfluence, fibLevels } from '../utils/autoFibs';
+import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
+import { clamp } from './chartNavigation';
+
+interface Rect {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+}
+export interface ChartHit extends Rect {
+  id: string;
+  priority: number;
+  target?: WhyMarkTarget;
+  imports?: CrossTfOverlayItem[];
+}
+interface Scene {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  slot: number;
+  candleWidth: number;
+  candles: readonly LiveCandle[];
+  appearance: ChartAppearance;
+  overlays: LiveOverlayVisibility;
+  timeframe: LiveTimeframe;
+  structure: TimeframeStructureResult | null;
+  imports: CrossTfOverlayItem[];
+  signals: StudyTradeSignal[];
+  importedPlans: StudyTradeSignal[];
+  selectedId: string | null;
+  importedFibs?: AutoFib[];
+  priceToY: (price: number) => number;
+  timeToX: (time: number) => number;
+  formatPrice: (price: number) => string;
+  drawCandles: () => void;
+  fontOffset: number;
+}
+const patterns: Record<LinePattern, number[]> = { solid: [], dashed: [5, 3], dotted: [2, 3] };
+const tfColors = [
+  '#495e96',
+  '#856cad',
+  '#368a87',
+  '#9b6e50',
+  '#915f7b',
+  '#58729a',
+  '#428197',
+  '#786ca0',
+  '#6f885f',
+  '#8b704b',
+  '#797990',
+];
+
+export function displayPointLabels(labels: string[]) {
+  const values = [
+    ...new Set(
+      labels.map((s) =>
+        s
+          .replace(/C(?:→|->|-)1/g, 'C.1')
+          .replace(/D(?:→|->|\+|-)2/g, 'D.2')
+          .replace(/3[·-](\d+)/g, '3.$1'),
+      ),
+    ),
+  ];
+  return values
+    .filter(
+      (s) =>
+        !(s === 'C' && values.includes('C.1')) &&
+        !(s === 'D' && values.includes('D.2')) &&
+        !(s === '3' && values.some((value) => /^3\.\d+$/.test(value))),
+    )
+    .join(' / ');
+}
+function isHighPoint(p: StructurePointMark) {
+  // Local waves follow the engine direction (the orientation of the active count).
+  const isLowForBull =
+    p.scope === 'parent' || ['1', '2'].includes(p.pointKey)
+      ? p.pointKey === '2'
+      : p.pointKey === 'B' || p.pointKey === 'D';
+  return p.direction === 'bullish' ? !isLowForBull : isLowForBull;
+}
+interface Label {
+  id: string;
+  layer: ChartLayer;
+  text: string;
+  x: number;
+  y: number;
+  high?: boolean;
+  tf?: LiveTimeframe;
+  up?: boolean;
+  status?: string;
+  target?: WhyMarkTarget;
+  edge?: boolean;
+  color?: string;
+  imports?: CrossTfOverlayItem[];
+  painted?: boolean;
+}
+export function renderChartMarks(s: Scene): ChartHit[] {
+  const { ctx, priceToY, timeToX, width, height, appearance, overlays } = s;
+  if (!s.candles.length) {
+    s.drawCandles();
+    return [];
+  }
+  const first = s.candles[0].openTime,
+    last = s.candles[s.candles.length - 1].closeTime;
+  const check = overlays.step2CheckMode;
+  const hits: ChartHit[] = [];
+  const occupied: Rect[] = [];
+  const plane = (key: ChartLayer, tf: LiveTimeframe = s.timeframe) =>
+    appearance.layers[key].visible && appearance.layers[key].sources.includes(tf);
+  const enabledLayer = (key: ChartLayer) => {
+    switch (key) {
+      case 'qml':
+        return overlays.showQmlBoxes;
+      case 'breaker':
+        return overlays.showBreakerBoxes;
+      case 'historical':
+        return overlays.showHistoricalBoxes;
+      case 'parent':
+        return overlays.showParent123;
+      case 'local':
+        return overlays.showLocalAE;
+      case 'bos':
+        return overlays.showBos;
+      case 'mss':
+        return overlays.showMss;
+      case 'sweep':
+        return overlays.showSweepsAndFailedMss;
+      default:
+        return true;
+    }
+  };
+  const importedFibs = overlays.showCrossTfOverlays
+    ? (s.importedFibs ?? []).filter(
+        (f) => overlays.crossTfSources.includes(f.sourceTf) && plane('imports', f.sourceTf),
+      )
+    : [];
+  const fibs =
+    !check && overlays.showFibs
+      ? [...(s.structure?.autoFibs ?? []), ...importedFibs].filter(
+          (f) =>
+            plane('fib', f.sourceTf) &&
+            !f.historical &&
+            (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(f.kind) &&
+            f.triggerTime <= last + 1 &&
+            (!f.confirmedTime || f.confirmedTime <= last + 1) &&
+            f.anchors.every((a) => a.time <= last),
+        )
+      : [];
+  const drawQueue: { front: boolean; run: () => void }[] = [];
+  const labels: Label[] = [];
+  const queue = (key: ChartLayer, draw: () => void) =>
+    drawQueue.push({ front: appearance.layers[key].front, run: draw });
+  const visibleTime = (time: number) => time >= first && time <= last;
+  const line = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    color: string,
+    w: number,
+    dash: LinePattern,
+  ) => {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.setLineDash(patterns[dash]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.restore();
+  };
+  const borderBox = (layer: ChartLayer, l: number, r: number, top: number, bottom: number) => {
+    const st = appearance.layers[layer],
+      y1 = priceToY(top),
+      y2 = priceToY(bottom);
+    if (r < l || y2 < 0 || y1 > height) return;
+    ctx.save();
+    ctx.fillStyle = st.fill;
+    ctx.globalAlpha = st.fillOpacity;
+    ctx.fillRect(l, y1, r - l, Math.max(1, y2 - y1));
+    ctx.restore();
+    line(l, y1, r, y1, st.topColor, st.width, st.topDash);
+    line(l, y2, r, y2, st.bottomColor, st.width, st.bottomDash);
+    line(l, y1, l, y2, st.color, st.width, st.dash);
+    line(r, y1, r, y2, st.color, st.width, st.dash);
+  };
+  const addLabel = (label: Label) => {
+    if (label.y < 0 || label.y > height || label.x < 0 || label.x > width) return;
+    labels.push(label);
+  };
+  const intersects = (a: Rect, b: Rect) =>
+    a.x1 < b.x2 + 2 && a.x2 + 2 > b.x1 && a.y1 < b.y2 + 2 && a.y2 + 2 > b.y1;
+  function paintLabel(l: Label) {
+    const st = appearance.layers[l.layer],
+      textSize = clamp(st.textSize + s.fontOffset, 8, 24);
+    ctx.save();
+    ctx.font = `600 ${textSize}px ui-monospace, monospace`;
+    const w = Math.min(width - 4, Math.max(18, ctx.measureText(l.text).width + 8)),
+      h = textSize + 6;
+    const reserve = Math.min(100, Math.max(0, width * 0.16)),
+      anchor = l.edge ? width - 2 - w : clamp(l.x - w / 2, 2, Math.max(2, width - reserve - w));
+    let rect: Rect | undefined;
+    const shifts = l.edge ? [0] : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35];
+    for (let lane = 0; lane < 12 && !rect; lane++) {
+      const distance = (Math.floor(lane / 2) + 1) * (h + 3),
+        sign = (lane % 2 === 0 ? -1 : 1) * (l.high === false ? -1 : 1);
+      const top = clamp(l.y + sign * distance - h / 2, 2, Math.max(2, height - h - 2));
+      for (const dx of shifts) {
+        const left = clamp(anchor + dx, 2, Math.max(2, (l.edge ? width : width - reserve) - w - 2));
+        const candidate = { x1: left, x2: left + w, y1: top, y2: top + h };
+        if (!occupied.some((r) => intersects(r, candidate))) {
+          rect = candidate;
+          break;
+        }
+      }
+    }
+    const selected = s.selectedId === l.id;
+    const ink = l.color ?? st.color;
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.arc(l.x, l.y, selected ? 3 : 2, 0, Math.PI * 2);
+    ctx.fill();
+    if (l.target)
+      hits.push({
+        id: l.id,
+        x1: l.x - 4,
+        x2: l.x + 4,
+        y1: l.y - 4,
+        y2: l.y + 4,
+        priority: 3,
+        target: l.target,
+      });
+    if (!rect) {
+      ctx.restore();
+      return;
+    }
+    occupied.push(rect);
+    line(
+      l.x,
+      l.y,
+      clamp(l.x, rect.x1, rect.x2),
+      clamp(l.y, rect.y1, rect.y2),
+      ink,
+      Math.min(1, st.width),
+      'solid',
+    );
+    let fill = st.badgeColor;
+    if (st.badgeMode === 'layer') fill = st.color;
+    if (st.badgeMode === 'extreme') fill = l.high ? st.highColor : st.lowColor;
+    if (st.badgeMode === 'direction') fill = l.up === false ? st.downColor : st.upColor;
+    if (st.badgeMode === 'timeframe') fill = tfColors[LIVE_TIMEFRAMES.indexOf(l.tf ?? s.timeframe)];
+    if (st.badgeMode === 'status')
+      fill =
+        l.status === 'historical'
+          ? '#4c5563'
+          : l.status === 'developing' || l.status === 'watch'
+            ? '#715e3d'
+            : '#315d54';
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = selected ? 'white' : ink;
+    ctx.lineWidth = selected ? 2 : 1;
+    ctx.beginPath();
+    ctx.roundRect(rect.x1, rect.y1, w, h, 3);
+    ctx.globalAlpha = st.badgeOpacity * (l.status === 'developing' || l.status === 'historical' ? 0.74 : 1);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.stroke();
+    ctx.fillStyle = l.color ?? st.textColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(l.text, rect.x1 + w / 2, rect.y1 + h / 2, w - 5);
+    ctx.restore();
+    if (l.target || l.imports)
+      hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
+  }
+
+  for (const b of s.structure?.boxes ?? []) {
+    const base = b.kind === 'QML' ? 'qml' : 'breaker',
+      key = b.status === 'historical' ? 'historical' : base;
+    if (
+      !plane(key) ||
+      !plane(base) ||
+      (b.kind === 'QML' ? !overlays.showQmlBoxes : !overlays.showBreakerBoxes)
+    )
+      continue;
+    if (
+      (check && b.scope !== 'parent') ||
+      (!check && b.status === 'historical' && !overlays.showHistoricalBoxes)
+    )
+      continue;
+    if (b.sourceCandleTime > last || (b.endTime !== null && b.endTime < first)) continue;
+    const x1 = b.sourceCandleTime < first ? 0 : timeToX(b.sourceCandleTime);
+    const x2 =
+      b.endTime === null || b.endTime > last ? width : Math.min(width, timeToX(b.endTime) + s.slot * 0.35);
+    const y1 = priceToY(b.top),
+      y2 = priceToY(b.bottom);
+    queue(key, () => borderBox(key, x1, x2, b.top, b.bottom));
+    const target: WhyMarkTarget = { kind: 'box', item: b };
+    hits.push({ id: b.id, x1, x2, y1, y2, priority: 1, target });
+    const star = fibConfluence(
+      fibs.filter((f) => f.sourceTf === b.sourceTf),
+      b,
+    ).length
+      ? ' ★'
+      : '';
+    addLabel({
+      id: b.id,
+      layer: key,
+      text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}`,
+      x: Math.min(width, x1 + 2),
+      y: y1,
+      status: b.status,
+      target,
+      up: b.direction === 'bullish',
+    });
+  }
+  for (const mc of s.structure?.motherCandles ?? []) {
+    if (check || !overlays.showMotherCandles || !plane('mother') || !visibleTime(mc.openTime)) continue;
+    const x = timeToX(mc.openTime);
+    queue('mother', () => borderBox('mother', x, Math.min(width, x + s.slot * 5), mc.highPrice, mc.lowPrice));
+    addLabel({
+      id: mc.id,
+      layer: 'mother',
+      text: 'MC',
+      x,
+      y: priceToY(mc.highPrice),
+      target: { kind: 'mother', item: mc },
+      status: mc.status,
+    });
+  }
+  for (const e of s.structure?.events ?? []) {
+    if (check || !visibleTime(e.time)) continue;
+    const key: ChartLayer =
+      e.kind === 'BOS'
+        ? 'bos'
+        : e.kind === 'MSS'
+          ? 'mss'
+          : e.kind === 'SWEEP' || e.kind === 'FAILED_MSS'
+            ? 'sweep'
+            : 'local';
+    if (
+      !plane(key) ||
+      (key === 'bos' && !overlays.showBos) ||
+      (key === 'mss' && !overlays.showMss) ||
+      (key === 'sweep' && !overlays.showSweepsAndFailedMss) ||
+      (key === 'local' && !overlays.showLocalAE)
+    )
+      continue;
+    const x = timeToX(e.time),
+      y = priceToY(e.price),
+      st = appearance.layers[key];
+    queue(key, () =>
+      line(
+        e.referenceTime === undefined ? Math.max(0, x - s.slot * 3) : timeToX(e.referenceTime),
+        y,
+        x,
+        y,
+        st.color,
+        st.width,
+        st.dash,
+      ),
+    );
+    addLabel({
+      id: e.id,
+      layer: key,
+      text: displayPointLabels([e.label]),
+      x,
+      y,
+      up: e.direction === 'bullish',
+      target: { kind: 'event', item: e },
+    });
+  }
+  const pts = (s.structure?.points ?? []).filter(
+    (p) =>
+      (p.scope === 'parent' ? overlays.showParent123 : !check && overlays.showLocalAE) &&
+      plane(p.scope) &&
+      (!check || ['1', '2', '3', '3?'].includes(p.pointKey)),
+  );
+  const seen = new Map<string, StructurePointMark>();
+  const merged = new Map<string, { p: StructurePointMark; labels: string[] }>();
+  for (const p of pts) {
+    const path = p.scope + '-' + p.sequenceId + '-' + p.direction,
+      prev = seen.get(path);
+    if (prev && p.extremeTime > prev.extremeTime && prev.extremeTime <= last && p.extremeTime >= first) {
+      const style = appearance.layers[p.scope];
+      const start = Math.max(prev.extremeTime, first);
+      const end = Math.min(p.extremeTime, last);
+      const priceAt = (time: number) =>
+        prev.price +
+        ((p.price - prev.price) * (time - prev.extremeTime)) / (p.extremeTime - prev.extremeTime);
+      queue(p.scope, () =>
+        line(
+          timeToX(start),
+          priceToY(priceAt(start)),
+          timeToX(end),
+          priceToY(priceAt(end)),
+          style.color,
+          style.width,
+          style.dash,
+        ),
+      );
+    }
+    seen.set(path, p);
+    if (!visibleTime(p.extremeTime)) continue;
+    const group = p.scope + '-' + p.extremeTime + '-' + p.price;
+    const g = merged.get(group) ?? { p, labels: [] };
+    g.labels.push(p.pointKey === 'E' && p.status === 'confirmed' ? 'E Done' : p.label);
+    if (
+      p.id === s.selectedId ||
+      (g.p.id !== s.selectedId &&
+        (/^3\.\d+$/.test(p.pointKey) || ['C.1', 'D.2'].includes(displayPointLabels([p.label]))))
+    )
+      g.p = p;
+    merged.set(group, g);
+  }
+  const pivots = [...merged.values()];
+  for (const { p, labels: names } of pivots)
+    addLabel({
+      id: p.id,
+      layer: p.scope,
+      text: displayPointLabels(names),
+      x: timeToX(p.extremeTime),
+      y: priceToY(p.price),
+      tf: p.sourceTf,
+      high: isHighPoint(p),
+      up: p.direction === 'bullish',
+      target: { kind: 'point', item: p },
+      status: p.status,
+    });
+  if (!check && appearance.swingMode !== 'off') {
+    for (const scope of ['parent', 'local'] as const) {
+      const key = scope === 'parent' ? 'swingParent' : 'swingLocal';
+      if (!plane(key)) continue;
+      const sourcePoints = (s.structure?.points ?? []).filter(
+        (p) => p.scope === scope && p.status === 'confirmed' && visibleTime(p.extremeTime),
+      );
+      const swings = [...new Map(sourcePoints.map((p) => [p.extremeTime + '-' + p.price, p])).values()].sort(
+        (a, b) => a.extremeTime - b.extremeTime,
+      );
+      const pair = [swings.filter(isHighPoint).at(-1), swings.filter((p) => !isHighPoint(p)).at(-1)];
+      for (const p of appearance.swingMode === 'latest' ? pair : swings) {
+        if (!p) continue;
+        const high = isHighPoint(p),
+          st = appearance.layers[key];
+        addLabel({
+          id: 'swing-' + p.id,
+          layer: key,
+          text: `${scope === 'parent' ? 'Swing' : 'Local'} ${high ? 'SELL ▼' : 'BUY ▲'}`,
+          x: timeToX(p.extremeTime),
+          y: priceToY(p.price),
+          high,
+          up: !high,
+          color: high ? st.downColor : st.upColor,
+          target: { kind: 'point', item: p },
+        });
+      }
+    }
+  }
+  if (!check && overlays.showCrossTfOverlays && appearance.layers.imports.visible) {
+    const clusters = new Map<string, CrossTfOverlayItem[]>();
+    for (const item of s.imports) {
+      if (!overlays.crossTfSources.includes(item.sourceTf) || !plane('imports', item.sourceTf)) continue;
+      if (item.chartLayer && (!plane(item.chartLayer, item.sourceTf) || !enabledLayer(item.chartLayer)))
+        continue;
+      if (item.category === 'box' && item.top !== undefined && item.bottom !== undefined) {
+        if (item.time > last || (item.endTime != null && item.endTime < first)) continue;
+        const layer = item.status === 'historical' ? 'historical' : (item.chartLayer ?? 'imports');
+        if (!plane(layer, item.sourceTf) || (layer === 'historical' && !overlays.showHistoricalBoxes))
+          continue;
+        const l = Math.max(0, timeToX(item.time)),
+          r = item.endTime == null || item.endTime > last ? width : timeToX(item.endTime);
+        const top = item.top,
+          bottom = item.bottom;
+        queue(layer, () => borderBox(layer, l, r, top, bottom));
+      } else if (!visibleTime(item.time)) continue;
+      const y = priceToY(item.price ?? item.top ?? NaN);
+      if (!Number.isFinite(y) || y < 0 || y > height) continue;
+      const group = Math.floor(y / 27).toString();
+      const items = clusters.get(group) ?? [];
+      items.push(item);
+      clusters.set(group, items);
+    }
+    for (const [id, items] of clusters) {
+      const item = items[items.length - 1];
+      addLabel({
+        id: 'imports-' + id,
+        layer: 'imports',
+        text: items.length === 1 ? displayPointLabels([item.label]) : `+${items.length} imports`,
+        x: clamp(timeToX(item.time), 0, width),
+        y: priceToY(item.price ?? item.top!),
+        edge: true,
+        tf: item.sourceTf,
+        imports: items,
+        up: item.direction === 'bullish',
+      });
+    }
+  }
+
+  if (!check && overlays.showFibs && appearance.layers.fib.visible) {
+    const st = appearance.layers.fib;
+    for (const fib of fibs) {
+      const anchors = fib.anchors;
+      if (!anchors.length) continue;
+      const start = Math.max(0, timeToX(Math.max(first, Math.min(...anchors.map((a) => a.time))))),
+        end = appearance.fibExtend ? width : timeToX(anchors[anchors.length - 1].time);
+      if (end <= start || (!appearance.fibExtend && anchors[anchors.length - 1].time < first)) continue;
+      const endpoints = fibLevels(anchors, anchors.length === 3 ? [1] : [0, 1]).filter(
+        (x) => !fib.levels.some((l) => l.ratio === x.ratio),
+      );
+      const levels = [...fib.levels, ...endpoints].filter((l) =>
+        appearance.fibRatios.some((r) => Math.abs(r - l.ratio) < 1e-6),
+      );
+      const anchorInfo = anchors.map((a) => s.formatPrice(a.price)).join(' → ');
+      if (appearance.fibBands && anchors.length === 2) {
+        const bands = [
+          { show: appearance.fibShallowBand, color: appearance.fibShallowColor, ratios: [0.236, 0.382] },
+          { show: appearance.fibDeepBand, color: appearance.fibDeepColor, ratios: [0.5, 0.618] },
+        ];
+        for (const band of bands) {
+          if (!band.show) continue;
+          const [a, b] = fibLevels(anchors, band.ratios).map((l) => priceToY(l.price));
+          queue('fib', () => {
+            ctx.save();
+            ctx.globalAlpha = st.fillOpacity;
+            ctx.fillStyle = band.color;
+            ctx.fillRect(start, Math.min(a, b), end - start, Math.abs(b - a));
+            ctx.restore();
+          });
+        }
+      }
+      for (const level of levels) {
+        const y = priceToY(level.price);
+        queue('fib', () => {
+          ctx.save();
+          if (fib.status === 'developing') ctx.globalAlpha = 0.55;
+          line(start, y, end, y, st.color, st.width, fib.status === 'developing' ? 'dashed' : st.dash);
+          ctx.restore();
+        });
+        addLabel({
+          id: fib.id + '-' + level.ratio,
+          layer: 'fib',
+          text: `[${fib.sourceTf}] ${fib.scope} ${fib.kind} ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`,
+          x: end,
+          y,
+          edge: true,
+          status: fib.status,
+          tf: fib.sourceTf,
+        });
+      }
+      addLabel({
+        id: fib.id,
+        layer: 'fib',
+        text: anchorInfo,
+        x: start,
+        y: priceToY(anchors[0].price),
+        status: fib.status,
+      });
+    }
+    if (!fibs.length) {
+      queue('fib', () => {
+        ctx.save();
+        ctx.font = '11px ui-monospace, monospace';
+        ctx.fillStyle = st.textColor;
+        ctx.textAlign = 'left';
+        ctx.fillText('Waiting for Fib anchors', 8, height - 8);
+        ctx.restore();
+      });
+    }
+  }
+  if (!check && overlays.showSignals) {
+    const all = [
+      ...s.signals,
+      ...s.importedPlans.filter(
+        (p) =>
+          overlays.showCrossTfOverlays &&
+          overlays.crossTfSources.includes(p.timeframe) &&
+          plane('imports', p.timeframe),
+      ),
+    ];
+    for (const sig of all) {
+      if (!plane('signals', sig.timeframe) || !visibleTime(sig.time)) continue;
+      const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time),
+        up = sig.direction === 'long';
+      addLabel({
+        id: sig.id,
+        layer: 'signals',
+        text: `[${sig.timeframe}] ${sig.model} ${sig.planStatus?.toUpperCase() ?? (up ? 'Study Long' : 'Study Short')}`,
+        x: timeToX(sig.time),
+        y: priceToY(candle ? (up ? candle.low : candle.high) : sig.entryPrice),
+        high: !up,
+        up,
+        status: sig.planStatus,
+        color: sig.planStatus
+          ? '#adb5c2'
+          : up
+            ? appearance.layers.signals.upColor
+            : appearance.layers.signals.downColor,
+        target: { kind: 'signal', item: sig },
+      });
+    }
+    const selected = all.find((p) => p.id === s.selectedId && p.time <= last);
+    const byTf = new Map<LiveTimeframe, StudyTradeSignal>();
+    for (const sig of all)
+      if (
+        sig.time <= last &&
+        plane('signals', sig.timeframe) &&
+        (!byTf.has(sig.timeframe) || byTf.get(sig.timeframe)!.time < sig.time)
+      )
+        byTf.set(sig.timeframe, sig);
+    for (const plan of selected ? [selected] : byTf.values()) {
+      if (!plane('signals', plan.timeframe)) continue;
+      const start = Math.max(0, timeToX(plan.time));
+      for (const level of eligibleStudyPlanLines(plan)) {
+        if (!plane(level.key, plan.timeframe)) continue;
+        const st = appearance.layers[level.key],
+          y = priceToY(level.price),
+          color = plan.planStatus ? '#9ca3af' : st.color;
+        queue(level.key, () => line(start, y, width, y, color, st.width, st.dash));
+        addLabel({
+          id: plan.id,
+          layer: level.key,
+          text: `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${plan.planStatus ? ' · Watch' : ''}`,
+          x: width,
+          y,
+          edge: true,
+          target: { kind: 'signal', item: plan },
+          color: plan.planStatus ? '#aab3be' : undefined,
+        });
+      }
+    }
+  }
+  // Place foreground labels first so imported history cannot displace a selected pivot.
+  labels.sort(
+    (a, b) =>
+      Number(b.id === s.selectedId) - Number(a.id === s.selectedId) || Number(a.edge) - Number(b.edge),
+  );
+  for (const front of [false, true]) {
+    if (front) s.drawCandles();
+    for (const item of drawQueue) if (item.front === front) item.run();
+    for (const label of labels) if (appearance.layers[label.layer].front === front) paintLabel(label);
+  }
+  return hits;
+}
