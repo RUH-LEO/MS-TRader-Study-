@@ -53,8 +53,10 @@ import {
   evaluateSbtStudySignals,
   sliceCandlesForReplay,
   eligibleStudyPlanLines,
+  assessStudyPlan,
   parentRegimeStart,
   selectFreshStudyPlan,
+  studyPlanContext,
 } from '../utils/signalsAndOverlays';
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
@@ -398,6 +400,10 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     const neededTfs = new Set<LiveTimeframe>([
       '1h',
       '4h',
+      '1d',
+      '1w',
+      '5m',
+      '15m',
       ...(overlays.showCrossTfOverlays ? overlays.crossTfSources : []),
     ]);
 
@@ -736,6 +742,12 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         parentRegimeStart(primaryStructure, planCutoff))
     : undefined;
 
+  const planContext = freshPlan ? studyPlanContext(freshPlan, structuresByTf) : undefined;
+  const [showProjection,setShowProjection] = useState(true);
+  const studyRatio = freshPlan
+    ? assessStudyPlan(freshPlan.direction, freshPlan.entryPrice, freshPlan.stopLoss, freshPlan.tp1).ratio
+    : null;
+
   // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events (suppressed in Step 2 check mode)
   useEffect(() => {
     if (overlays.step2CheckMode || replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0) {
@@ -903,9 +915,15 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         {!overlays.step2CheckMode && overlays.showSignals && (freshPlan
           ? <span>{freshPlan.model} {freshPlan.direction.toUpperCase()} · {freshPlan.planReason}
             {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
+            {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
             {' · '}{eligibleStudyPlanLines(freshPlan).map(level =>
               `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined,{maximumSignificantDigits:9})}`).join(' · ')}</span>
           : <span>No qualifying study setup on {selectedTimeframe}</span>)}
+        <label><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>10-candle scenario</label>
+        {planContext && <span title="Context at the setup trigger. MSS and local handoff are separate from L10 CHoCH.">
+          {planContext.biases.map(context => context.tf + ' ' + context.direction).join(' · ')}
+          {selectedTimeframe === '1h' && ' | ' + planContext.confirmations.map(context => context.tf + ' ' + context.status).join(' · ')}
+        </span>}
       </div>
       {compact!=='full' && compactMenu && <div className="desk-bar">
         <label>Timeframe <select value={selectedTimeframe} onChange={e=>setSelectedTimeframe(e.target.value as LiveTimeframe)}>{LIVE_TIMEFRAMES.map(tf=><option key={tf}>{tf}</option>)}</select></label>
@@ -1520,7 +1538,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               onChange={e=>{const value=Number(e.target.value); setStudySettings(old=>{
                 const pipSizes={...old.pipSizes}; if(Number.isFinite(value)&&value>0) pipSizes[selectedCoin]=value;else delete pipSizes[selectedCoin];return {...old,pipSizes};
               });}}/></label><label>General stop buffer (pips)<select value={studySettings.stopBufferPips ?? 3}
-              onChange={e=>setStudySettings(old=>({...old,stopBufferPips:Number(e.target.value)}))}>{[2,3,4].map(n=><option key={n}>{n}</option>)}</select></label></div>
+              onChange={e=>setStudySettings(old=>({...old,stopBufferPips:Number(e.target.value)}))}>{[0,1,2,3,4].map(n=><option value={n} key={n}>{n < 2 ? n + ' · optional study' : n}</option>)}</select></label></div>
           <StudySettingsDrawer
             settings={studySettings}
             newsWindowsInput={newsWindowsInput}
@@ -1675,6 +1693,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>structuresByTf[tf]?.autoFibs ?? []) : []}
         importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>signalsByTf[tf] ?? []) : []}
         onEmptyDoubleClick={()=>void toggleFullscreen()}
+        showProjection={showProjection && overlays.showSignals && !overlays.step2CheckMode}
         compact={compact} fitRequest={fitRequest} toolsRequest={toolsRequest}
         crosshairTime={panel.crosshairTime} onCrosshairTime={panel.onCrosshairTime}
         timeframe={selectedTimeframe}

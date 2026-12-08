@@ -36,6 +36,7 @@ interface Scene {
   candles: readonly LiveCandle[];
   nextOpenTime?: number;
   seriesCandles?: readonly LiveCandle[];
+  projection?: StudyTradeSignal;
   appearance: ChartAppearance;
   overlays: LiveOverlayVisibility;
   timeframe: LiveTimeframe;
@@ -611,8 +612,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const anchorInfo = anchors.map((a) => s.formatPrice(a.price)).join(' → ');
       if (appearance.fibBands && anchors.length === 2) {
         const bands = [
-          { show: appearance.fibShallowBand, color: appearance.fibShallowColor, ratios: [0.236, 0.382] },
-          { show: appearance.fibDeepBand, color: appearance.fibDeepColor, ratios: [0.5, 0.618] },
+          { show: fib.kind === 'FIB-03' && appearance.fibShallowBand, color: appearance.fibShallowColor, ratios: [0.236, 0.382] },
+          { show: fib.kind === 'FIB-02' && appearance.fibDeepBand, color: appearance.fibDeepColor, ratios: [0.5, 0.618] },
         ];
         for (const band of bands) {
           if (!band.show) continue;
@@ -725,6 +726,41 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         });
       }
     }
+  }
+  if (s.projection && !check && overlays.showSignals) {
+    const plan = s.projection;
+    const candle = s.candles.at(-1)!;
+    const x = timeToX(candle.openTime);
+    const start = candle.close;
+    const target = Number.isFinite(plan.tp2) ? plan.tp2 : plan.tp1;
+    const color = appearance.layers.signals.color;
+    const points = [start, ...Array.from({ length: 10 }, (_, index) => {
+      const bar = index + 1;
+      if (!Number.isFinite(plan.tp2)) return start + (target - start) * bar / 10;
+      return bar <= 6 ? start + (plan.tp1 - start) * bar / 6
+        : plan.tp1 + (target - plan.tp1) * (bar - 6) / 4;
+    })];
+    if (Number.isFinite(target)) queue('signals', () => {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.6;
+      for (let i = 1; i < points.length; i++) {
+        const center = x + s.slot * i;
+        const open = priceToY(points[i - 1]);
+        const close = priceToY(points[i]);
+        ctx.strokeRect(center - s.candleWidth * 0.3, Math.min(open, close),
+          s.candleWidth * 0.6, Math.max(1, Math.abs(open - close)));
+      }
+      ctx.restore();
+      for (let i = 1; i < points.length; i++) line(x + (i - 1) * s.slot, priceToY(points[i - 1]), x + i * s.slot, priceToY(points[i]), color, 1, 'dotted');
+      ctx.save();
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'right';
+      ctx.fillText('Scenario · 10 bars', Math.min(width - 4, x + 10 * s.slot),
+        clamp(priceToY(target) + 18, 12, height - 4));
+      ctx.restore();
+    });
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();

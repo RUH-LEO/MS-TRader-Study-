@@ -41,6 +41,7 @@ interface LiveCandlestickChartProps {
   coinLabel: string;
   quote?: number;
   nextOpenTime?: number;
+  showProjection?: boolean;
   timeframe: LiveTimeframe;
   capability: TimeframeCapability;
   candles: LiveCandle[];
@@ -128,6 +129,7 @@ export function LiveCandlestickChart({
   coinLabel,
   quote,
   nextOpenTime,
+  showProjection = false,
   timeframe,
   capability,
   candles,
@@ -303,7 +305,13 @@ export function LiveCandlestickChart({
   const plotHeight = Math.max(10, size.height - bottomAxisHeight);
 
   const candlePlotWidth = Math.max(10, plotWidth - 3);
-  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + futureBars);
+  const currentPlan = useMemo(() => {
+    const cutoff = nextOpenTime ?? candles.at(-1)?.closeTime;
+    return cutoff == null || !showProjection ? undefined
+      : selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
+  }, [candles,nextOpenTime,showProjection,signals,structure]);
+  const projection = endIdx === total && currentPlan && Number.isFinite(currentPlan.tp1) ? currentPlan : undefined;
+  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, projection ? 10 : 0));
   const hoveredCandle = useMemo(() => {
     if (!hoverPos || visibleCandles.length === 0) return null;
     if (hoverPos.x < 0 || hoverPos.x > plotWidth) return null;
@@ -508,6 +516,7 @@ export function LiveCandlestickChart({
       candleWidth: bodyW,
       candles: visibleCandles,
       seriesCandles: candles,
+      projection,
       nextOpenTime: endIdx === total ? nextOpenTime : undefined,
       appearance,
       overlays,
@@ -635,6 +644,7 @@ export function LiveCandlestickChart({
     timeframe,
     quote,
     nextOpenTime,
+    projection,
     endIdx,
     total,
     replayActive,

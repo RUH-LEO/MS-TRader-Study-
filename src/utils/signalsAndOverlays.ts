@@ -256,6 +256,27 @@ export function parentRegimeStart(structure: TimeframeStructureResult | null | u
       ? Math.max(latest ?? -Infinity, event.time) : latest, undefined);
 }
 
+export function studyPlanContext(plan: StudyTradeSignal, structures: Partial<Record<LiveTimeframe, TimeframeStructureResult>>) {
+  const cutoff = plan.triggerConfirmedAt ?? plan.time;
+  const direction = plan.direction === 'long' ? 'bullish' : 'bearish';
+  const bias = (tf: LiveTimeframe) => structures[tf]?.points
+    .filter(point => point.scope === 'parent' && point.pointKey === '2' && point.confirmTime != null && point.confirmTime <= cutoff)
+    .reduce<TimeframeStructureResult['points'][number] | undefined>((latest, point) =>
+      !latest || point.confirmTime! > latest.confirmTime! ? point : latest, undefined)?.direction;
+  const matching = (tf: '5m' | '15m') => {
+    const structure = structures[tf];
+    if (!structure) return 'data pending';
+    const cutoffStart = plan.triggerCandleTime ?? plan.time;
+    const event = structure.events.filter(event => event.time >= cutoffStart && event.time < cutoff &&
+      event.direction === direction && (event.kind === 'HANDOFF' || event.kind === 'MSS')).at(-1);
+    return event ? (event.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS') : 'confirmation pending';
+  };
+  return {
+    biases: (['1w','1d','4h','1h'] as const).map(tf => ({tf, direction:bias(tf) ?? 'pending'})),
+    confirmations: (['5m','15m'] as const).map(tf => ({tf, status:matching(tf)})),
+  };
+}
+
 function isZoneAvailable(box: StructureBoxZone, i: number) {
   return box.revealIdx < i && (box.endIdx == null || i < box.endIdx);
 }
@@ -277,7 +298,7 @@ export function evaluateSbtStudySignals(params: {
   if (!primary || candles.length < 3) return [];
   const pip = settings.pipSizes?.[instrument];
   const knownPip = pip != null && Number.isFinite(pip) && pip > 0;
-  const buffer = Math.min(4, Math.max(2, settings.stopBufferPips ?? 3));
+  const buffer = Math.min(4, Math.max(0, settings.stopBufferPips ?? 3));
   const signals: StudyTradeSignal[] = [];
 
   const add = (
@@ -289,12 +310,12 @@ export function evaluateSbtStudySignals(params: {
     const bar = candles[entryIdx];
     if (!bar || !candles[trigger].isClosed) return;
     const margin = sweep ? Math.min(3, buffer) : buffer;
-    const stop = knownPip ? stopAnchor + (direction === 'long' ? -1 : 1) * margin * pip : NaN;
+    const stop = margin === 0 ? stopAnchor : knownPip ? stopAnchor + (direction === 'long' ? -1 : 1) * margin * pip : NaN;
     const geometry = assessStudyPlan(direction, entry, stop, target);
     let reason = geometry.reason;
     if (geometry.status !== 'invalid') {
       const pending = [];
-      if (!knownPip) pending.push('SL pending · pip size required');
+      if (!knownPip && margin > 0) pending.push('SL pending · pip size required');
       else if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
       if (!Number.isFinite(target)) pending.push(targetLabel);
       if (pending.length) reason = pending.join(' · ');
@@ -332,7 +353,8 @@ export function evaluateSbtStudySignals(params: {
       rule: {ruleId: 'SBT-' + model, lecture: citation, kind: 'draft', summary: notes},
       evidence: [...evidence, toEv(nextOpen ? 'Closed test / recovery' : 'Touch and close confirmation', candles[trigger])],
       notes: notes + ' · ' + (sweep ? 'Sweep stop' : 'General L14 stop') +
-        (knownPip ? ' · ' + margin + ' pips at ' + pip : '') + ' · ' + targetLabel +
+        (margin < 2 ? ' · Optional study buffer: ' + margin + ' pip(s)' : '') +
+        (knownPip && margin > 0 ? ' · ' + margin + ' pips × ' + pip + ' = ' + Number((margin * pip!).toPrecision(10)) + ' price units' : '') + ' · ' + targetLabel +
         (nextOpen ? ' · next candle open' : ' · touch time within candle unknown') +
         ' · provisional pending model and higher-timeframe verification',
     });
