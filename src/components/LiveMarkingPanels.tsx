@@ -1,0 +1,740 @@
+import { useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Compass,
+  ExternalLink,
+  Info,
+  Layers,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  LIVE_TIMEFRAMES,
+  type LiveStudySettings,
+  type LiveTimeframe,
+  type StudyTradeSignal,
+  type TimeframeCapability,
+  type TimeframeStructureResult,
+  type WhyMarkTarget,
+} from '../types/liveMarking';
+import type { StudyRule } from '../types/study';
+import type { Model6HtfContext } from '../utils/signalsAndOverlays';
+
+function formatPrice(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1000) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (abs >= 10) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  if (abs >= 1) return n.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 4 });
+  return n.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+}
+
+function formatUtc(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  const iso = new Date(ms).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+function getSelectedMarkId(target: WhyMarkTarget | null): string | null {
+  if (!target) return null;
+  return target.item.id;
+}
+
+export interface WhyMarkInspectorPanelProps {
+  selectedMark: WhyMarkTarget | null;
+  codebookRules: readonly StudyRule[];
+  onClearSelection: () => void;
+  onJumpToRule?: (ruleId: string) => void;
+}
+
+export function WhyMarkInspectorPanel({
+  selectedMark,
+  codebookRules,
+  onClearSelection,
+  onJumpToRule,
+}: WhyMarkInspectorPanelProps) {
+  if (!selectedMark) {
+    return (
+      <div className="rounded-lg border border-ivory-line bg-white p-4">
+        <div className="flex items-center gap-2">
+          <Info className="h-4 w-4 text-teal" aria-hidden="true" />
+          <h3 className="font-display text-sm font-semibold text-ink">
+            Why This Mark? Inspector
+          </h3>
+        </div>
+        <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+          Click any <span className="font-mono text-ink">1-2-3</span>,{' '}
+          <span className="font-mono text-ink">A–E</span>,{' '}
+          <span className="font-mono text-ink">3·1</span>,{' '}
+          <span className="font-mono text-ink">QML</span>,{' '}
+          <span className="font-mono text-ink">Breaker</span>,{' '}
+          <span className="font-mono text-ink">BOS / MSS</span>,{' '}
+          <span className="font-mono text-ink">MC</span>, or{' '}
+          <span className="font-mono text-ink">M1–M8</span> badge on the chart or in the Signals list to inspect the exact rule ID, lecture timestamp, and closed-candle OHLCV evidence.
+        </p>
+      </div>
+    );
+  }
+
+  const rule = selectedMark.item.rule;
+  const evidence = selectedMark.item.evidence;
+  const matchedCodebookRule = codebookRules.find((r) => r.id === rule.ruleId);
+
+  let title = '';
+  let sourceTf: LiveTimeframe = '15m';
+  let detailRows: Array<{ label: string; value: string }> = [];
+
+  if (selectedMark.kind === 'point') {
+    const p = selectedMark.item;
+    sourceTf = p.sourceTf;
+    title = `${p.scope === 'parent' ? 'Parent' : 'Local'} Point ${p.label} · ${p.direction.toUpperCase()}`;
+    detailRows = [
+      { label: 'Status', value: p.status === 'confirmed' ? 'Confirmed (body close)' : 'Developing (pending RT)' },
+      { label: 'Point Price', value: formatPrice(p.price) },
+      { label: 'Extreme Time', value: formatUtc(p.extremeTime) },
+      { label: 'Confirmed At', value: p.confirmTime ? formatUtc(p.confirmTime) : 'Pending body retracement' },
+    ];
+  } else if (selectedMark.kind === 'box') {
+    const b = selectedMark.item;
+    sourceTf = b.sourceTf;
+    title = `${b.kind === 'QML' ? 'QML (Point 1)' : 'Breaker (Point 2)'} Zone · ${b.sourcePointLabel}`;
+    detailRows = [
+      { label: 'Status', value: b.status.toUpperCase() },
+      { label: 'Zone Bounds', value: `${formatPrice(b.bottom)} – ${formatPrice(b.top)}` },
+      { label: 'Origin Candle', value: formatUtc(b.sourceCandleTime) },
+      { label: 'Revealed At', value: formatUtc(b.revealTime) },
+      ...(b.touchedAt ? [{ label: 'First Touch', value: formatUtc(b.touchedAt) }] : []),
+      ...(b.invalidatedAt ? [{ label: 'Frozen / Broken', value: `${formatUtc(b.invalidatedAt)} (${b.invalidationReason ?? 'closed beyond'})` }] : []),
+    ];
+  } else if (selectedMark.kind === 'event') {
+    const e = selectedMark.item;
+    sourceTf = e.sourceTf;
+    title = `Event: ${e.label} (${e.kind})`;
+    detailRows = [
+      { label: 'Direction', value: e.direction.toUpperCase() },
+      { label: 'Level Price', value: formatPrice(e.price) },
+      { label: 'Triggered At', value: formatUtc(e.time) },
+      ...(e.firstCloseTime ? [{ label: '1st Close Time', value: formatUtc(e.firstCloseTime) }] : []),
+    ];
+  } else if (selectedMark.kind === 'mother') {
+    const m = selectedMark.item;
+    sourceTf = m.sourceTf;
+    title = `Mother Candle (${m.direction.toUpperCase()}) · ${m.status.toUpperCase()}`;
+    detailRows = [
+      { label: 'Open / High / Low', value: `${formatPrice(m.openPrice)} / ${formatPrice(m.highPrice)} / ${formatPrice(m.lowPrice)}` },
+      { label: 'Qualify Boundary', value: formatPrice(m.qualifyBoundaryPrice) },
+      { label: 'Cancel Boundary', value: formatPrice(m.cancelBoundaryPrice) },
+      { label: 'Mother Time', value: formatUtc(m.openTime) },
+    ];
+  } else {
+    const s = selectedMark.item;
+    sourceTf = s.timeframe;
+    title = `${s.modelTitle} (${s.direction.toUpperCase()})`;
+    detailRows = [
+      { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
+      { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
+      { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)}` },
+      { label: 'R:R & HTF', value: `${s.riskReward}:1 · Context ${s.htfContextTf}` },
+    ];
+  }
+
+  return (
+    <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            <span className="rounded bg-charcoal px-1.5 py-0.5 font-semibold text-white">
+              {sourceTf}
+            </span>
+            <span className="font-semibold text-teal">{rule.ruleId}</span>
+            <span className="text-ink-muted">{rule.lecture}</span>
+            <span
+              className={
+                rule.kind === 'teacher-rule'
+                  ? 'text-teal font-semibold'
+                  : 'text-amber font-semibold'
+              }
+            >
+              {rule.kind === 'teacher-rule'
+                ? 'Course Codebook'
+                : rule.kind === 'draft'
+                  ? 'Draft / Audio Pending'
+                  : 'user setting – not a teacher rule'}
+            </span>
+          </div>
+          <h3 className="mt-1 font-display text-sm font-semibold text-ink">
+            {title}
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={onClearSelection}
+          className="rounded border border-ivory-line p-1 text-ink-muted hover:bg-ivory-muted hover:text-ink"
+          aria-label="Close mark inspector"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <p className="rounded border border-ivory-line bg-ivory/70 px-3 py-2 text-xs leading-relaxed text-ink">
+        {rule.summary}
+      </p>
+
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        {detailRows.map((row) => (
+          <div
+            key={row.label}
+            className="flex items-center justify-between gap-2 rounded border border-ivory-line/70 px-2.5 py-1.5 text-xs"
+          >
+            <span className="text-ink-muted">{row.label}</span>
+            <span className="font-mono font-semibold text-ink tabular-nums text-right">
+              {row.value}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {evidence.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-muted">
+            Candle Evidence ({evidence.length})
+          </div>
+          <div className="max-h-40 overflow-y-auto divide-y divide-ivory-line/60 rounded border border-ivory-line">
+            {evidence.map((ev, idx) => (
+              <div
+                key={`${ev.role}-${ev.openTime}-${idx}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-mono tabular-nums"
+              >
+                <div>
+                  <span className="font-semibold text-ink">{ev.role}</span>{' '}
+                  <span className="text-ink-muted">{formatUtc(ev.openTime)}</span>
+                </div>
+                <div className="text-ink-muted">
+                  O {formatPrice(ev.open)} · H {formatPrice(ev.high)} · L{' '}
+                  {formatPrice(ev.low)} · C{' '}
+                  <span className="font-semibold text-ink">{formatPrice(ev.close)}</span>{' '}
+                  <span className={ev.isClosed ? 'text-teal' : 'text-amber'}>
+                    {ev.isClosed ? 'CLOSED' : 'FORMING'}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {matchedCodebookRule && onJumpToRule && (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => onJumpToRule(matchedCodebookRule.id)}
+            className="inline-flex items-center gap-1.5 rounded border border-teal/40 bg-teal-soft px-2.5 py-1 text-xs font-semibold text-teal hover:bg-teal hover:text-white transition-colors"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span>Open {matchedCodebookRule.id} in Study Desk</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface StudySignalsPanelProps {
+  primaryTf: LiveTimeframe;
+  model6Context: Model6HtfContext;
+  signals: StudyTradeSignal[];
+  selectedMarkId: string | null;
+  onSelectSignal: (signal: StudyTradeSignal) => void;
+}
+
+export function StudySignalsPanel({
+  primaryTf,
+  model6Context,
+  signals,
+  selectedMarkId,
+  onSelectSignal,
+}: StudySignalsPanelProps) {
+  const recentSignals = [...signals].reverse();
+
+  return (
+    <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Sparkles className="h-4 w-4 text-teal" aria-hidden="true" />
+          <h3 className="font-display text-sm font-semibold text-ink">
+            Model 6 Context &amp; Study/Paper Signals ({primaryTf})
+          </h3>
+        </div>
+        <span className="font-mono text-[11px] font-semibold text-amber">
+          PAPER STUDY ONLY · NO ORDERS
+        </span>
+      </div>
+
+      {/* Model 6 Context Only Banner — Never emits an entry signal */}
+      <div className="rounded-md border border-ivory-line bg-ivory px-3 py-2 text-xs space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-mono font-semibold text-ink">
+            Model 6 · HTF Context Only ({model6Context.htfTf})
+          </span>
+          <span
+            className={`font-mono text-[11px] font-semibold ${
+              model6Context.direction === 'bullish'
+                ? 'text-teal'
+                : model6Context.direction === 'bearish'
+                  ? 'text-rose-700'
+                  : 'text-ink-muted'
+            }`}
+          >
+            Bias: {model6Context.direction.toUpperCase()}
+          </span>
+        </div>
+        <p className="text-ink-muted leading-relaxed">{model6Context.summary}</p>
+        <p className="font-mono text-[10px] text-amber">
+          {model6Context.h4CancelRuleLabel} · user setting – not a teacher rule
+        </p>
+      </div>
+
+      {recentSignals.length === 0 ? (
+        <div className="rounded-md border border-dashed border-ivory-line px-3 py-5 text-center text-xs text-ink-muted">
+          No active M1–M5, M7, or M8 study setups confirmed on closed {primaryTf} candles yet.
+          Forming candles never trigger study signals.
+        </div>
+      ) : (
+        <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+          {recentSignals.map((sig) => {
+            const isSelected = selectedMarkId === sig.id;
+            const isLong = sig.direction === 'long';
+            return (
+              <button
+                key={sig.id}
+                type="button"
+                onClick={() => onSelectSignal(sig)}
+                className={`w-full rounded-md border p-2.5 text-left transition-colors ${
+                  isSelected
+                    ? 'border-charcoal bg-ivory'
+                    : 'border-ivory-line bg-white hover:bg-ivory/60'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono text-xs font-bold ${
+                        isLong ? 'text-teal' : 'text-rose-700'
+                      }`}
+                    >
+                      {sig.model} {isLong ? 'LONG' : 'SHORT'}
+                    </span>
+                    <span className="text-xs font-semibold text-ink">
+                      {sig.modelTitle}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                    {sig.newsCaution && (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-soft px-1.5 py-0.5 font-semibold text-amber">
+                        <AlertTriangle className="h-3 w-3" />
+                        L18 News Window
+                      </span>
+                    )}
+                    <span className="text-ink-muted">{formatUtc(sig.time)}</span>
+                  </div>
+                </div>
+
+                <div className="mt-1.5 grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums sm:grid-cols-4">
+                  <div>
+                    <span className="text-ink-muted">Entry </span>
+                    <span className="font-semibold text-ink">
+                      {formatPrice(sig.entryPrice)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-muted">SL </span>
+                    <span className="font-semibold text-rose-700">
+                      {formatPrice(sig.stopLoss)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-muted">TP1 </span>
+                    <span className="font-semibold text-teal">
+                      {formatPrice(sig.tp1)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-ink-muted">R:R </span>
+                    <span className="font-semibold text-ink">{sig.riskReward}:1</span>
+                  </div>
+                </div>
+
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                  <span className="truncate">{sig.rule.summary}</span>
+                  <span className="font-mono shrink-0 text-teal">
+                    {sig.rule.ruleId} · {sig.rule.lecture}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface CrossTfMatrixPanelProps {
+  selectedTimeframe: LiveTimeframe;
+  capabilities: Record<LiveTimeframe, TimeframeCapability>;
+  structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>;
+  signalsByTf: Partial<Record<LiveTimeframe, StudyTradeSignal[]>>;
+  syncingMatrix: boolean;
+  onSelectTimeframe: (tf: LiveTimeframe) => void;
+  onSyncAllMatrix: () => void;
+}
+
+export function CrossTfMatrixPanel({
+  selectedTimeframe,
+  capabilities,
+  structuresByTf,
+  signalsByTf,
+  syncingMatrix,
+  onSelectTimeframe,
+  onSyncAllMatrix,
+}: CrossTfMatrixPanelProps) {
+  return (
+    <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Layers className="h-4 w-4 text-teal" aria-hidden="true" />
+          <h3 className="font-display text-sm font-semibold text-ink">
+            Cross-TF Event Matrix (1m – 1M)
+          </h3>
+        </div>
+        <button
+          type="button"
+          onClick={onSyncAllMatrix}
+          disabled={syncingMatrix}
+          className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-ivory px-2.5 py-1 text-xs font-semibold text-ink hover:bg-ivory-muted disabled:opacity-50"
+        >
+          <RefreshCw
+            className={`h-3 w-3 ${syncingMatrix ? 'animate-spin text-teal' : ''}`}
+          />
+          <span>{syncingMatrix ? 'Syncing matrix...' : 'Sync all 11 TFs'}</span>
+        </button>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-left font-mono text-[11px] tabular-nums">
+          <thead>
+            <tr className="border-b border-ivory-line text-ink-muted">
+              <th className="py-1.5 pr-2 font-semibold">TF</th>
+              <th className="py-1.5 px-2 font-semibold">Source</th>
+              <th className="py-1.5 px-2 font-semibold">Bias</th>
+              <th className="py-1.5 px-2 font-semibold">1-2-3</th>
+              <th className="py-1.5 px-2 font-semibold">A–E</th>
+              <th className="py-1.5 px-2 font-semibold">QML / BRK</th>
+              <th className="py-1.5 px-2 font-semibold">BOS / MSS</th>
+              <th className="py-1.5 px-2 font-semibold">Sigs</th>
+              <th className="py-1.5 pl-2 font-semibold">Latest Event</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-ivory-line/60">
+            {LIVE_TIMEFRAMES.map((tf) => {
+              const cap = capabilities[tf];
+              const res = structuresByTf[tf];
+              const sigCount = signalsByTf[tf]?.length ?? 0;
+              const isCurrent = tf === selectedTimeframe;
+              const latestEvt = res?.events[res.events.length - 1];
+              const unavailable = cap.mode === 'unavailable';
+
+              return (
+                <tr
+                  key={tf}
+                  onClick={() => {
+                    if (!unavailable) onSelectTimeframe(tf);
+                  }}
+                  className={
+                    unavailable
+                      ? 'text-ink-muted/45 cursor-not-allowed'
+                      : isCurrent
+                        ? 'bg-teal-soft/50 cursor-pointer'
+                        : 'hover:bg-ivory cursor-pointer'
+                  }
+                >
+                  <td className="py-1.5 pr-2 font-bold text-ink">
+                    <span className="inline-flex items-center gap-1">
+                      <span>{tf}</span>
+                      {isCurrent && (
+                        <ArrowUpRight className="h-3 w-3 text-teal" aria-hidden="true" />
+                      )}
+                    </span>
+                  </td>
+                  <td className="py-1.5 px-2 text-ink-muted">
+                    {unavailable
+                      ? 'unavailable'
+                      : cap.mode === 'aggregated'
+                        ? `agg ${cap.sourceTimeframe}`
+                        : 'native'}
+                  </td>
+                  <td className="py-1.5 px-2">
+                    {res ? (
+                      <span
+                        className={
+                          res.parentDirection === 'bullish'
+                            ? 'font-semibold text-teal'
+                            : res.parentDirection === 'bearish'
+                              ? 'font-semibold text-rose-700'
+                              : 'text-ink-muted'
+                        }
+                      >
+                        {res.parentDirection.toUpperCase()}
+                      </span>
+                    ) : (
+                      <span className="text-ink-muted">lazy</span>
+                    )}
+                  </td>
+                  <td className="py-1.5 px-2">
+                    {res ? res.counts.confirmedParentPoints : '—'}
+                  </td>
+                  <td className="py-1.5 px-2">{res ? res.counts.aePoints : '—'}</td>
+                  <td className="py-1.5 px-2">
+                    {res ? `${res.counts.activeQml}/${res.counts.activeBreaker}` : '—'}
+                  </td>
+                  <td className="py-1.5 px-2">
+                    {res ? `${res.counts.bos}/${res.counts.mss}` : '—'}
+                  </td>
+                  <td className="py-1.5 px-2 font-semibold text-ink">
+                    {res ? sigCount : '—'}
+                  </td>
+                  <td className="py-1.5 pl-2 text-ink-muted max-w-[200px] truncate">
+                    {latestEvt
+                      ? `${latestEvt.label} · ${formatPrice(latestEvt.price)}`
+                      : res?.emptyReason ?? (res ? 'No events yet' : 'Click TF to load')}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+export interface StudySettingsDrawerProps {
+  settings: LiveStudySettings;
+  newsWindowsInput: string;
+  onUpdateSettings: (patch: Partial<LiveStudySettings>) => void;
+  onUpdateNewsWindowsInput: (value: string) => void;
+  onResetDefaults: () => void;
+}
+
+export function StudySettingsDrawer({
+  settings,
+  newsWindowsInput,
+  onUpdateSettings,
+  onUpdateNewsWindowsInput,
+  onResetDefaults,
+}: StudySettingsDrawerProps) {
+  const [showNote, setShowNote] = useState(false);
+
+  return (
+    <div className="border-t border-ivory-line pt-3 text-xs space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Compass className="h-3.5 w-3.5 text-amber" aria-hidden="true" />
+          <span className="font-semibold text-ink">
+            Open-Question &amp; Study Rule Settings
+          </span>
+          <span className="font-mono text-[11px] font-semibold text-amber">
+            user setting – not a teacher rule
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowNote((n) => !n)}
+            className="text-[11px] font-medium text-teal hover:underline"
+          >
+            {showNote ? 'Hide provenance note' : 'Why these toggles exist'}
+          </button>
+          <button
+            type="button"
+            onClick={onResetDefaults}
+            className="rounded border border-ivory-line bg-ivory px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-ivory-muted"
+          >
+            Reset defaults
+          </button>
+        </div>
+      </div>
+
+      {showNote && (
+        <div className="rounded border border-amber/30 bg-amber-soft px-3 py-2 text-[11px] leading-relaxed text-ink">
+          Every choice below corresponds to an unresolved Open Question or study-only filter in the MS Trader Course Codebook (e.g., OQ-01 Inside Bar cancel boundary, OQ-02 boundary equality, L17 oversized wick filter, L10 TP1 priority, and L18 news caution window). None of these invent a teacher rule.
+        </div>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="space-y-1">
+          <span className="block font-medium text-ink-muted">
+            RT Confirmation Mode <span className="text-amber">(study setting)</span>
+          </span>
+          <select
+            value={settings.rtRuleMode}
+            onChange={(e) =>
+              onUpdateSettings({
+                rtRuleMode: e.target.value as LiveStudySettings['rtRuleMode'],
+              })
+            }
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+          >
+            <option value="codebook-l03">L03 Codebook OR Rules (2c / Mom / Engulf)</option>
+            <option value="two-candle-only">Strict 2-Candle Close Only</option>
+          </select>
+        </label>
+
+        <label className="space-y-1">
+          <span className="block font-medium text-ink-muted">
+            OQ-01 Mother Candle Cancel <span className="text-amber">(unresolved)</span>
+          </span>
+          <select
+            value={settings.motherCancelBoundary}
+            onChange={(e) =>
+              onUpdateSettings({
+                motherCancelBoundary: e.target.value as LiveStudySettings['motherCancelBoundary'],
+              })
+            }
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+          >
+            <option value="open">Close beyond Mother Open (Codebook draft)</option>
+            <option value="extreme-wick">Close beyond Mother Extreme Wick</option>
+          </select>
+        </label>
+
+        <label className="space-y-1">
+          <span className="block font-medium text-ink-muted">
+            OQ-02 Exact Boundary Touch <span className="text-amber">(unresolved)</span>
+          </span>
+          <select
+            value={settings.equalBoundaryCounts ? 'include' : 'strict'}
+            onChange={(e) =>
+              onUpdateSettings({ equalBoundaryCounts: e.target.value === 'include' })
+            }
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+          >
+            <option value="strict">Strict &lt; / &gt; required (default)</option>
+            <option value="include">Exact equality &lt;= / &gt;= counts</option>
+          </select>
+        </label>
+
+        <label className="space-y-1">
+          <span className="block font-medium text-ink-muted">
+            L10 First TP Priority <span className="text-amber">(study setting)</span>
+          </span>
+          <select
+            value={settings.firstTpRule}
+            onChange={(e) =>
+              onUpdateSettings({
+                firstTpRule: e.target.value as LiveStudySettings['firstTpRule'],
+              })
+            }
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+          >
+            <option value="h4-p3">H4 Point 3 (L10 default)</option>
+            <option value="h1-area">H1 Opposing Area first</option>
+          </select>
+        </label>
+
+        <label className="space-y-1">
+          <span className="block font-medium text-ink-muted">
+            L17 H1 Level Entry <span className="text-amber">(study setting)</span>
+          </span>
+          <select
+            value={settings.h1LevelEntryRule}
+            onChange={(e) =>
+              onUpdateSettings({
+                h1LevelEntryRule: e.target.value as LiveStudySettings['h1LevelEntryRule'],
+              })
+            }
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+          >
+            <option value="m3-mss">Wait for 5m M3 / MSS confirmation</option>
+            <option value="next-candle">Immediate next candle close</option>
+          </select>
+        </label>
+
+        <label className="space-y-1">
+          <span className="block font-medium text-ink-muted">
+            HTF Bias Cancel Rule <span className="text-amber">(unresolved)</span>
+          </span>
+          <select
+            value={String(settings.htfCancelCloses)}
+            onChange={(e) =>
+              onUpdateSettings({
+                htfCancelCloses: Number(e.target.value) === 2 ? 2 : 1,
+              })
+            }
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+          >
+            <option value="1">1 H4 Close (Study default)</option>
+            <option value="2">2 Consecutive H4 Closes</option>
+          </select>
+        </label>
+
+        <div className="space-y-1">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={settings.wickFilterEnabled}
+              onChange={(e) =>
+                onUpdateSettings({ wickFilterEnabled: e.target.checked })
+              }
+            />
+            <span>L17 Oversized Wick Filter</span>
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={10}
+              step={0.5}
+              disabled={!settings.wickFilterEnabled}
+              value={settings.wickMaxMultipleOfBody}
+              onChange={(e) =>
+                onUpdateSettings({
+                  wickMaxMultipleOfBody: Math.max(1, Number(e.target.value) || 2.5),
+                })
+              }
+              className="w-20 rounded border border-ivory-line bg-ivory px-2 py-1 font-mono text-xs disabled:opacity-50"
+            />
+            <span className="text-[11px] text-ink-muted">× candle body max</span>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={settings.newsFilterEnabled}
+              onChange={(e) =>
+                onUpdateSettings({ newsFilterEnabled: e.target.checked })
+              }
+            />
+            <ShieldAlert className="h-3.5 w-3.5 text-amber" />
+            <span>L18 News Caution Window</span>
+          </label>
+          <input
+            type="text"
+            disabled={!settings.newsFilterEnabled}
+            value={newsWindowsInput}
+            onChange={(e) => onUpdateNewsWindowsInput(e.target.value)}
+            placeholder="UTC ISO e.g. 2026-12-08T13:30Z"
+            className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 font-mono text-[11px] text-ink disabled:opacity-50"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export { getSelectedMarkId };

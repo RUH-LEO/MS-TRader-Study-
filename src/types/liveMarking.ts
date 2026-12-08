@@ -25,22 +25,22 @@ export const LIVE_TIMEFRAMES: readonly LiveTimeframe[] = [
   '1M',
 ] as const;
 
+export const DEFAULT_CROSS_TF_OVERLAY_SOURCES: readonly LiveTimeframe[] = [
+  '1m',
+  '5m',
+  '1h',
+  '4h',
+] as const;
+
 export type AssetMarketKind = 'perp' | 'spot' | 'builder-perp';
 
 export interface DiscoveredAsset {
-  /** Exact coin string expected by Hyperliquid `candleSnapshot` / `candle` WS / `allMids` */
   coin: string;
-  /** Human-readable display symbol (e.g. BTC, ETH, SOL, PURR/USDC, xyz:GOLD) */
   displaySymbol: string;
-  /** Underlying base ticker (e.g. BTC, GOLD, PAXG) */
   baseTicker: string;
-  /** Market category */
   kind: AssetMarketKind;
-  /** Builder dex name if builder-perp, otherwise "Hyperliquid Main" or "Hyperliquid Spot" */
   dexLabel: string;
-  /** Optional szDecimals for formatting */
   szDecimals: number;
-  /** Live mid price from allMids if available */
   midPrice?: number;
 }
 
@@ -81,22 +81,234 @@ export type FeedConnectionStatus =
   | 'offline'
   | 'idle';
 
-export interface CandleSeriesState {
-  coin: string;
-  timeframe: LiveTimeframe;
-  effectiveSourceTimeframe: LiveTimeframe | null;
-  capability: TimeframeCapability;
-  candles: LiveCandle[];
-  loading: boolean;
-  loadingOlder: boolean;
-  hasMoreHistory: boolean;
-  error: string | null;
-  lastSyncedAt: number | null;
-  fromCacheCount: number;
-}
-
 export type ChartVisualStyle = 'classic' | 'hollow' | 'bars';
 export type ChartLabelScale = 'XS' | 'S' | 'M' | 'L';
+
+export type RuleProvenanceKind = 'teacher-rule' | 'draft' | 'study-setting';
+
+export interface RuleAttribution {
+  ruleId: string;
+  lecture: string;
+  summary: string;
+  kind: RuleProvenanceKind;
+}
+
+export interface CandleEvidence {
+  role: string;
+  openTime: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  isClosed: boolean;
+}
+
+export type StructureScope = 'parent' | 'local';
+export type StructureDirection = 'bullish' | 'bearish';
+
+export interface StructurePointMark {
+  id: string;
+  scope: StructureScope;
+  sourceTf: LiveTimeframe;
+  direction: StructureDirection;
+  sequenceId: number;
+  pointKey: '1' | '2' | '3' | '3.1' | '3.2' | '3.3' | '3?' | 'A' | 'B' | 'C' | 'D' | 'E' | 'E?';
+  label: string;
+  price: number;
+  extremeTime: number;
+  extremeIdx: number;
+  confirmTime: number | null;
+  confirmIdx: number | null;
+  status: 'confirmed' | 'developing';
+  isDoubleExtreme?: boolean;
+  doubleExtremeRefPrice?: number;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
+export interface StructureBoxZone {
+  id: string;
+  kind: 'QML' | 'BRK';
+  scope: StructureScope;
+  sourceTf: LiveTimeframe;
+  direction: StructureDirection;
+  sourcePointLabel: string;
+  sourceCandleTime: number;
+  sourceCandleIdx: number;
+  revealTime: number;
+  revealIdx: number;
+  top: number;
+  bottom: number;
+  endTime: number | null;
+  endIdx: number | null;
+  status: 'active' | 'tested' | 'historical';
+  touchedAt?: number;
+  invalidatedAt?: number;
+  invalidationReason?: string;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
+export interface StructureEventMark {
+  id: string;
+  kind: 'BOS' | 'MSS' | 'FAILED_MSS' | 'SWEEP' | 'HANDOFF' | 'THREE_WAVE_IGNORE' | 'FIRST_VAR_VOID';
+  scope: StructureScope;
+  sourceTf: LiveTimeframe;
+  direction: StructureDirection;
+  label: string;
+  price: number;
+  time: number;
+  candleIdx: number;
+  referenceTime?: number;
+  firstCloseTime?: number;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
+export interface MotherCandleBox {
+  id: string;
+  sourceTf: LiveTimeframe;
+  direction: StructureDirection;
+  openTime: number;
+  candleIdx: number;
+  openPrice: number;
+  highPrice: number;
+  lowPrice: number;
+  cancelBoundaryPrice: number;
+  qualifyBoundaryPrice: number;
+  status: 'active' | 'qualified' | 'cancelled';
+  resolvedAt?: number;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
+export interface LocalWaveState {
+  status: 'none' | 'tracking' | 'three-wave-ignored' | 'first-variation-void' | 'handed-off';
+  direction: StructureDirection;
+  parentSequenceId: number;
+  points: StructurePointMark[];
+  handoffLevelC?: number;
+  handoffLevelD?: number;
+  handoffConfirmTime?: number;
+  note: string;
+}
+
+export interface TimeframeStructureResult {
+  timeframe: LiveTimeframe;
+  candleCount: number;
+  closedCandleCount: number;
+  parentDirection: StructureDirection | 'neutral';
+  activeParentP1: number | null;
+  activeParentP2: number | null;
+  activeParentP3: number | null;
+  points: StructurePointMark[];
+  boxes: StructureBoxZone[];
+  events: StructureEventMark[];
+  motherCandles: MotherCandleBox[];
+  localWaves: LocalWaveState[];
+  counts: {
+    confirmedParentPoints: number;
+    confirmedLocalPoints: number;
+    confirmedTotalPoints: number;
+    activeQml: number;
+    activeBreaker: number;
+    historicalBoxes: number;
+    bos: number;
+    mss: number;
+    failedMss: number;
+    sweeps: number;
+    aePoints: number;
+    handoffs: number;
+  };
+  emptyReason: string | null;
+}
+
+export type StudySignalModel = 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M7' | 'M8';
+
+export interface StudyTradeSignal {
+  id: string;
+  model: StudySignalModel;
+  modelTitle: string;
+  direction: 'long' | 'short';
+  timeframe: LiveTimeframe;
+  htfContextTf: LiveTimeframe;
+  time: number;
+  candleIdx: number;
+  entryPrice: number;
+  entryZone: [number, number];
+  stopLoss: number;
+  tp1: number;
+  tp1Label: string;
+  tp2: number;
+  tp2Label: string;
+  riskReward: number;
+  newsCaution: boolean;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+  notes: string;
+}
+
+export interface CrossTfOverlayItem {
+  id: string;
+  sourceTf: LiveTimeframe;
+  category: 'point' | 'box' | 'event';
+  label: string;
+  time: number;
+  endTime?: number | null;
+  price?: number;
+  top?: number;
+  bottom?: number;
+  direction: StructureDirection;
+  status?: 'active' | 'tested' | 'historical' | 'confirmed' | 'developing';
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
+export type WhyMarkTarget =
+  | { kind: 'point'; item: StructurePointMark }
+  | { kind: 'box'; item: StructureBoxZone }
+  | { kind: 'event'; item: StructureEventMark }
+  | { kind: 'signal'; item: StudyTradeSignal }
+  | { kind: 'mother'; item: MotherCandleBox };
+
+export interface LiveStudySettings {
+  /** L03 codebook OR rules vs strict 2-candle only (study setting) */
+  rtRuleMode: 'codebook-l03' | 'two-candle-only';
+  /** OQ-01: Inside Bar Mother Candle opposite cancellation boundary */
+  motherCancelBoundary: 'open' | 'extreme-wick';
+  /** OQ-02: Strict < / > vs <= / >= on exact boundary equality */
+  equalBoundaryCounts: boolean;
+  /** L17: Optional oversized wick filter (> N x body) — study setting */
+  wickFilterEnabled: boolean;
+  wickMaxMultipleOfBody: number;
+  /** OQ (L17): H1 level entry rule */
+  h1LevelEntryRule: 'm3-mss' | 'next-candle';
+  /** OQ (L10): First take profit priority */
+  firstTpRule: 'h4-p3' | 'h1-area';
+  /** OQ (L10): MSS minimum timeframe confirmation */
+  mssTimeframeRule: 'm5-min' | 'marking-tf';
+  /** OQ (Unresolved): Cancel HTF bias on 1 vs 2 H4 closes */
+  htfCancelCloses: 1 | 2;
+  /** L18: News filter window toggle (user setting) */
+  newsFilterEnabled: boolean;
+  newsCooldownMinutes: number;
+}
+
+export interface LiveOverlayVisibility {
+  showParent123: boolean;
+  showLocalAE: boolean;
+  showQmlBoxes: boolean;
+  showBreakerBoxes: boolean;
+  showHistoricalBoxes: boolean;
+  showBos: boolean;
+  showMss: boolean;
+  showSweepsAndFailedMss: boolean;
+  showMotherCandles: boolean;
+  showCrossTfOverlays: boolean;
+  crossTfSources: LiveTimeframe[];
+  showSignals: boolean;
+  showFibs: boolean;
+}
 
 export interface LiveChartSettings {
   visualStyle: ChartVisualStyle;
@@ -104,4 +316,16 @@ export interface LiveChartSettings {
   showVolume: boolean;
   showClosedVsFormingBadge: boolean;
   showUtcTimestamps: boolean;
+  soundAlerts: boolean;
+  browserAlerts: boolean;
+}
+
+export interface LiveToastNotification {
+  id: string;
+  sourceTf: LiveTimeframe;
+  title: string;
+  detail: string;
+  ruleId: string;
+  tone: 'bull' | 'bear' | 'neutral';
+  createdAt: number;
 }

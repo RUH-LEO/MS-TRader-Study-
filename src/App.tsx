@@ -2183,7 +2183,29 @@ export default function App() {
         )}
 
         {currentView === 'live-marking' && (
-          <LiveMarkingView studyState={state} />
+          <LiveMarkingView
+            studyState={state}
+            onJumpToRule={(ruleId) => {
+              const targetRule = state.rules.find((r) => r.id === ruleId);
+              if (!targetRule) return;
+              const targetLec = state.lectures.find(
+                (l) => l.lectureNumber === targetRule.lectureNumber,
+              );
+              const firstCard = targetRule.relatedTopicCardId
+                ? targetLec?.topicCards.find((c) => c.id === targetRule.relatedTopicCardId)
+                : targetLec?.topicCards[0];
+              setState((prev) => ({
+                ...prev,
+                progress: {
+                  ...prev.progress,
+                  lastView: 'deep-study',
+                  lastLectureNumber: targetRule.lectureNumber,
+                  lastRuleId: targetRule.id,
+                  ...(firstCard ? { lastCardId: firstCard.id } : {}),
+                },
+              }));
+            }}
+          />
         )}
 
         {currentView === 'market-sessions' && (

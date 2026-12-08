@@ -17,10 +17,19 @@ import {
 } from 'lucide-react';
 import type {
   ChartLabelScale,
+  CrossTfOverlayItem,
   LiveCandle,
   LiveChartSettings,
+  LiveOverlayVisibility,
   LiveTimeframe,
+  MotherCandleBox,
+  StructureBoxZone,
+  StructureEventMark,
+  StructurePointMark,
+  StudyTradeSignal,
   TimeframeCapability,
+  TimeframeStructureResult,
+  WhyMarkTarget,
 } from '../types/liveMarking';
 
 interface LiveCandlestickChartProps {
@@ -28,13 +37,31 @@ interface LiveCandlestickChartProps {
   timeframe: LiveTimeframe;
   capability: TimeframeCapability;
   candles: LiveCandle[];
+  structure: TimeframeStructureResult | null;
+  crossTfOverlays: CrossTfOverlayItem[];
+  signals: StudyTradeSignal[];
+  overlays: LiveOverlayVisibility;
   loading: boolean;
   loadingOlder: boolean;
   hasMoreHistory: boolean;
   error: string | null;
   settings: LiveChartSettings;
+  replayActive: boolean;
+  selectedMarkId: string | null;
+  onSelectMark: (target: WhyMarkTarget | null) => void;
   onRequestOlderHistory: () => void;
   onRetryLoad: () => void;
+}
+
+interface HitRegion {
+  id: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  priority: number;
+  target: WhyMarkTarget;
+  hoverSummary?: string;
 }
 
 const FONT_PX_BY_SCALE: Record<ChartLabelScale, number> = {
@@ -61,18 +88,14 @@ function formatAxisTime(ms: number, tf: LiveTimeframe, useUtc: boolean): string 
     const day = String(d.getUTCDate()).padStart(2, '0');
     const hh = String(d.getUTCHours()).padStart(2, '0');
     const mm = String(d.getUTCMinutes()).padStart(2, '0');
-    if (tf === '1d' || tf === '1w' || tf === '1M') {
-      return `${day} ${mon}`;
-    }
+    if (tf === '1d' || tf === '1w' || tf === '1M') return `${day} ${mon}`;
     return `${day} ${mon} ${hh}:${mm}`;
   }
   const mon = d.toLocaleString('en-US', { month: 'short' });
   const day = String(d.getDate()).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  if (tf === '1d' || tf === '1w' || tf === '1M') {
-    return `${day} ${mon}`;
-  }
+  if (tf === '1d' || tf === '1w' || tf === '1M') return `${day} ${mon}`;
   return `${day} ${mon} ${hh}:${mm}`;
 }
 
@@ -91,40 +114,67 @@ function formatFullTimestamp(ms: number, useUtc: boolean): string {
   });
 }
 
+function findBarIndexByTime(visibleCandles: readonly LiveCandle[], timeMs: number): number | null {
+  if (visibleCandles.length === 0) return null;
+  if (timeMs <= visibleCandles[0].openTime) return 0;
+  if (timeMs >= visibleCandles[visibleCandles.length - 1].closeTime) {
+    return visibleCandles.length - 1;
+  }
+  for (let i = 0; i < visibleCandles.length; i += 1) {
+    if (timeMs >= visibleCandles[i].openTime && timeMs <= visibleCandles[i].closeTime) {
+      return i;
+    }
+    if (visibleCandles[i].openTime >= timeMs) return i;
+  }
+  return visibleCandles.length - 1;
+}
+
 export function LiveCandlestickChart({
   coinLabel,
   timeframe,
   capability,
   candles,
+  structure,
+  crossTfOverlays,
+  signals,
+  overlays,
   loading,
   loadingOlder,
   hasMoreHistory,
   error,
   settings,
+  replayActive,
+  selectedMarkId,
+  onSelectMark,
   onRequestOlderHistory,
   onRetryLoad,
 }: LiveCandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hitRegionsRef = useRef<HitRegion[]>([]);
   const [size, setSize] = useState<{ width: number; height: number }>({
     width: 960,
-    height: 520,
+    height: 540,
   });
 
-  // Viewport measured in bars from the right edge (offsetFromRight = 0 means latest candle is at right edge)
-  const [visibleBars, setVisibleBars] = useState<number>(110);
+  const [visibleBars, setVisibleBars] = useState<number>(120);
   const [offsetFromRight, setOffsetFromRight] = useState<number>(0);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
+  const [hoveredBoxInfo, setHoveredBoxInfo] = useState<{
+    x: number;
+    y: number;
+    lines: string[];
+  } | null>(null);
 
   const dragStateRef = useRef<{
     active: boolean;
+    moved: boolean;
     startX: number;
     startOffset: number;
-  }>({ active: false, startX: 0, startOffset: 0 });
+  }>({ active: false, moved: false, startX: 0, startOffset: 0 });
 
   const autoOlderRequestedForLenRef = useRef<number>(0);
 
-  // Reset pan to latest edge only when coin or timeframe identity changes
   useEffect(() => {
     setOffsetFromRight(0);
     autoOlderRequestedForLenRef.current = 0;
@@ -149,7 +199,7 @@ export function LiveCandlestickChart({
   }, []);
 
   const total = candles.length;
-  const clampedVisible = Math.max(18, Math.min(340, visibleBars));
+  const clampedVisible = Math.max(18, Math.min(360, visibleBars));
   const maxOffset = Math.max(0, total - Math.min(total, 12));
   const clampedOffset = Math.max(0, Math.min(maxOffset, offsetFromRight));
 
@@ -165,9 +215,9 @@ export function LiveCandlestickChart({
     [candles, sliceBounds],
   );
 
-  // Trigger backward history fetch if user pans close to left edge
   useEffect(() => {
     if (
+      !replayActive &&
       total > 0 &&
       sliceBounds.startIdx <= 12 &&
       hasMoreHistory &&
@@ -183,6 +233,7 @@ export function LiveCandlestickChart({
     loading,
     loadingOlder,
     onRequestOlderHistory,
+    replayActive,
     sliceBounds.startIdx,
     total,
   ]);
@@ -201,13 +252,13 @@ export function LiveCandlestickChart({
     }
     const span = Math.max(max - min, Math.abs(max) * 0.0005 || 1);
     return {
-      min: min - span * 0.1,
-      max: max + span * 0.1,
+      min: min - span * 0.14,
+      max: max + span * 0.14,
       maxVol: Math.max(maxVol, 1e-9),
     };
   }, [visibleCandles]);
 
-  const rightAxisWidth = 82;
+  const rightAxisWidth = 86;
   const bottomAxisHeight = 28;
   const plotWidth = Math.max(100, size.width - rightAxisWidth);
   const plotHeight = Math.max(120, size.height - bottomAxisHeight);
@@ -218,10 +269,7 @@ export function LiveCandlestickChart({
     const slotW = plotWidth / Math.max(1, visibleCandles.length);
     const idx = Math.floor(hoverPos.x / slotW);
     if (idx < 0 || idx >= visibleCandles.length) return null;
-    return {
-      idx,
-      candle: visibleCandles[idx],
-    };
+    return { idx, candle: visibleCandles[idx] };
   }, [hoverPos, plotWidth, visibleCandles]);
 
   const drawChart = useCallback(() => {
@@ -238,27 +286,27 @@ export function LiveCandlestickChart({
       canvas.height = targetH;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const hits: HitRegion[] = [];
 
-    // Background field
+    // Background
     ctx.fillStyle = '#0f1318';
     ctx.fillRect(0, 0, size.width, size.height);
 
     const fontPx = FONT_PX_BY_SCALE[settings.labelScale];
-    ctx.font = `500 ${fontPx}px "JetBrains Mono", ui-monospace, monospace`;
-
-    // Horizontal gridlines & price ticks
-    const gridRows = 6;
     const span = Math.max(1e-9, priceRange.max - priceRange.min);
     const priceToY = (p: number) =>
       plotHeight - ((p - priceRange.min) / span) * plotHeight;
     const yToPrice = (y: number) =>
       priceRange.min + ((plotHeight - y) / plotHeight) * span;
 
+    // Grid & right scale
+    ctx.font = `500 ${fontPx}px "JetBrains Mono", ui-monospace, monospace`;
     ctx.lineWidth = 1;
-    for (let i = 0; i <= gridRows; i++) {
+    const gridRows = 6;
+    for (let i = 0; i <= gridRows; i += 1) {
       const ratio = i / gridRows;
       const y = Math.round(ratio * plotHeight) + 0.5;
-      ctx.strokeStyle = '#1b222c';
+      ctx.strokeStyle = '#1a2029';
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(plotWidth, y);
@@ -273,7 +321,6 @@ export function LiveCandlestickChart({
       }
     }
 
-    // Axis dividers
     ctx.strokeStyle = '#252f3d';
     ctx.beginPath();
     ctx.moveTo(plotWidth + 0.5, 0);
@@ -282,17 +329,30 @@ export function LiveCandlestickChart({
     ctx.lineTo(size.width, plotHeight + 0.5);
     ctx.stroke();
 
-    if (visibleCandles.length === 0) return;
+    if (visibleCandles.length === 0) {
+      hitRegionsRef.current = [];
+      return;
+    }
 
     const count = visibleCandles.length;
     const slotW = plotWidth / count;
     const bodyW = Math.max(2, Math.min(18, Math.floor(slotW * 0.68)));
+    const firstVisTime = visibleCandles[0].openTime;
+    const lastVisTime = visibleCandles[visibleCandles.length - 1].closeTime;
 
-    // Vertical time ticks (~6-8 ticks)
+    const timeToXCenter = (timeMs: number): number | null => {
+      if (timeMs < firstVisTime) return 0;
+      if (timeMs > lastVisTime) return plotWidth;
+      const idx = findBarIndexByTime(visibleCandles, timeMs);
+      if (idx === null) return null;
+      return idx * slotW + slotW / 2;
+    };
+
+    // Vertical time ticks
     const tickStride = Math.max(1, Math.ceil(count / 7));
     for (let i = 0; i < count; i += tickStride) {
       const cx = Math.round(i * slotW + slotW / 2) + 0.5;
-      ctx.strokeStyle = '#171d25';
+      ctx.strokeStyle = '#161c24';
       ctx.beginPath();
       ctx.moveTo(cx, 0);
       ctx.lineTo(cx, plotHeight);
@@ -309,27 +369,203 @@ export function LiveCandlestickChart({
       ctx.fillText(label, cx, plotHeight + bottomAxisHeight / 2);
     }
 
-    // Optional volume histogram along bottom 16% of plot
+    // Clip to plot area for overlays & candles
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, plotWidth, plotHeight);
+    ctx.clip();
+
+    // 1. Optional Auto-Fib levels on active parent leg (L15)
+    if (overlays.showFibs && structure?.activeParentP2 && structure?.activeParentP3) {
+      const anchorLow = Math.min(structure.activeParentP2, structure.activeParentP3);
+      const anchorHigh = Math.max(structure.activeParentP2, structure.activeParentP3);
+      const fibSpan = anchorHigh - anchorLow;
+      if (fibSpan > 0) {
+        const isBull = structure.parentDirection === 'bullish';
+        const ratios = [0.236, 0.382, 0.5, 0.618];
+        for (const r of ratios) {
+          const lvl = isBull ? anchorHigh - fibSpan * r : anchorLow + fibSpan * r;
+          const y = priceToY(lvl);
+          if (y < 10 || y > plotHeight - 10) continue;
+          ctx.save();
+          ctx.setLineDash([2, 4]);
+          ctx.strokeStyle =
+            r <= 0.382 ? 'rgba(56, 189, 248, 0.38)' : 'rgba(245, 158, 11, 0.42)';
+          ctx.beginPath();
+          ctx.moveTo(plotWidth * 0.45, y);
+          ctx.lineTo(plotWidth, y);
+          ctx.stroke();
+          ctx.fillStyle = r <= 0.382 ? 'rgba(125, 211, 252, 0.8)' : 'rgba(253, 224, 71, 0.8)';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'bottom';
+          ctx.font = `500 ${Math.max(9, fontPx - 1)}px "JetBrains Mono", monospace`;
+          ctx.fillText(`${r} · ${formatPriceSmart(lvl)}`, plotWidth - 6, y - 2);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 2. Cross-TF Source-Tagged Box Overlays (drawn behind own-TF boxes)
+    if (overlays.showCrossTfOverlays) {
+      for (const item of crossTfOverlays) {
+        if (item.category !== 'box' || item.top === undefined || item.bottom === undefined) continue;
+        if (item.endTime && item.endTime < firstVisTime) continue;
+        const x1 = timeToXCenter(item.time) ?? 0;
+        const x2 = item.endTime ? (timeToXCenter(item.endTime) ?? plotWidth) : plotWidth;
+        if (x2 <= x1) continue;
+        const yTop = priceToY(item.top);
+        const yBot = priceToY(item.bottom);
+        const h = Math.max(3, yBot - yTop);
+        const isHist = item.status === 'historical';
+
+        ctx.save();
+        ctx.fillStyle = isHist
+          ? 'rgba(148, 163, 184, 0.06)'
+          : item.direction === 'bullish'
+            ? 'rgba(45, 212, 191, 0.08)'
+            : 'rgba(251, 146, 60, 0.08)';
+        ctx.strokeStyle = isHist
+          ? 'rgba(148, 163, 184, 0.25)'
+          : item.direction === 'bullish'
+            ? 'rgba(45, 212, 191, 0.45)'
+            : 'rgba(251, 146, 60, 0.45)';
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1;
+        ctx.fillRect(x1, yTop, x2 - x1, h);
+        ctx.strokeRect(x1, yTop, x2 - x1, h);
+
+        ctx.font = `600 ${Math.max(9, fontPx - 1)}px "JetBrains Mono", monospace`;
+        ctx.fillStyle = item.direction === 'bullish' ? '#5eead4' : '#fdba74';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillText(item.label, Math.min(plotWidth - 6, x2 - 4), yTop + 3);
+        ctx.restore();
+      }
+    }
+
+    // 3. Own-TF QML & Breaker Boxes
+    const drawBox = (box: StructureBoxZone) => {
+      if (box.kind === 'QML' && !overlays.showQmlBoxes) return;
+      if (box.kind === 'BRK' && !overlays.showBreakerBoxes) return;
+      if (box.status === 'historical' && !overlays.showHistoricalBoxes) return;
+      if (box.endTime && box.endTime < firstVisTime) return;
+      if (box.sourceCandleTime > lastVisTime) return;
+
+      const xStart = timeToXCenter(box.sourceCandleTime) ?? 0;
+      const xEnd = box.endTime ? (timeToXCenter(box.endTime) ?? plotWidth) : plotWidth;
+      if (xEnd <= xStart) return;
+
+      const yTop = priceToY(box.top);
+      const yBot = priceToY(box.bottom);
+      const boxH = Math.max(4, yBot - yTop);
+      const isHist = box.status === 'historical';
+      const isSelected = selectedMarkId === box.id;
+
+      const fillCol = isHist
+        ? 'rgba(148, 163, 184, 0.08)'
+        : box.kind === 'QML'
+          ? 'rgba(34, 211, 238, 0.14)'
+          : 'rgba(245, 158, 11, 0.14)';
+      const borderCol = isSelected
+        ? '#ffffff'
+        : isHist
+          ? 'rgba(148, 163, 184, 0.40)'
+          : box.kind === 'QML'
+            ? 'rgba(34, 211, 238, 0.72)'
+            : 'rgba(245, 158, 11, 0.76)';
+
+      ctx.save();
+      ctx.fillStyle = fillCol;
+      ctx.fillRect(xStart, yTop, xEnd - xStart, boxH);
+      if (isHist) ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = borderCol;
+      ctx.lineWidth = isSelected ? 2 : 1.15;
+      ctx.strokeRect(xStart + 0.5, yTop + 0.5, Math.max(2, xEnd - xStart - 1), boxH);
+
+      const tagText = `${box.scope === 'local' ? 'Local ' : ''}${box.kind} ${box.sourcePointLabel}${
+        box.status === 'tested' ? ' · tested' : isHist ? ' · hist' : ''
+      }`;
+      ctx.font = `600 ${Math.max(9, fontPx - 1)}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = isHist
+        ? '#94a3b8'
+        : box.kind === 'QML'
+          ? '#67e8f9'
+          : '#fcd34d';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(tagText, Math.max(4, xStart + 5), yTop + 3);
+      ctx.restore();
+
+      hits.push({
+        id: box.id,
+        x1: xStart,
+        y1: yTop,
+        x2: xEnd,
+        y2: yTop + boxH,
+        priority: 1,
+        target: { kind: 'box', item: box },
+        hoverSummary: `${box.sourceTf} · ${box.scope.toUpperCase()} ${box.kind} (${box.sourcePointLabel}) · ${formatFullTimestamp(box.sourceCandleTime, settings.showUtcTimestamps)} · Bounds: ${formatPriceSmart(box.bottom)} – ${formatPriceSmart(box.top)} · Rule: ${box.rule.ruleId} · Status: ${box.status}`,
+      });
+    };
+
+    for (const box of structure?.boxes ?? []) {
+      drawBox(box);
+    }
+
+    // 4. Mother Candle Zones (L03-R05)
+    if (overlays.showMotherCandles) {
+      for (const mc of (structure?.motherCandles ?? []).slice(-6)) {
+        if (mc.openTime < firstVisTime || mc.openTime > lastVisTime) continue;
+        const x1 = timeToXCenter(mc.openTime);
+        if (x1 === null) continue;
+        const yTop = priceToY(mc.highPrice);
+        const yBot = priceToY(mc.lowPrice);
+        const xEnd = Math.min(plotWidth, x1 + slotW * 5);
+        ctx.save();
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle =
+          mc.status === 'cancelled' ? 'rgba(244, 63, 94, 0.45)' : 'rgba(167, 139, 250, 0.6)';
+        ctx.strokeRect(x1 - bodyW / 2, yTop, Math.max(bodyW, xEnd - x1), Math.max(4, yBot - yTop));
+        ctx.font = `600 9px "JetBrains Mono", monospace`;
+        ctx.fillStyle = mc.status === 'cancelled' ? '#fda4af' : '#c4b5fd';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(mc.status === 'cancelled' ? 'MC×' : 'MC', x1 - bodyW / 2, yTop - 2);
+        ctx.restore();
+
+        hits.push({
+          id: mc.id,
+          x1: x1 - bodyW / 2,
+          y1: yTop - 12,
+          x2: xEnd,
+          y2: yBot,
+          priority: 2,
+          target: { kind: 'mother', item: mc },
+        });
+      }
+    }
+
+    // 5. Volume Histogram
     if (settings.showVolume) {
-      const maxVolHeight = plotHeight * 0.16;
-      for (let i = 0; i < count; i++) {
+      const maxVolHeight = plotHeight * 0.14;
+      for (let i = 0; i < count; i += 1) {
         const c = visibleCandles[i];
         const vh = (c.volume / priceRange.maxVol) * maxVolHeight;
         const xLeft = i * slotW + (slotW - bodyW) / 2;
         const isBull = c.close >= c.open;
         ctx.fillStyle = isBull
           ? c.isClosed
-            ? 'rgba(34, 181, 155, 0.18)'
-            : 'rgba(34, 181, 155, 0.10)'
+            ? 'rgba(34, 181, 155, 0.17)'
+            : 'rgba(34, 181, 155, 0.09)'
           : c.isClosed
-            ? 'rgba(224, 88, 99, 0.18)'
-            : 'rgba(224, 88, 99, 0.10)';
+            ? 'rgba(224, 88, 99, 0.17)'
+            : 'rgba(224, 88, 99, 0.09)';
         ctx.fillRect(xLeft, plotHeight - vh, bodyW, vh);
       }
     }
 
-    // Draw candles
-    for (let i = 0; i < count; i++) {
+    // 6. Candlesticks
+    for (let i = 0; i < count; i += 1) {
       const c = visibleCandles[i];
       const cx = Math.round(i * slotW + slotW / 2);
       const yHigh = priceToY(c.high);
@@ -337,18 +573,13 @@ export function LiveCandlestickChart({
       const yOpen = priceToY(c.open);
       const yClose = priceToY(c.close);
       const isBull = c.close >= c.open;
-      const upColor = '#22b59b';
-      const downColor = '#e05863';
-      const strokeColor = isBull ? upColor : downColor;
+      const strokeColor = isBull ? '#22b59b' : '#e05863';
       const bodyTop = Math.min(yOpen, yClose);
       const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
       const xLeft = Math.round(cx - bodyW / 2);
 
-      // Wick
       ctx.save();
-      if (!c.isClosed) {
-        ctx.globalAlpha = 0.68;
-      }
+      if (!c.isClosed) ctx.globalAlpha = 0.68;
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = Math.max(1, Math.min(2, bodyW * 0.16));
       ctx.beginPath();
@@ -365,32 +596,25 @@ export function LiveCandlestickChart({
         ctx.moveTo(cx, yClose);
         ctx.lineTo(cx + tickHalf, yClose);
         ctx.stroke();
+      } else if (!c.isClosed) {
+        ctx.fillStyle = isBull ? 'rgba(34, 181, 155, 0.28)' : 'rgba(224, 88, 99, 0.28)';
+        ctx.fillRect(xLeft, bodyTop, bodyW, bodyH);
+        ctx.setLineDash([3, 2]);
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(xLeft + 0.5, bodyTop + 0.5, Math.max(1, bodyW - 1), Math.max(1, bodyH - 1));
+      } else if (settings.visualStyle === 'hollow' && isBull) {
+        ctx.fillStyle = '#0f1318';
+        ctx.fillRect(xLeft, bodyTop, bodyW, bodyH);
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(xLeft + 0.5, bodyTop + 0.5, Math.max(1, bodyW - 1), Math.max(1, bodyH - 1));
       } else {
-        const isHollow = settings.visualStyle === 'hollow' && isBull;
-        if (!c.isClosed) {
-          // Forming candle: translucent fill + dashed border so user never mistakes it for a closed confirmation
-          ctx.fillStyle = isBull
-            ? 'rgba(34, 181, 155, 0.28)'
-            : 'rgba(224, 88, 99, 0.28)';
-          ctx.fillRect(xLeft, bodyTop, bodyW, bodyH);
-          ctx.setLineDash([3, 2]);
-          ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = 1.25;
-          ctx.strokeRect(xLeft + 0.5, bodyTop + 0.5, Math.max(1, bodyW - 1), Math.max(1, bodyH - 1));
-        } else if (isHollow) {
-          ctx.fillStyle = '#0f1318';
-          ctx.fillRect(xLeft, bodyTop, bodyW, bodyH);
-          ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = 1.25;
-          ctx.strokeRect(xLeft + 0.5, bodyTop + 0.5, Math.max(1, bodyW - 1), Math.max(1, bodyH - 1));
-        } else {
-          ctx.fillStyle = strokeColor;
-          ctx.fillRect(xLeft, bodyTop, bodyW, bodyH);
-        }
+        ctx.fillStyle = strokeColor;
+        ctx.fillRect(xLeft, bodyTop, bodyW, bodyH);
       }
       ctx.restore();
 
-      // Explicit FORMING callout next to forming candle
       if (!c.isClosed && settings.showClosedVsFormingBadge) {
         const label = 'FORMING';
         const tagY = Math.max(18, yHigh - 12);
@@ -401,7 +625,6 @@ export function LiveCandlestickChart({
         const pillX = Math.min(plotWidth - pillW - 4, Math.max(4, cx - pillW / 2));
         ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
         ctx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
-        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(pillX, tagY - 9, pillW, 17, 3);
         ctx.fill();
@@ -413,6 +636,316 @@ export function LiveCandlestickChart({
         ctx.restore();
       }
     }
+
+    // 7. Structure Event Lines & Badges (BOS, MSS, Failed MSS, Sweep, Handoff)
+    const drawEvent = (evt: StructureEventMark) => {
+      if (evt.kind === 'BOS' && !overlays.showBos) return;
+      if (evt.kind === 'MSS' && !overlays.showMss) return;
+      if ((evt.kind === 'FAILED_MSS' || evt.kind === 'SWEEP') && !overlays.showSweepsAndFailedMss) return;
+      if (evt.kind === 'HANDOFF' && !overlays.showLocalAE) return;
+      if ((evt.kind === 'THREE_WAVE_IGNORE' || evt.kind === 'FIRST_VAR_VOID') && !overlays.showLocalAE) return;
+      if (evt.time < firstVisTime || evt.time > lastVisTime) return;
+
+      const x = timeToXCenter(evt.time);
+      if (x === null) return;
+      const y = priceToY(evt.price);
+      const isSelected = selectedMarkId === evt.id;
+
+      const color =
+        evt.kind === 'MSS'
+          ? evt.direction === 'bullish'
+            ? '#34d399'
+            : '#fb7185'
+          : evt.kind === 'BOS'
+            ? '#38bdf8'
+            : evt.kind === 'FAILED_MSS'
+              ? '#f43f5e'
+              : evt.kind === 'SWEEP'
+                ? '#fbbf24'
+                : '#c084fc';
+
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = isSelected ? 2 : 1.1;
+      const lineStart = evt.referenceTime
+        ? Math.max(0, timeToXCenter(evt.referenceTime) ?? x - slotW * 6)
+        : Math.max(0, x - slotW * 5);
+      ctx.beginPath();
+      ctx.moveTo(lineStart, y);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+
+      ctx.font = `700 ${Math.max(9, fontPx - 1)}px "JetBrains Mono", monospace`;
+      const tw = ctx.measureText(evt.label).width;
+      const pw = tw + 10;
+      const px = Math.min(plotWidth - pw - 2, Math.max(2, x - pw / 2));
+      const py = evt.direction === 'bullish' ? Math.max(12, y - 16) : Math.min(plotHeight - 20, y + 6);
+
+      ctx.fillStyle = '#0f1318';
+      ctx.strokeStyle = isSelected ? '#ffffff' : color;
+      ctx.lineWidth = isSelected ? 1.8 : 1;
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, 16, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(evt.label, px + pw / 2, py + 8);
+      ctx.restore();
+
+      hits.push({
+        id: evt.id,
+        x1: px,
+        y1: py,
+        x2: px + pw,
+        y2: py + 16,
+        priority: 4,
+        target: { kind: 'event', item: evt },
+      });
+    };
+
+    for (const evt of structure?.events ?? []) {
+      drawEvent(evt);
+    }
+
+    // 8. Parent 1-2-3 / 3.1 & Local A-E Points
+    const drawPoint = (pt: StructurePointMark) => {
+      if (pt.scope === 'parent' && !overlays.showParent123) return;
+      if (pt.scope === 'local' && !overlays.showLocalAE) return;
+      if (pt.extremeTime < firstVisTime || pt.extremeTime > lastVisTime) return;
+
+      const x = timeToXCenter(pt.extremeTime);
+      if (x === null) return;
+      const y = priceToY(pt.price);
+      const isSelected = selectedMarkId === pt.id;
+
+      const isHigh =
+        (pt.direction === 'bullish' &&
+          (pt.pointKey === '1' || pt.pointKey === '3' || pt.pointKey === '3.1' || pt.pointKey === '3.2' || pt.pointKey === '3.3' || pt.pointKey === '3?' || pt.pointKey === 'B' || pt.pointKey === 'D')) ||
+        (pt.direction === 'bearish' &&
+          (pt.pointKey === '2' || pt.pointKey === 'A' || pt.pointKey === 'C' || pt.pointKey === 'E' || pt.pointKey === 'E?'));
+
+      const offsetY = isHigh ? (pt.scope === 'local' ? -15 : -24) : (pt.scope === 'local' ? 15 : 24);
+      const labelY = Math.max(12, Math.min(plotHeight - 12, y + offsetY));
+
+      const bgColor =
+        pt.status === 'developing'
+          ? 'rgba(245, 158, 11, 0.22)'
+          : pt.scope === 'parent'
+            ? 'rgba(20, 184, 166, 0.24)'
+            : 'rgba(168, 85, 247, 0.24)';
+      const fgColor =
+        pt.status === 'developing'
+          ? '#fbbf24'
+          : pt.scope === 'parent'
+            ? '#5eead4'
+            : '#d8b4fe';
+      const borderColor = isSelected ? '#ffffff' : fgColor;
+
+      ctx.save();
+      ctx.font = `700 ${fontPx}px "JetBrains Mono", monospace`;
+      const tw = ctx.measureText(pt.label).width;
+      const bw = Math.max(20, tw + 10);
+      const bh = 18;
+      const bx = Math.min(plotWidth - bw - 2, Math.max(2, x - bw / 2));
+      const by = labelY - bh / 2;
+
+      // Connector stem from candle extreme to badge
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, isHigh ? by + bh : by);
+      ctx.stroke();
+
+      ctx.fillStyle = bgColor;
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = isSelected ? 2 : 1.1;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = fgColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pt.label, bx + bw / 2, labelY);
+      ctx.restore();
+
+      hits.push({
+        id: pt.id,
+        x1: bx,
+        y1: by,
+        x2: bx + bw,
+        y2: by + bh,
+        priority: 5,
+        target: { kind: 'point', item: pt },
+      });
+    };
+
+    // Structural leg connectors (Parent 1-2-3 teal dashed, Local A-E violet dotted)
+    if (overlays.showParent123 && structure) {
+      const parentLegPts = structure.points.filter(
+        (p) => p.scope === 'parent' && p.pointKey !== '3.1' && p.pointKey !== '3.2' && p.pointKey !== '3.3',
+      );
+      if (parentLegPts.length >= 2) {
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = 'rgba(45, 212, 191, 0.42)';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        let started = false;
+        for (const pt of parentLegPts) {
+          const px = timeToXCenter(pt.extremeTime);
+          if (px === null) continue;
+          const py = priceToY(pt.price);
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        if (started) ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (overlays.showLocalAE && structure) {
+      const localLegPts = structure.points.filter(
+        (p) => p.scope === 'local' && p.label !== 'C→1',
+      );
+      if (localLegPts.length >= 2) {
+        ctx.save();
+        ctx.setLineDash([2, 3]);
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.48)';
+        ctx.lineWidth = 1.15;
+        ctx.beginPath();
+        let started = false;
+        for (const pt of localLegPts) {
+          const px = timeToXCenter(pt.extremeTime);
+          if (px === null) continue;
+          const py = priceToY(pt.price);
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        if (started) ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    for (const pt of structure?.points ?? []) {
+      drawPoint(pt);
+    }
+
+    // 9. Cross-TF Event Badges ([1m] MSS+, [5m] BOS, etc.)
+    if (overlays.showCrossTfOverlays) {
+      let stagger = 0;
+      for (const item of crossTfOverlays) {
+        if (item.category !== 'event' || item.price === undefined) continue;
+        if (item.time < firstVisTime || item.time > lastVisTime) continue;
+        const x = timeToXCenter(item.time);
+        if (x === null) continue;
+        const y = Math.max(22, Math.min(plotHeight - 24, priceToY(item.price) + (stagger % 2 === 0 ? -18 : 18)));
+        stagger += 1;
+
+        ctx.save();
+        ctx.font = `600 ${Math.max(9, fontPx - 1)}px "JetBrains Mono", monospace`;
+        const tw = ctx.measureText(item.label).width;
+        const pw = tw + 10;
+        const px = Math.min(plotWidth - pw - 2, Math.max(2, x - pw / 2));
+        const py = y - 8;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+        ctx.strokeStyle = item.direction === 'bullish' ? '#2dd4bf' : '#fb923c';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, 16, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = item.direction === 'bullish' ? '#99f6e4' : '#fed7aa';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(item.label, px + pw / 2, py + 8);
+        ctx.restore();
+      }
+    }
+
+    // 10. SBT Study Signals (M1–M5, M7, M8)
+    if (overlays.showSignals) {
+      for (const sig of signals) {
+        if (sig.time < firstVisTime || sig.time > lastVisTime) continue;
+        const x = timeToXCenter(sig.time);
+        if (x === null) continue;
+        const isLong = sig.direction === 'long';
+        const c = visibleCandles.find((bar) => bar.openTime === sig.time);
+        const anchorY = c ? priceToY(isLong ? c.low : c.high) : priceToY(sig.entryPrice);
+        const py = isLong ? Math.min(plotHeight - 24, anchorY + 26) : Math.max(18, anchorY - 26);
+        const text = `${sig.model} ${isLong ? '▲' : '▼'}${sig.newsCaution ? ' !' : ''}`;
+        const isSelected = selectedMarkId === sig.id;
+
+        ctx.save();
+        ctx.font = `700 ${fontPx}px "JetBrains Mono", monospace`;
+        const tw = ctx.measureText(text).width;
+        const pw = tw + 12;
+        const px = Math.min(plotWidth - pw - 4, Math.max(4, x - pw / 2));
+
+        ctx.fillStyle = isLong ? 'rgba(16, 185, 129, 0.92)' : 'rgba(225, 29, 72, 0.92)';
+        ctx.strokeStyle = isSelected ? '#ffffff' : '#0f1318';
+        ctx.lineWidth = isSelected ? 2 : 1;
+        ctx.beginPath();
+        ctx.roundRect(px, py - 9, pw, 18, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, px + pw / 2, py);
+
+        // If selected, draw SL / TP1 / TP2 levels cleanly to the right
+        if (isSelected) {
+          const levels = [
+            { price: sig.stopLoss, label: `SL ${formatPriceSmart(sig.stopLoss)}`, color: '#fb7185' },
+            { price: sig.tp1, label: `TP1 ${formatPriceSmart(sig.tp1)}`, color: '#34d399' },
+            { price: sig.tp2, label: `TP2 ${formatPriceSmart(sig.tp2)}`, color: '#60a5fa' },
+          ];
+          for (const lv of levels) {
+            const ly = priceToY(lv.price);
+            if (ly < 4 || ly > plotHeight - 4) continue;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeStyle = lv.color;
+            ctx.beginPath();
+            ctx.moveTo(x, ly);
+            ctx.lineTo(plotWidth, ly);
+            ctx.stroke();
+            ctx.fillStyle = lv.color;
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(lv.label, plotWidth - 6, ly - 2);
+          }
+        }
+        ctx.restore();
+
+        hits.push({
+          id: sig.id,
+          x1: px,
+          y1: py - 9,
+          x2: px + pw,
+          y2: py + 9,
+          priority: 6,
+          target: { kind: 'signal', item: sig },
+        });
+      }
+    }
+
+    ctx.restore(); // end plot clip
 
     // Current latest close price dashed line & right-scale pill
     const latest = visibleCandles[visibleCandles.length - 1];
@@ -441,7 +974,7 @@ export function LiveCandlestickChart({
       ctx.fillText(formatPriceSmart(latest.close), plotWidth + 7, tagY);
     }
 
-    // Interactive Crosshair
+    // Crosshair
     if (hoverPos && hoverPos.x >= 0 && hoverPos.x <= plotWidth && hoverPos.y >= 0 && hoverPos.y <= plotHeight) {
       ctx.save();
       ctx.setLineDash([3, 3]);
@@ -481,17 +1014,24 @@ export function LiveCandlestickChart({
         ctx.fillText(tLabel, tX + tW / 2, plotHeight + bottomAxisHeight / 2);
       }
     }
+
+    hitRegionsRef.current = hits;
   }, [
     bottomAxisHeight,
+    crossTfOverlays,
     hoverPos,
     hoveredCandle,
+    overlays,
     plotHeight,
     plotWidth,
     priceRange,
     rightAxisWidth,
+    selectedMarkId,
     settings,
+    signals,
     size.height,
     size.width,
+    structure,
     timeframe,
     visibleCandles,
   ]);
@@ -501,9 +1041,22 @@ export function LiveCandlestickChart({
     return () => cancelAnimationFrame(id);
   }, [drawChart]);
 
+  const findTopHitAt = (x: number, y: number): HitRegion | null => {
+    let best: HitRegion | null = null;
+    for (const h of hitRegionsRef.current) {
+      if (x >= h.x1 - 3 && x <= h.x2 + 3 && y >= h.y1 - 3 && y <= h.y2 + 3) {
+        if (!best || h.priority >= best.priority) {
+          best = h;
+        }
+      }
+    }
+    return best;
+  };
+
   const handleMouseDown = (e: ReactMouseEvent<HTMLCanvasElement>) => {
     dragStateRef.current = {
       active: true,
+      moved: false,
       startX: e.clientX,
       startOffset: clampedOffset,
     };
@@ -515,10 +1068,38 @@ export function LiveCandlestickChart({
     const y = e.clientY - rect.top;
     setHoverPos({ x, y });
 
+    // Find hovered box info
+    const boxHits = hitRegionsRef.current.filter(
+      (h) =>
+        h.target.kind === 'box' &&
+        h.hoverSummary &&
+        x >= h.x1 &&
+        x <= h.x2 &&
+        y >= h.y1 &&
+        y <= h.y2,
+    );
+    if (boxHits.length > 0) {
+      const box = boxHits[boxHits.length - 1].target.item as StructureBoxZone;
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `${box.sourceTf} · ${box.scope.toUpperCase()} ${box.kind} (${box.sourcePointLabel}) · ${box.status.toUpperCase()}`,
+          `Source candle: ${formatFullTimestamp(box.sourceCandleTime, settings.showUtcTimestamps)}`,
+          `Bounds: ${formatPriceSmart(box.bottom)} – ${formatPriceSmart(box.top)}`,
+          `Rule: ${box.rule.ruleId} (${box.rule.lecture})`,
+        ],
+      });
+    } else {
+      setHoveredBoxInfo(null);
+    }
+
     if (dragStateRef.current.active && visibleCandles.length > 0) {
-      const slotW = plotWidth / Math.max(1, visibleCandles.length);
       const dx = e.clientX - dragStateRef.current.startX;
-      // Dragging right reveals older history (increases offsetFromRight)
+      if (Math.abs(dx) > 4) {
+        dragStateRef.current.moved = true;
+      }
+      const slotW = plotWidth / Math.max(1, visibleCandles.length);
       const deltaBars = Math.round(dx / Math.max(2, slotW));
       const nextOffset = Math.max(
         0,
@@ -528,8 +1109,22 @@ export function LiveCandlestickChart({
     }
   };
 
-  const handleMouseUpOrLeave = () => {
+  const handleMouseUp = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+    const wasClick = dragStateRef.current.active && !dragStateRef.current.moved;
     dragStateRef.current.active = false;
+    if (!wasClick) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const hit = findTopHitAt(x, y);
+    onSelectMark(hit ? hit.target : null);
+  };
+
+  const handleMouseLeave = () => {
+    dragStateRef.current.active = false;
+    setHoverPos(null);
+    setHoveredBoxInfo(null);
   };
 
   const handleWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
@@ -540,7 +1135,7 @@ export function LiveCandlestickChart({
       return;
     }
     const factor = e.deltaY > 0 ? 1.15 : 0.87;
-    setVisibleBars((prev) => Math.max(18, Math.min(340, Math.round(prev * factor))));
+    setVisibleBars((prev) => Math.max(18, Math.min(360, Math.round(prev * factor))));
   };
 
   const readoutCandle =
@@ -559,6 +1154,14 @@ export function LiveCandlestickChart({
           <span className="font-semibold text-white">{coinLabel}</span>
           <span className="text-slate-500">·</span>
           <span className="text-teal-300">{timeframe}</span>
+          {replayActive && (
+            <>
+              <span className="text-slate-500">·</span>
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                REPLAY
+              </span>
+            </>
+          )}
           {capability.mode === 'aggregated' && (
             <>
               <span className="text-slate-500">·</span>
@@ -589,11 +1192,7 @@ export function LiveCandlestickChart({
                   {formatPriceSmart(readoutCandle.close)}
                 </strong>
               </span>
-              <span
-                className={
-                  pctChange >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                }
-              >
+              <span className={pctChange >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                 {pctChange >= 0 ? '+' : ''}
                 {pctChange.toFixed(2)}%
               </span>
@@ -619,7 +1218,7 @@ export function LiveCandlestickChart({
           <button
             type="button"
             onClick={onRequestOlderHistory}
-            disabled={!hasMoreHistory || loadingOlder || capability.mode === 'unavailable'}
+            disabled={!hasMoreHistory || loadingOlder || capability.mode === 'unavailable' || replayActive}
             className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 hover:bg-slate-700 disabled:opacity-40"
             title="Fetch older historical candles"
           >
@@ -637,7 +1236,7 @@ export function LiveCandlestickChart({
           </button>
           <button
             type="button"
-            onClick={() => setVisibleBars((v) => Math.min(340, Math.round(v * 1.25)))}
+            onClick={() => setVisibleBars((v) => Math.min(360, Math.round(v * 1.25)))}
             className="rounded border border-slate-700 bg-slate-800/80 p-1 text-slate-200 hover:bg-slate-700"
             title="Zoom out"
             aria-label="Zoom out"
@@ -647,7 +1246,7 @@ export function LiveCandlestickChart({
           <button
             type="button"
             onClick={() => {
-              setVisibleBars(110);
+              setVisibleBars(120);
               setOffsetFromRight(0);
             }}
             className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 hover:bg-slate-700"
@@ -672,20 +1271,40 @@ export function LiveCandlestickChart({
       {/* Interactive Canvas Viewport */}
       <div
         ref={containerRef}
-        className="relative h-[500px] w-full select-none sm:h-[540px]"
+        className="relative h-[500px] w-full select-none sm:h-[560px]"
       >
         <canvas
           ref={canvasRef}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUpOrLeave}
-          onMouseLeave={() => {
-            handleMouseUpOrLeave();
-            setHoverPos(null);
-          }}
+          onMouseUp={handleMouseUp}
+          onMouseLeave={handleMouseLeave}
           onWheel={handleWheel}
-          className="h-full w-full cursor-crosshair block"
+          className="block h-full w-full cursor-crosshair"
         />
+
+        {/* Box Hover Details Tooltip */}
+        {hoveredBoxInfo && (
+          <div
+            style={{
+              left: Math.min(size.width - 310, Math.max(12, hoveredBoxInfo.x + 14)),
+              top: Math.max(12, Math.min(size.height - 110, hoveredBoxInfo.y - 20)),
+            }}
+            className="pointer-events-none absolute z-20 w-72 rounded border border-slate-600 bg-[#131820]/95 px-2.5 py-2 text-[11px] font-mono text-slate-100 shadow-lg"
+          >
+            {hoveredBoxInfo.lines.map((ln, idx) => (
+              <div
+                key={idx}
+                className={idx === 0 ? 'font-semibold text-cyan-300' : 'text-slate-300'}
+              >
+                {ln}
+              </div>
+            ))}
+            <div className="mt-1 text-[10px] text-amber-300">
+              Click mark to open &quot;Why this mark?&quot;
+            </div>
+          </div>
+        )}
 
         {loading && candles.length === 0 && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0f1318]/85 px-4 text-center">
@@ -694,7 +1313,7 @@ export function LiveCandlestickChart({
               Loading {coinLabel} · {timeframe} candles from Hyperliquid public feed...
             </p>
             <p className="mt-1 text-xs text-slate-400">
-              Checking local IndexedDB cache and syncing latest closed bars.
+              Checking local IndexedDB cache and syncing ~480 bars.
             </p>
           </div>
         )}
@@ -713,9 +1332,7 @@ export function LiveCandlestickChart({
 
         {error && !loading && candles.length === 0 && capability.mode !== 'unavailable' && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0f1318]/90 px-4 text-center">
-            <p className="text-sm font-semibold text-rose-300">
-              Unable to load candles
-            </p>
+            <p className="text-sm font-semibold text-rose-300">Unable to load candles</p>
             <p className="mt-1 max-w-md text-xs text-slate-400">{error}</p>
             <button
               type="button"
@@ -729,14 +1346,13 @@ export function LiveCandlestickChart({
         )}
       </div>
 
-      {/* Quiet Footer Telemetry */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-[#131820] px-3 py-1.5 text-[11px] text-slate-400 font-mono tabular-nums">
+      {/* Quiet Footer */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-[#131820] px-3 py-1.5 text-[11px] font-mono text-slate-400 tabular-nums">
         <span>
-          Drag chart to pan left · Wheel to zoom · {visibleCandles.length} of {total} bars shown
+          Click any 1-2-3, A-E, QML/BRK, BOS/MSS, or M1-M8 mark to inspect &quot;Why this mark?&quot; · Drag to pan · Wheel to zoom
         </span>
         <span>
-          {candles.filter((c) => c.isClosed).length} closed ·{' '}
-          {candles.some((c) => !c.isClosed) ? '1 forming' : '0 forming'}
+          {visibleCandles.length} of {total} bars · {candles.filter((c) => c.isClosed).length} closed
         </span>
       </div>
     </div>

@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/studyLogic.test.ts src/utils/markingLogic.test.ts src/utils/courseTutorLogic.test.ts src/utils/exchangeLogic.test.ts src/utils/hyperliquidClient.test.ts"
+    "test": "tsx --test src/utils/studyLogic.test.ts src/utils/markingLogic.test.ts src/utils/courseTutorLogic.test.ts src/utils/exchangeLogic.test.ts src/utils/hyperliquidClient.test.ts src/utils/structureEngine.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
