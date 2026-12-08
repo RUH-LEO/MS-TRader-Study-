@@ -1752,7 +1752,10 @@ export function evaluateTimeframeStructure(
           id: `${timeframe}-MSS-${curr.openTime}`,
           kind: 'MSS',
           sequenceId: sequenceId + 1,
-          fibOriginIdx: p3Idx ?? undefined,
+          fibOriginIdx: p3Idx ?? (p2ConfirmIdx != null && p2ConfirmIdx < mssFirstCloseIdx
+            ? findExtremeIndex(closedCandles, p2ConfirmIdx, mssFirstCloseIdx - 1, isBull ? 'high' : 'low', settings)
+            : undefined),
+          fibOriginDeveloping: p3Idx == null,
           scope: 'parent',
           sourceTf: timeframe,
           direction: nextDir,

@@ -64,7 +64,8 @@ export function buildAutoFibs(
     output.push({
       id: event.id + '-fib', kind: event.kind === 'MSS' ? 'FIB-02' : 'FIB-03', scope: 'parent',
       sourceTf, direction: event.direction, triggerTime: trigger.closeTime + 1,
-      confirmedTime: end?.confirmTime ?? null, status: end?.status === 'confirmed' ? 'confirmed' : 'developing',
+      confirmedTime: event.fibOriginDeveloping ? null : end?.confirmTime ?? null,
+      status: !event.fibOriginDeveloping && end?.status === 'confirmed' ? 'confirmed' : 'developing',
       historical: index < triggers.length - 1, anchors, levels: fibLevels(anchors, retracementRatios),
     });
   }

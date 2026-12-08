@@ -168,6 +168,7 @@ export interface StructureEventMark {
   markedReferencePrice?: number;
   confirmationTime?: number;
   fibOriginIdx?: number;
+  fibOriginDeveloping?: boolean;
   sequenceId?: number;
   firstCloseTime?: number;
   rule: RuleAttribution;
