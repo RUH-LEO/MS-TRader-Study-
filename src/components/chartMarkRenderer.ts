@@ -236,7 +236,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         const left = clamp(anchor + dx, 2, Math.max(2, (l.edge ? width : width - reserve) - w - 2));
         const candidate = { x1: left, x2: left + w, y1: top, y2: top + h };
         if (!occupied.some((r) => intersects(r, candidate)) &&
-          !candleClearance.some((r) => intersects(r, candidate))) {
+          (l.edge || !candleClearance.some((r) => intersects(r, candidate)))) {
           rect = candidate;
           break;
         }

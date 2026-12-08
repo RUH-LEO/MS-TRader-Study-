@@ -1,3 +1,4 @@
+import { eligibleStudyPlanLines } from '../utils/signalsAndOverlays';
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -156,7 +157,7 @@ export function LiveCandlestickChart({
   const [anchorTime, setAnchorTime] = useState<number | null>(null);
   const [manualRange, setManualRange] = useState<PriceRange | null>(null);
   const [scaleLocked, setScaleLocked] = useState(false);
-  const [rightSpace, setRightSpace] = useState(12);
+  const [futureBars, setFutureBars] = useState(0);
   const [expandedImports, setExpandedImports] = useState<CrossTfOverlayItem[]>([]);
   // Resolve the open counter against this frame again when the replay cursor, layers or series change.
   const activeImports =
@@ -191,6 +192,7 @@ export function LiveCandlestickChart({
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   useEffect(() => {
     setAnchorTime(null);
+    setFutureBars(0);
     setManualRange(null);
     setScaleLocked(false);
     setExpandedImports([]);
@@ -228,17 +230,18 @@ export function LiveCandlestickChart({
 
   const total = candles.length;
   const clampedVisible = Math.max(18, Math.min(360, visibleBars));
-  const endIdx =
-    anchorTime === null
-      ? total
-      : clamp(barAtOrBefore(candles, anchorTime) + 1, Math.min(total, 5), total);
+  const endIdx = anchorTime === null ? total
+    : clamp(barAtOrBefore(candles, anchorTime) + 1, Math.min(total, 5), total);
+  const viewportEnd = endIdx + futureBars;
   const sliceBounds = useMemo(
-    () => ({ startIdx: Math.max(0, endIdx - clampedVisible), endIdx }),
-    [endIdx, clampedVisible],
+    () => ({ startIdx: Math.max(0, viewportEnd - clampedVisible), endIdx }),
+    [viewportEnd, endIdx, clampedVisible],
   );
   function pinEnd(end: number) {
-    if (end >= total) setAnchorTime(null);
-    else if (total) setAnchorTime(candles[clamp(end - 1, 0, total - 1)].openTime);
+    const rightEdge = clamp(end, Math.min(5, total), total + clampedVisible - 5);
+    setFutureBars(Math.max(0, rightEdge - total));
+    if (rightEdge === total) setAnchorTime(null);
+    else if (total) setAnchorTime(candles[Math.min(total, rightEdge) - 1].openTime);
   }
 
   const visibleCandles = useMemo(
@@ -298,8 +301,8 @@ export function LiveCandlestickChart({
   const plotWidth = Math.max(10, size.width - rightAxisWidth);
   const plotHeight = Math.max(10, size.height - bottomAxisHeight);
 
-  const candlePlotWidth = Math.max(10, plotWidth * (1 - rightSpace / 100));
-  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length);
+  const candlePlotWidth = Math.max(10, plotWidth - 3);
+  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + futureBars);
   const hoveredCandle = useMemo(() => {
     if (!hoverPos || visibleCandles.length === 0) return null;
     if (hoverPos.x < 0 || hoverPos.x > plotWidth) return null;
@@ -668,7 +671,7 @@ export function LiveCandlestickChart({
     if (!total) return;
     const next = zoomTime(total, sliceBounds.startIdx, endIdx, clampedVisible, x / candlePlotWidth, factor);
     setVisibleBars(next.bars);
-    pinEnd(next.end);
+    pinEnd(futureBars ? total + Math.round(futureBars * next.bars / clampedVisible) : next.end);
   }
   const wheelAction = useRef<(e: WheelEvent) => void>(() => {});
   useEffect(() => {
@@ -687,9 +690,9 @@ export function LiveCandlestickChart({
       } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY))
         pinEnd(
           clamp(
-            endIdx + Math.round((e.deltaX * unit) / Math.max(1, slotWidth)),
-            Math.min(total, clampedVisible),
-            total,
+            viewportEnd + Math.round((e.deltaX * unit) / Math.max(1, slotWidth)),
+            Math.min(total, 5),
+            total + clampedVisible - 5,
           ),
         );
       else zoomAt(x, factor);
@@ -711,7 +714,7 @@ export function LiveCandlestickChart({
       gesture.current = {
         startX: pos.x,
         startY: pos.y,
-        startEnd: endIdx,
+        startEnd: viewportEnd,
         range: priceRange,
         axis: pos.x >= plotWidth,
         moved: false,
@@ -756,7 +759,7 @@ export function LiveCandlestickChart({
             clamp(
               g.startEnd - Math.round((x - g.startX) / slotWidth),
               Math.min(5, total),
-              total,
+              total + clampedVisible - 5,
             ),
           );
         setHoveredBoxInfo(null);
@@ -806,8 +809,29 @@ export function LiveCandlestickChart({
   const fitTime = () => {
     setVisibleBars(120);
     setAnchorTime(null);
+    setFutureBars(0);
     fitPrice();
   };
+  function fitStudyLevels() {
+    const cutoff = endIdx === total && nextOpenTime != null ? nextOpenTime : visibleCandles.at(-1)?.closeTime;
+    if (cutoff == null) return;
+    const plan = [...signals].reverse().find(candidate =>
+      candidate.time <= cutoff && eligibleStudyPlanLines(candidate).length > 0);
+    const fib = [...(structure?.autoFibs ?? [])]
+      .sort((a,b) => b.triggerTime - a.triggerTime)
+      .find(candidate => candidate.triggerTime <= cutoff + 1 &&
+        (candidate.confirmedTime == null || candidate.confirmedTime <= cutoff + 1));
+    const prices = [
+      ...(overlays.showSignals && plan ? eligibleStudyPlanLines(plan).map(level => level.price) : []),
+      ...(overlays.showFibs && fib ? [...fib.levels, ...fib.anchors].map(level => level.price) : []),
+    ];
+    if (!prices.length) { fitPrice(); return; }
+    const min = Math.min(autoRange.min, ...prices);
+    const max = Math.max(autoRange.max, ...prices);
+    const margin = (max - min) * 0.035;
+    setScaleLocked(false);
+    setManualRange({min:min - margin,max:max + margin});
+  }
   const readoutCandle = hoveredCandle?.candle ?? visibleCandles[visibleCandles.length - 1] ?? null;
 
   const pctChange =
@@ -891,14 +915,15 @@ export function LiveCandlestickChart({
           >
             Scale · {scaleLocked ? 'Locked' : manualRange ? 'Manual' : 'Auto'}
           </button>
-          <label className="inline-flex items-center gap-1 px-2" title="Move candles away from the price scale">
-            Right space
-            <input aria-label="Right space" type="range" min={0} max={60} value={rightSpace}
-              onChange={event => setRightSpace(Number(event.target.value))} className="w-16"/>
-          </label>
+
           <button type="button" className="rounded border border-slate-700 px-2 py-1" onClick={fitPrice}>
             Fit Price
           </button>
+          {!overlays.step2CheckMode && (overlays.showSignals || overlays.showFibs) && (
+            <button type="button" className="rounded border border-slate-700 px-2 py-1" onClick={fitStudyLevels}>
+              Fit study levels
+            </button>
+          )}
           <button
             type="button"
             onClick={onRequestOlderHistory}
@@ -939,7 +964,7 @@ export function LiveCandlestickChart({
           {anchorTime !== null && (
             <button
               type="button"
-              onClick={() => setAnchorTime(null)}
+              onClick={() => {setAnchorTime(null);setFutureBars(0);}}
               className="inline-flex items-center gap-1 rounded bg-teal px-2 py-1 text-[11px] font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#1e8379]"
             >
               <span>{replayActive ? 'Follow Replay' : 'Go Live'}</span>

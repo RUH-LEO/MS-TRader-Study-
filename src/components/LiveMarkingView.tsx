@@ -884,6 +884,15 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         {compact==='slim' && <><button onClick={toggleReplayMode}>{replayActive?'Exit replay':'Replay'}</button>
           <button onClick={()=>setFitRequest(n=>n+1)}>Fit price</button><button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button></>}
       </nav>
+      <div className="desk-bar" aria-label="Chart study overlays">
+        <button aria-pressed={!overlays.step2CheckMode && overlays.showFibs}
+          onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showFibs:previous.step2CheckMode || !previous.showFibs}))}>Auto Fib</button>
+        <button aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
+          onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showSignals:previous.step2CheckMode || !previous.showSignals}))}>Entry / SL / TP</button>
+        {!overlays.step2CheckMode && overlays.showSignals && (primarySignals.length
+          ? <span>{primarySignals.at(-1)?.planReason}</span>
+          : <span>No qualifying study setup on {selectedTimeframe}</span>)}
+      </div>
       {compact!=='full' && compactMenu && <div className="desk-bar">
         <label>Timeframe <select value={selectedTimeframe} onChange={e=>setSelectedTimeframe(e.target.value as LiveTimeframe)}>{LIVE_TIMEFRAMES.map(tf=><option key={tf}>{tf}</option>)}</select></label>
         <button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button>
