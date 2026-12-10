@@ -1,6 +1,7 @@
 import { buildAutoFibs } from './autoFibs';
 import type {
   CandleEvidence,
+  DoubleReturnZone,
   LiveCandle,
   LiveStudySettings,
   LiveTimeframe,
@@ -28,6 +29,8 @@ export const DEFAULT_LIVE_STUDY_SETTINGS: LiveStudySettings = {
   h1LevelEntryRule: 'm3-mss',
   firstTpRule: 'h4-p3',
   mssTimeframeRule: 'm5-min',
+  chochDetector: 'unselected',
+  doubleTopTwoWickDetector: false,
   htfCancelCloses: 1,
   newsFilterEnabled: false,
   newsCooldownMinutes: 30,
@@ -628,6 +631,8 @@ export function evaluateTimeframeStructure(
 
   const points: StructurePointMark[] = [];
   const boxes: StructureBoxZone[] = [];
+  const courseDoubleReturns: DoubleReturnZone[] = [];
+  const doubleReturnBeyondCloses = new Map<string, number>();
   const events: StructureEventMark[] = [];
   const motherCandles: MotherCandleBox[] = [];
   const localWaves: LocalWaveState[] = [];
@@ -637,6 +642,7 @@ export function evaluateTimeframeStructure(
       timeframe,
       candleCount: allCandles.length,
       closedCandleCount: closedCandles.length,
+      courseDoubleReturns,
       parentDirection: 'neutral',
       activeParentP1: null,
       activeParentP2: null,
@@ -655,6 +661,7 @@ export function evaluateTimeframeStructure(
         historicalBoxes: 0,
         bos: 0,
         mss: 0,
+        choch: 0,
         failedMss: 0,
         sweeps: 0,
         aePoints: 0,
@@ -687,6 +694,8 @@ export function evaluateTimeframeStructure(
   let bootBullArmed = false;
   let bootBearArmed = false;
   let bootSearchFromIdx = 0;
+  let postMssExpectedDir: StructureDirection | null = null;
+  let postMssOriginInvalidationPrice: number | null = null;
   let bootBullPeakIdx = 0;
   let bootBearTroughIdx = 0;
   let bootBullRt: RetracementTracker = {
@@ -712,6 +721,8 @@ export function evaluateTimeframeStructure(
   let seekingBestExtremeIdx = 0;
   let pullbackExtremeIdx = 0;
   let mssFirstCloseIdx: number | null = null;
+  let chochFirstCloseIdx: number | null = null;
+  let chochEmittedForSeq = false;
   let localTracker: InternalLocalTracker | null = null;
 
   const eq = settings.equalBoundaryCounts;
@@ -819,6 +830,33 @@ export function evaluateTimeframeStructure(
       if (box.status === 'active' && curr.low <= box.top && curr.high >= box.bottom) {
         box.status = 'tested';
         box.touchedAt = getCloseBoundaryTime(curr);
+      }
+    }
+
+    // Course Double Top / Double Bottom return-area lifecycle (two closes beyond far edge cancels)
+    for (const dz of courseDoubleReturns) {
+      if (dz.status === 'historical' || i <= dz.revealIdx) continue;
+      if (settings.boxInvalidation) {
+        const beyondFar = dz.direction === 'bullish'
+          ? curr.close > dz.top
+          : curr.close < dz.bottom;
+        const streak = beyondFar ? (doubleReturnBeyondCloses.get(dz.id) ?? 0) + 1 : 0;
+        doubleReturnBeyondCloses.set(dz.id, streak);
+        if (streak >= 2) {
+          dz.status = 'historical';
+          dz.endTime = curr.openTime;
+          dz.endIdx = i;
+          dz.invalidatedAt = getCloseBoundaryTime(curr);
+          dz.invalidationCandle = toEvidence('2nd Close Beyond Return Zone', curr);
+          dz.invalidationReason = dz.direction === 'bullish'
+            ? `2 consecutive body closes above Double Top (${dz.top.toFixed(2)}) [Study setting]`
+            : `2 consecutive body closes below Double Bottom (${dz.bottom.toFixed(2)}) [Study setting]`;
+          continue;
+        }
+      }
+      if (dz.status === 'active' && curr.low <= dz.top && curr.high >= dz.bottom) {
+        dz.status = 'tested';
+        dz.touchedAt = getCloseBoundaryTime(curr);
       }
     }
   };
@@ -1296,28 +1334,41 @@ export function evaluateTimeframeStructure(
     updateAllActiveBoxesForCandle(curr, i);
 
     if (phase === 'BOOTSTRAP') {
-      const bullTrig = bootBullArmed
-        ? stepRetracementTracker(
-            closedCandles,
-            i,
-            bootBullRt,
-            timeframe,
-            settings,
-            motherCandles,
-            codebookRules,
-          )
-        : null;
-      const bearTrig = bootBearArmed
-        ? stepRetracementTracker(
-            closedCandles,
-            i,
-            bootBearRt,
-            timeframe,
-            settings,
-            motherCandles,
-            codebookRules,
-          )
-        : null;
+      if (postMssExpectedDir !== null && postMssOriginInvalidationPrice !== null) {
+        const originBroken =
+          postMssExpectedDir === 'bearish'
+            ? cmpAbove(curr.close, postMssOriginInvalidationPrice, eq)
+            : cmpBelow(curr.close, postMssOriginInvalidationPrice, eq);
+        if (originBroken) {
+          postMssExpectedDir = null;
+          postMssOriginInvalidationPrice = null;
+        }
+      }
+
+      const bullTrig =
+        bootBullArmed && postMssExpectedDir !== 'bearish'
+          ? stepRetracementTracker(
+              closedCandles,
+              i,
+              bootBullRt,
+              timeframe,
+              settings,
+              motherCandles,
+              codebookRules,
+            )
+          : null;
+      const bearTrig =
+        bootBearArmed && postMssExpectedDir !== 'bullish'
+          ? stepRetracementTracker(
+              closedCandles,
+              i,
+              bootBearRt,
+              timeframe,
+              settings,
+              motherCandles,
+              codebookRules,
+            )
+          : null;
 
       if (bullTrig && (!bearTrig || bootBullPeakIdx <= bootBearTroughIdx)) {
         const idx1 = findExtremeIndex(closedCandles, bootSearchFromIdx, bullTrig.confirmedIdx, 'high', settings);
@@ -1326,6 +1377,8 @@ export function evaluateTimeframeStructure(
         p1Idx = idx1;
         p1Price = getEffectiveHigh(c1, settings);
         phase = 'SEEK_P2';
+        postMssExpectedDir = null;
+        postMssOriginInvalidationPrice = null;
         seekingBestExtremeIdx = i;
         points.push({
           id: `${timeframe}-P1-${c1.openTime}-${sequenceId}`,
@@ -1367,6 +1420,8 @@ export function evaluateTimeframeStructure(
         p1Idx = idx1;
         p1Price = getEffectiveLow(c1, settings);
         phase = 'SEEK_P2';
+        postMssExpectedDir = null;
+        postMssOriginInvalidationPrice = null;
         seekingBestExtremeIdx = i;
         points.push({
           id: `${timeframe}-P1-${c1.openTime}-${sequenceId}`,
@@ -1400,14 +1455,14 @@ export function evaluateTimeframeStructure(
         continue;
       }
 
-      if (isBullish(curr) && (!bootBullArmed || curr.high >= closedCandles[bootBullPeakIdx].high)) {
+      if (postMssExpectedDir !== 'bearish' && isBullish(curr) && (!bootBullArmed || curr.high >= closedCandles[bootBullPeakIdx].high)) {
         bootBullArmed = true;
         bootBullPeakIdx = i;
         bootBullRt.anchorExtremeIdx = i;
         bootBullRt.motherIdx = null;
         bootBullRt.motherStatus = 'active';
       }
-      if (isBearish(curr) && (!bootBearArmed || curr.low <= closedCandles[bootBearTroughIdx].low)) {
+      if (postMssExpectedDir !== 'bullish' && isBearish(curr) && (!bootBearArmed || curr.low <= closedCandles[bootBearTroughIdx].low)) {
         bootBearArmed = true;
         bootBearTroughIdx = i;
         bootBearRt.anchorExtremeIdx = i;
@@ -1455,6 +1510,8 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
           activeRt = { direction: 'bearish', anchorExtremeIdx: i, motherIdx: null, motherStatus: 'active' };
           mssFirstCloseIdx = null;
+          chochFirstCloseIdx = null;
+          chochEmittedForSeq = false;
           altP1Idx = null;
           altP1Price = null;
 
@@ -1525,6 +1582,8 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
           activeRt = { direction: 'bullish', anchorExtremeIdx: i, motherIdx: null, motherStatus: 'active' };
           mssFirstCloseIdx = null;
+          chochFirstCloseIdx = null;
+          chochEmittedForSeq = false;
           altP1Idx = null;
           altP1Price = null;
 
@@ -1599,6 +1658,8 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
           activeRt = { direction: 'bullish', anchorExtremeIdx: i, motherIdx: null, motherStatus: 'active' };
           mssFirstCloseIdx = null;
+          chochFirstCloseIdx = null;
+          chochEmittedForSeq = false;
           altP1Idx = null;
           altP1Price = null;
 
@@ -1669,6 +1730,8 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
           activeRt = { direction: 'bearish', anchorExtremeIdx: i, motherIdx: null, motherStatus: 'active' };
           mssFirstCloseIdx = null;
+          chochFirstCloseIdx = null;
+          chochEmittedForSeq = false;
           altP1Idx = null;
           altP1Price = null;
 
@@ -1711,8 +1774,98 @@ export function evaluateTimeframeStructure(
       continue;
     }
 
+    // Independent CHoCH detector (Decision #12 / §5.6) — never relabels MSS or alters parent phase
+    const checkChochOnProtectedP2 = () => {
+      const mode = settings.chochDetector ?? 'unselected';
+      if (mode === 'unselected' || chochEmittedForSeq || p2Price === null || p2Idx === null) return;
+      const isBull = direction === 'bullish';
+      const nextDir: StructureDirection = isBull ? 'bearish' : 'bullish';
+      const rawP2 = isBull ? closedCandles[p2Idx].low : closedCandles[p2Idx].high;
+      const closedBeyond = isBull
+        ? cmpBelow(curr.close, rawP2, eq)
+        : cmpAbove(curr.close, rawP2, eq);
+
+      if (mode === 'assume-one-close') {
+        if (!closedBeyond) return;
+        chochEmittedForSeq = true;
+        events.push({
+          id: `${timeframe}-CHOCH-${curr.openTime}-${sequenceId}`,
+          kind: 'CHoCH',
+          scope: 'parent',
+          sourceTf: timeframe,
+          direction: nextDir,
+          label: nextDir === 'bearish' ? 'CHoCH-' : 'CHoCH+',
+          price: rawP2,
+          markedReferencePrice: p2Price,
+          referenceTime: closedCandles[p2Idx].openTime,
+          time: curr.openTime,
+          confirmationTime: getCloseBoundaryTime(curr),
+          candleIdx: i,
+          sourceSequenceId: sequenceId,
+          firstCloseTime: curr.openTime,
+          assumption: 'assumption: assume-one-close',
+          rule: makeRule(
+            'L10-CHOCH',
+            'Lecture 10 (00:43–02:24) [Study setting]',
+            'CHoCH (assumption: assume-one-close) triggered on first closed body beyond protected P2.',
+            'study-setting',
+            codebookRules,
+          ),
+          evidence: [
+            toEvidence('Protected P2', closedCandles[p2Idx]),
+            toEvidence('1st Close Beyond P2 (CHoCH)', curr),
+          ],
+        });
+        return;
+      }
+
+      // mode === 'assume-two-close'
+      if (chochFirstCloseIdx === null) {
+        if (closedBeyond) chochFirstCloseIdx = i;
+        return;
+      }
+      if (closedBeyond) {
+        const firstCloseCandle = closedCandles[chochFirstCloseIdx];
+        chochEmittedForSeq = true;
+        chochFirstCloseIdx = null;
+        events.push({
+          id: `${timeframe}-CHOCH-${curr.openTime}-${sequenceId}`,
+          kind: 'CHoCH',
+          scope: 'parent',
+          sourceTf: timeframe,
+          direction: nextDir,
+          label: nextDir === 'bearish' ? 'CHoCH-' : 'CHoCH+',
+          price: rawP2,
+          markedReferencePrice: p2Price,
+          referenceTime: closedCandles[p2Idx].openTime,
+          time: curr.openTime,
+          confirmationTime: getCloseBoundaryTime(curr),
+          candleIdx: i,
+          sourceSequenceId: sequenceId,
+          firstCloseTime: firstCloseCandle.openTime,
+          secondCloseTime: curr.openTime,
+          assumption: 'assumption: assume-two-close',
+          rule: makeRule(
+            'L10-CHOCH',
+            'Lecture 10 (00:43–02:24) [Study setting]',
+            'CHoCH (assumption: assume-two-close) triggered on 2nd consecutive closed body beyond protected P2.',
+            'study-setting',
+            codebookRules,
+          ),
+          evidence: [
+            toEvidence('Protected P2', closedCandles[p2Idx]),
+            toEvidence('1st Close Beyond P2', firstCloseCandle),
+            toEvidence('2nd Close Beyond P2 (CHoCH)', curr),
+          ],
+        });
+      } else {
+        chochFirstCloseIdx = null;
+      }
+    };
+
     // Step MSS check helper (shared by SEEK_P3 and CONFIRMED_123!)
     const checkMssOnProtectedP2 = (): boolean => {
+      checkChochOnProtectedP2();
       if (p2Price === null || p2Idx === null) return false;
       const isBull = direction === 'bullish';
       const rawP2 = isBull ? closedCandles[p2Idx].low : closedCandles[p2Idx].high;
@@ -1748,10 +1901,13 @@ export function evaluateTimeframeStructure(
       if (closedBeyond) {
         const firstCloseCandle = closedCandles[mssFirstCloseIdx];
         const nextDir: StructureDirection = isBull ? 'bearish' : 'bullish';
-        events.push({
-          id: `${timeframe}-MSS-${curr.openTime}`,
+        const prevSeqId = sequenceId;
+        const mssId = `${timeframe}-MSS-${curr.openTime}`;
+        const mssEvent: StructureEventMark = {
+          id: mssId,
           kind: 'MSS',
-          sequenceId: sequenceId + 1,
+          sequenceId: prevSeqId + 1,
+          sourceSequenceId: prevSeqId,
           fibOriginIdx: p3Idx ?? (p2ConfirmIdx != null && p2ConfirmIdx < mssFirstCloseIdx
             ? findExtremeIndex(closedCandles, p2ConfirmIdx, mssFirstCloseIdx - 1, isBull ? 'high' : 'low', settings)
             : undefined),
@@ -1764,8 +1920,10 @@ export function evaluateTimeframeStructure(
           markedReferencePrice: p2Price,
           referenceTime: closedCandles[p2Idx].openTime,
           time: curr.openTime,
+          confirmationTime: getCloseBoundaryTime(curr),
           candleIdx: i,
           firstCloseTime: firstCloseCandle.openTime,
+          secondCloseTime: curr.openTime,
           rule: makeRule(
             'L04-MSS',
             'Lecture 04 / L10 (02:28)',
@@ -1778,8 +1936,57 @@ export function evaluateTimeframeStructure(
             toEvidence('1st Close Beyond P2', firstCloseCandle),
             toEvidence('2nd Close (MSS Confirmed)', curr),
           ],
-        });
+        };
+        events.push(mssEvent);
 
+        // Course Double Top / Double Bottom Return Zone (§5.7, Decision #9) anchored at pre-MSS confirmed P3
+        const preMssP3 = p3Idx !== null
+          ? points.find((p) => p.scope === 'parent' && p.pointKey === '3' && p.sequenceId === prevSeqId && p.extremeIdx === p3Idx)
+          : [...points].reverse().find((p) => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' && p.direction === direction);
+        if (preMssP3) {
+          const p3C = closedCandles[preMssP3.extremeIdx];
+          if (p3C) {
+            const prior20 = closedCandles.slice(Math.max(0, preMssP3.extremeIdx - 20), preMssP3.extremeIdx);
+            const avgBody = prior20.length > 0
+              ? prior20.reduce((sum, b) => sum + Math.abs(b.close - b.open), 0) / prior20.length
+              : 0;
+            const p3Body = Math.abs(p3C.close - p3C.open);
+            const bigCandle = prior20.length > 0 && avgBody > 0 && p3Body >= 2 * avgBody;
+            const isTop = preMssP3.direction === 'bullish';
+            const bodyRef = bigCandle ? p3C.close : p3C.open;
+            const wickRef = isTop ? getEffectiveHigh(p3C, settings) : getEffectiveLow(p3C, settings);
+            const dzBottom = Math.min(bodyRef, wickRef);
+            const dzTop = Math.max(bodyRef, wickRef);
+            courseDoubleReturns.push({
+              id: `${mssId}-DBL`,
+              sourceTf: timeframe,
+              direction: preMssP3.direction,
+              mssEventId: mssId,
+              p3PointId: preMssP3.id,
+              sourceCandleTime: p3C.openTime,
+              sourceCandleIdx: preMssP3.extremeIdx,
+              revealTime: getCloseBoundaryTime(curr),
+              revealIdx: i,
+              top: dzTop,
+              bottom: dzBottom,
+              bigCandleApplied: bigCandle,
+              endTime: null,
+              endIdx: null,
+              status: 'active',
+              rule: makeRule(
+                'L04-DBL-RETURN',
+                bigCandle ? 'Lecture 04 (14:29) / L06-L08 Big Candle' : 'Lecture 04 (14:29–22:29)',
+                `${isTop ? 'Double Top' : 'Double Bottom'} return zone (${bigCandle ? 'big candle: close → wick' : 'open → wick'}) revealed at MSS.`,
+                'teacher-rule',
+                codebookRules,
+              ),
+              evidence: [
+                toEvidence(isTop ? 'P3 Top Candle' : 'P3 Bottom Candle', p3C),
+                toEvidence('MSS Confirm Close', curr),
+              ],
+            });
+          }
+        }
 
         // Anchor the opposing MSS leg cleanly without repainting prior history or scanning past old cycles:
         const mssAnchorIdx = mssFirstCloseIdx ?? i;
@@ -1802,9 +2009,16 @@ export function evaluateTimeframeStructure(
         p3Price = null;
         p3ConfirmIdx = null;
         mssFirstCloseIdx = null;
+        chochFirstCloseIdx = null;
+        chochEmittedForSeq = false;
         localTracker = null;
         phase = 'BOOTSTRAP';
         bootSearchFromIdx = mssAnchorIdx;
+        postMssExpectedDir = nextDir;
+        const originIdxForMss = mssEvent.fibOriginIdx ?? mssOriginIdx;
+        postMssOriginInvalidationPrice = nextDir === 'bearish'
+          ? closedCandles[originIdxForMss]?.high ?? null
+          : closedCandles[originIdxForMss]?.low ?? null;
         bootBullArmed = nextDir === 'bullish';
         bootBearArmed = nextDir === 'bearish';
         bootBullPeakIdx = mssOriginIdx;
@@ -1872,7 +2086,7 @@ export function evaluateTimeframeStructure(
           p3ConfirmIdx = i;
           phase = 'CONFIRMED_123';
           pullbackExtremeIdx = i;
-          const isDT = p1Price !== null && isNearDoubleExtreme(p3Price, p1Price);
+          const isDT = Boolean(settings.doubleTopTwoWickDetector) && p1Price !== null && isNearDoubleExtreme(p3Price, p1Price);
 
           points.push({
             id: `${timeframe}-P3-${cP3.openTime}-${sequenceId}`,
@@ -1881,7 +2095,7 @@ export function evaluateTimeframeStructure(
             direction: 'bullish',
             sequenceId,
             pointKey: '3',
-            label: '3',
+            label: isDT ? '3 (DT)' : '3',
             price: p3Price,
             extremeTime: cP3.openTime,
             extremeIdx: foundP3Idx,
@@ -1894,7 +2108,7 @@ export function evaluateTimeframeStructure(
             rule: makeRule(
               trig.ruleId,
               'Lecture 03 (10:25 / 15:25)',
-              `Point 3 confirmed via ${trig.ruleLabel}${isDT ? ' (Double Top noted vs P1)' : ''}.`,
+              `Point 3 confirmed via ${trig.ruleLabel}${isDT ? ' (Two-wick Double Top detector [Study setting])' : ''}.`,
               'teacher-rule',
               codebookRules,
               trig.motherBox ? trig.motherBox.rule.grade : undefined,
@@ -1936,7 +2150,7 @@ export function evaluateTimeframeStructure(
           p3ConfirmIdx = i;
           phase = 'CONFIRMED_123';
           pullbackExtremeIdx = i;
-          const isDB = p1Price !== null && isNearDoubleExtreme(p3Price, p1Price);
+          const isDB = Boolean(settings.doubleTopTwoWickDetector) && p1Price !== null && isNearDoubleExtreme(p3Price, p1Price);
 
           points.push({
             id: `${timeframe}-P3-${cP3.openTime}-${sequenceId}`,
@@ -1958,7 +2172,7 @@ export function evaluateTimeframeStructure(
             rule: makeRule(
               trig.ruleId,
               'Lecture 03 (10:25 / 15:25)',
-              `Point 3 confirmed via ${trig.ruleLabel}${isDB ? ' (Double Bottom noted vs P1)' : ''}.`,
+              `Point 3 confirmed via ${trig.ruleLabel}${isDB ? ' (Two-wick Double Bottom detector [Study setting])' : ''}.`,
               'teacher-rule',
               codebookRules,
               trig.motherBox ? trig.motherBox.rule.grade : undefined,
@@ -2111,6 +2325,8 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
           activeRt = { direction: 'bullish', anchorExtremeIdx: i, motherIdx: null, motherStatus: 'active' };
           mssFirstCloseIdx = null;
+          chochFirstCloseIdx = null;
+          chochEmittedForSeq = false;
           localTracker = null;
         }
       } else {
@@ -2234,6 +2450,8 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
           activeRt = { direction: 'bearish', anchorExtremeIdx: i, motherIdx: null, motherStatus: 'active' };
           mssFirstCloseIdx = null;
+          chochFirstCloseIdx = null;
+          chochEmittedForSeq = false;
           localTracker = null;
         }
       }
@@ -2343,6 +2561,7 @@ export function evaluateTimeframeStructure(
   const historicalBoxes = boxes.filter((b) => b.status === 'historical').length;
   const bos = events.filter((e) => e.kind === 'BOS').length;
   const mss = events.filter((e) => e.kind === 'MSS').length;
+  const choch = events.filter((e) => e.kind === 'CHoCH').length;
   const failedMss = events.filter((e) => e.kind === 'FAILED_MSS').length;
   const sweeps = events.filter((e) => e.kind === 'SWEEP').length;
   const aePoints = points.filter((p) => p.scope === 'local').length;
@@ -2352,7 +2571,8 @@ export function evaluateTimeframeStructure(
     timeframe,
     candleCount: allCandles.length,
     closedCandleCount: closedCandles.length,
-    autoFibs: buildAutoFibs(closedCandles, points, events, timeframe),
+    autoFibs: buildAutoFibs(closedCandles, points, events, timeframe, boxes),
+    courseDoubleReturns,
     parentDirection: confirmedParentPoints > 0 ? direction : 'neutral',
     activeParentP1: p1Price,
     activeParentP2: p2Price,
@@ -2371,6 +2591,7 @@ export function evaluateTimeframeStructure(
       historicalBoxes,
       bos,
       mss,
+      choch,
       failedMss,
       sweeps,
       aePoints,

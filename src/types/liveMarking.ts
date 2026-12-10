@@ -154,9 +154,33 @@ export interface StructureBoxZone {
   evidence: CandleEvidence[];
 }
 
+export interface DoubleReturnZone {
+  id: string;
+  sourceTf: LiveTimeframe;
+  direction: StructureDirection;
+  mssEventId: string;
+  p3PointId: string;
+  sourceCandleTime: number;
+  sourceCandleIdx: number;
+  revealTime: number;
+  revealIdx: number;
+  top: number;
+  bottom: number;
+  bigCandleApplied: boolean;
+  endTime: number | null;
+  endIdx: number | null;
+  status: 'active' | 'tested' | 'historical';
+  touchedAt?: number;
+  invalidatedAt?: number;
+  invalidationReason?: string;
+  invalidationCandle?: CandleEvidence;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
 export interface StructureEventMark {
   id: string;
-  kind: 'BOS' | 'MSS' | 'FAILED_MSS' | 'SWEEP' | 'HANDOFF' | 'THREE_WAVE_IGNORE' | 'FIRST_VAR_VOID';
+  kind: 'BOS' | 'MSS' | 'CHoCH' | 'FAILED_MSS' | 'SWEEP' | 'HANDOFF' | 'THREE_WAVE_IGNORE' | 'FIRST_VAR_VOID';
   scope: StructureScope;
   sourceTf: LiveTimeframe;
   direction: StructureDirection;
@@ -170,7 +194,10 @@ export interface StructureEventMark {
   fibOriginIdx?: number;
   fibOriginDeveloping?: boolean;
   sequenceId?: number;
+  sourceSequenceId?: number;
   firstCloseTime?: number;
+  secondCloseTime?: number;
+  assumption?: string;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
 }
@@ -220,6 +247,7 @@ export interface AutoFib {
 
 export interface TimeframeStructureResult {
   autoFibs?: AutoFib[];
+  courseDoubleReturns?: DoubleReturnZone[];
   timeframe: LiveTimeframe;
   candleCount: number;
   closedCandleCount: number;
@@ -241,6 +269,7 @@ export interface TimeframeStructureResult {
     historicalBoxes: number;
     bos: number;
     mss: number;
+    choch?: number;
     failedMss: number;
     sweeps: number;
     aePoints: number;
@@ -299,9 +328,12 @@ export interface CrossTfOverlayItem {
 export type WhyMarkTarget =
   | { kind: 'point'; item: StructurePointMark }
   | { kind: 'box'; item: StructureBoxZone }
+  | { kind: 'doubleReturn'; item: DoubleReturnZone }
   | { kind: 'event'; item: StructureEventMark }
   | { kind: 'signal'; item: StudyTradeSignal }
   | { kind: 'mother'; item: MotherCandleBox };
+
+export type ChochDetectorMode = 'unselected' | 'assume-one-close' | 'assume-two-close';
 
 export interface LiveStudySettings {
   pipSizes?: Record<string, number>;
@@ -325,6 +357,10 @@ export interface LiveStudySettings {
   firstTpRule: 'h4-p3' | 'h1-area';
   /** OQ (L10): MSS minimum timeframe confirmation */
   mssTimeframeRule: 'm5-min' | 'marking-tf';
+  /** Decision #12 / §5.6: Own CHoCH detector mode (default 'unselected') */
+  chochDetector?: ChochDetectorMode;
+  /** Decision #9 / §5.4: Optional conventional two-matching-wicks detector (default OFF) */
+  doubleTopTwoWickDetector?: boolean;
   /** OQ (Unresolved): Cancel HTF bias on 1 vs 2 H4 closes */
   htfCancelCloses: 1 | 2;
   /** L18: News filter window toggle (user setting) */

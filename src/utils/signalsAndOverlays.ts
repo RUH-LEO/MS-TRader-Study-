@@ -85,13 +85,16 @@ export function buildCrossTfOverlays(
       });
     }
 
-    // 2. Recent confirmed BOS / MSS / HANDOFF events tagged with [srcTf]
+    // 2. Recent confirmed BOS / MSS / CHoCH / HANDOFF events tagged with [srcTf]
     const recentEvents = res.events
       .filter(
         (e) =>
           e.kind === 'MSS' ||
+          e.kind === 'CHoCH' ||
           e.kind === 'BOS' ||
-          e.kind === 'HANDOFF' || e.kind === 'SWEEP' || e.kind === 'FAILED_MSS',
+          e.kind === 'HANDOFF' ||
+          e.kind === 'SWEEP' ||
+          e.kind === 'FAILED_MSS',
       )
       .slice(-5);
 
@@ -100,7 +103,14 @@ export function buildCrossTfOverlays(
         id: `XTF-EVT-${evt.id}`,
         sourceTf: srcTf,
         category: 'event',
-        chartLayer: evt.kind === 'MSS' ? 'mss' : evt.kind === 'SWEEP' || evt.kind === 'FAILED_MSS' ? 'sweep' : 'bos',
+        chartLayer:
+          evt.kind === 'MSS'
+            ? 'mss'
+            : evt.kind === 'CHoCH'
+              ? 'choch'
+              : evt.kind === 'SWEEP' || evt.kind === 'FAILED_MSS'
+                ? 'sweep'
+                : 'bos',
         label: `[${srcTf}] ${evt.label}`,
         time: evt.time,
         price: evt.price,
@@ -236,12 +246,27 @@ export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
 
 /** Current watch candidate at the chart cutoff. Reached or invalidated plans stay in the study list. */
 export function selectFreshStudyPlan(
-  signals: readonly StudyTradeSignal[], candles: readonly LiveCandle[], cutoff: number, regimeStart?: number,
+  signals: readonly StudyTradeSignal[],
+  candles: readonly LiveCandle[],
+  cutoff: number,
+  regimeStart?: number,
+  activeDirection?: StructureDirection | 'neutral',
 ): StudyTradeSignal | undefined {
   const latest = candles.filter(candle => candle.isClosed && candle.closeTime <= cutoff).at(-1);
-  for (const signal of [...signals].sort((a,b) => b.time - a.time)) {
+  const sorted = [...signals].sort((a, b) =>
+    b.time - a.time ||
+    Number(Number.isFinite(b.tp1)) - Number(Number.isFinite(a.tp1)) ||
+    Number(Number.isFinite(b.tp2)) - Number(Number.isFinite(a.tp2)) ||
+    Number(Number.isFinite(b.stopLoss)) - Number(Number.isFinite(a.stopLoss)),
+  );
+  for (const signal of sorted) {
     if (signal.time > cutoff || signal.time < (regimeStart ?? -Infinity) ||
         !eligibleStudyPlanLines(signal).length) continue;
+    if (activeDirection && activeDirection !== 'neutral') {
+      const expectedTradeDir = activeDirection === 'bullish' ? 'long' : 'short';
+      const isPostRegimeLocal = signal.time > (regimeStart ?? -Infinity) && signal.notes.includes('local');
+      if (signal.direction !== expectedTradeDir && !isPostRegimeLocal) continue;
+    }
     const long = signal.direction === 'long';
     // An incomplete watch has no target to retire it. Once price has moved
     // more than its structural risk in the intended direction, keep it in history.
@@ -291,12 +316,24 @@ export function selectContextAreas(
   const closed = candles.filter(candle => candle.isClosed && candle.closeTime <= cutoff);
   const last = closed.at(-1);
   if (!last || !structure) return [];
+  const latestParentEvent = structure.events
+    .filter(event => event.scope === 'parent' && (event.kind === 'MSS' || event.kind === 'BOS') && event.time <= cutoff)
+    .at(-1);
+  const activeDir = structure.parentDirection !== 'neutral'
+    ? structure.parentDirection
+    : latestParentEvent?.direction ?? 'neutral';
+  const latestMssTime = structure.events
+    .filter(event => event.scope === 'parent' && event.kind === 'MSS' && event.time <= cutoff &&
+      (activeDir === 'neutral' || event.direction === activeDir))
+    .at(-1)?.time;
   const distance = (box: StructureBoxZone) => Math.max(box.bottom - last.close, last.close - box.top, 0);
   const areas = structure.boxes.filter(box => box.revealTime <= cutoff &&
     (box.invalidatedAt == null || box.invalidatedAt > cutoff) &&
+    (activeDir === 'neutral' || box.direction === activeDir) &&
+    (latestMssTime == null || box.revealTime >= latestMssTime) &&
     !closed.some(candle => candle.openTime >= box.revealTime &&
       (box.direction === 'bullish' ? candle.low <= box.bottom : candle.high >= box.top)))
-    .sort((a,b) => distance(a) - distance(b) || b.revealTime - a.revealTime);
+    .sort((a,b) => Number(b.scope === 'parent') - Number(a.scope === 'parent') || distance(a) - distance(b) || b.revealTime - a.revealTime);
   return (['QML','BRK'] as const).flatMap(kind => areas.find(area => area.kind === kind) ?? []);
 }
 
@@ -365,7 +402,7 @@ export function evaluateSbtStudySignals(params: {
               fib.direction !== (direction === 'long' ? 'bullish' : 'bearish')) return [];
           return fib.levels.flatMap(level => {
             if (!(direction === 'long' ? level.price > target : level.price < target)) return [];
-            const zone = primary.boxes.find(box => box.kind === 'QML' && isZoneAvailable(box, trigger) &&
+            const zone = primary.boxes.find(box => (box.kind === 'QML' || box.kind === 'BRK') && isZoneAvailable(box, trigger) &&
               level.price >= box.bottom && level.price <= box.top);
             return zone ? [{fib, level, zone}] : [];
           });
@@ -402,13 +439,23 @@ export function evaluateSbtStudySignals(params: {
     const direction = bullish ? 'long' : 'short';
     const source = candles[box.sourceCandleIdx];
     if (!source) continue;
-    const sourcePoint = primary.points.find(p => p.scope === box.scope && p.direction === box.direction &&
-      p.extremeIdx === box.sourceCandleIdx &&
-      (box.kind === 'BRK' ? p.pointKey === '2' : p.pointKey === '1' || p.pointKey.startsWith('3.')));
+    const sourcePoint = primary.points
+      .filter(p => p.scope === box.scope && p.direction === box.direction &&
+        p.extremeIdx === box.sourceCandleIdx &&
+        (p.confirmIdx == null || p.confirmIdx <= box.revealIdx) &&
+        (box.kind === 'BRK'
+          ? p.pointKey === '2'
+          : box.sourcePointLabel.startsWith('3')
+            ? p.pointKey.startsWith('3.')
+            : p.pointKey === '1' || p.pointKey.startsWith('3.')))
+      .sort((a, b) => (b.confirmIdx ?? 0) - (a.confirmIdx ?? 0))[0];
     if (!sourcePoint) continue;
     const third = primary.points.find(p => p.scope === box.scope && p.direction === box.direction &&
       p.sequenceId === sourcePoint.sequenceId && (p.pointKey === '3' || p.pointKey === 'E') && p.status === 'confirmed' &&
       p.confirmIdx !== null && p.confirmIdx >= box.revealIdx);
+    const opposingMssIdx = primary.events.find(e =>
+      e.scope === 'parent' && e.kind === 'MSS' && e.direction !== box.direction && e.candleIdx > box.revealIdx,
+    )?.candleIdx ?? Infinity;
     const availableFrom = box.revealIdx + 1;
     let ftr: LiveCandle | undefined;
     let gap: PriceArea | undefined;
@@ -431,7 +478,7 @@ export function evaluateSbtStudySignals(params: {
           touches(left, box)) orderBlock = left;
     }
     const done = new Set<string>();
-    for (let i = availableFrom; i < candles.length && isZoneAvailable(box, i); i++) {
+    for (let i = availableFrom; i < candles.length && i < opposingMssIdx && isZoneAvailable(box, i); i++) {
       const c = candles[i];
       if (!c.isClosed || !touches(c, box)) continue;
       const stopBox = primary.boxes.filter(b => b.direction === box.direction && isZoneAvailable(b, i) &&
@@ -439,13 +486,26 @@ export function evaluateSbtStudySignals(params: {
         .sort((a,b) => bullish ? b.bottom - a.bottom : a.top - b.top)[0];
       const stop = stopBox ? (bullish ? stopBox.bottom : stopBox.top) : NaN;
       const targetBar = third?.confirmIdx != null && third.confirmIdx <= i ? candles[third.extremeIdx] : undefined;
-      const target = targetBar?.close ?? NaN;
-      const tpLabel = targetBar ? 'TP1 · P3 source candle close' : 'TP1 pending · P3 confirmation required';
-      const evidence = [toEv('Source zone', source), ...(targetBar ? [toEv('P3 target source', targetBar)] : [])];
+      const resolveBoxTarget = (entryPrice: number) => {
+        if (!targetBar || !third) {
+          return { target: NaN, tpLabel: 'TP1 pending · P3 confirmation required', targetBarForEv: undefined };
+        }
+        const closeValid = bullish ? targetBar.close > entryPrice : targetBar.close < entryPrice;
+        if (closeValid) {
+          return { target: targetBar.close, tpLabel: 'TP1 · P3 source candle close', targetBarForEv: targetBar };
+        }
+        const extremeValid = bullish ? third.price > entryPrice : third.price < entryPrice;
+        if (extremeValid) {
+          return { target: third.price, tpLabel: 'TP1 · P3 extreme price', targetBarForEv: targetBar };
+        }
+        return { target: NaN, tpLabel: 'TP1 pending · P3 extreme cleared before trigger', targetBarForEv: undefined };
+      };
       const touch = (model: StudyTradeSignal['model'], label: string, region: PriceArea, citation: string) => {
         if (done.has(model) || !touches(c, region)) return;
         done.add(model);
         const entry = Math.min(region.top, Math.max(region.bottom, c.open));
+        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(entry);
+        const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
         add(model, label, direction, box.id, i, i, entry, region, stop, target, tpLabel, evidence, citation,
           'First closed touch of ' + box.scope + ' ' + box.kind + ' · ' + (model === 'M1' ? 'P2' : 'OB + FVG candidate'));
       };
@@ -457,16 +517,21 @@ export function evaluateSbtStudySignals(params: {
       const next = candles[i + 1];
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
+        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next.open);
+        const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
         add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, next.open, box, stop, target, tpLabel,
-          [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30', 'FTR zone test closed on the qualifying side');
+          [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
+          'FTR zone test of ' + box.scope + ' QML closed on the qualifying side');
       }
       if (gap && gapStart && !done.has('M3')) {
         const overlap = {bottom:Math.max(box.bottom, gap.bottom), top:Math.min(box.top, gap.top)};
-        if (touches(c,overlap)) {
+        if (touches(c,overlap) && (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)) {
           done.add('M3');
-          if (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)
-            add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,next.open,overlap,stop,target,tpLabel,
-              [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53','Closed test of the overlapping FVG and Area 1');
+          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next.open);
+          const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
+          add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,next.open,overlap,stop,target,tpLabel,
+            [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53',
+            'Closed test of the overlapping FVG and ' + box.scope + ' Area 1');
         }
       }
     }
@@ -478,11 +543,14 @@ export function evaluateSbtStudySignals(params: {
     const isLong = point.direction === 'bullish';
     const formation = primary.points.find(p => p.scope === 'parent' && p.sequenceId === point.sequenceId && p.pointKey === '2');
     if (formation?.confirmIdx == null) continue;
+    const opposingMssIdx = primary.events.find(e =>
+      e.scope === 'parent' && e.kind === 'MSS' && e.direction !== point.direction && e.candleIdx > formation.confirmIdx!,
+    )?.candleIdx ?? Infinity;
     const level = point.price;
     const source = candles[point.extremeIdx];
     if (!source) continue;
     let touched = false;
-    for (let i = Math.max(1,formation.confirmIdx+1); i + 1 < candles.length; i++) {
+    for (let i = Math.max(1,formation.confirmIdx+1); i + 1 < candles.length && i < opposingMssIdx; i++) {
       const prev = candles[i-1], c = candles[i], next = candles[i+1];
       if (!c.isClosed) break;
       const wick = isLong ? c.low < level : c.high > level;
@@ -503,8 +571,8 @@ export function evaluateSbtStudySignals(params: {
         const ev = p.evidence.find(e => e.openTime === p.extremeTime);
         return ev ? (isLong ? ev.high : ev.low) : p.price;
       };
-      const external = isM8 ? candidates.filter(p => isLong ? rawWick(p) > next.open : rawWick(p) < next.open)
-        .sort((a,b) => b.extremeTime-a.extremeTime)[0] : undefined;
+      const external = candidates.filter(p => isLong ? rawWick(p) > next.open : rawWick(p) < next.open)
+        .sort((a,b) => b.extremeTime-a.extremeTime)[0];
       add(model,isM8 ? 'Model 8 · Clean Level 1 Sweep' : 'Model 7 · Retested Level 2 Sweep',
         isLong ? 'long':'short',point.id,i,i+1,next.open,{bottom:Math.min(sweep,next.open),top:Math.max(sweep,next.open)},
         sweep,external ? rawWick(external) : NaN,external ? 'External confirmed swing wick · study setting' : isM8 ? 'TP1 pending' : 'TP1 pending evidence',

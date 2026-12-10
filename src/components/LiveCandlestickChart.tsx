@@ -309,15 +309,19 @@ export function LiveCandlestickChart({
     const cutoff = nextOpenTime ?? candles.at(-1)?.closeTime;
     return cutoff == null || !showProjection || !appearance.layers.signals.visible ||
       !appearance.layers.signals.sources.includes(timeframe) ? undefined
-      : selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
+      : selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection);
   }, [appearance.layers.signals,candles,nextOpenTime,showProjection,signals,structure,timeframe]);
   const projection = endIdx === total && currentPlan && Number.isFinite(currentPlan.tp1) ? currentPlan : undefined;
+  const expectedScenarioDir = currentPlan
+    ? (currentPlan.direction === 'long' ? 'bullish' : 'bearish')
+    : (structure?.parentDirection && structure.parentDirection !== 'neutral' ? structure.parentDirection : undefined);
   const contextScenario = showProjection && appearance.layers.signals.visible &&
     appearance.layers.signals.sources.includes(timeframe) && endIdx === total && !projection
     ? selectContextAreas(structure, candles, candles.at(-1)?.closeTime ?? 0)
-      .sort((a,b) => {
-        const price = candles.at(-1)!.close;
-        return Math.abs((a.bottom+a.top)/2-price) - Math.abs((b.bottom+b.top)/2-price);
+      .filter((area) => !expectedScenarioDir || area.direction === expectedScenarioDir)
+      .sort((a, b) => {
+        const price = candles.at(-1)?.close ?? 0;
+        return Math.abs((a.bottom + a.top) / 2 - price) - Math.abs((b.bottom + b.top) / 2 - price);
       })[0] : undefined;
   const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, projection || contextScenario ? 10 : 0));
   const hoveredCandle = useMemo(() => {
@@ -804,6 +808,18 @@ export function LiveCandlestickChart({
           box.rule.ruleId,
         ],
       });
+    } else if (hit?.target?.kind === 'doubleReturn') {
+      const dz = hit.target.item;
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `${dz.sourceTf} · Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} · ${dz.status}`,
+          formatFullTimestamp(dz.sourceCandleTime, settings.showUtcTimestamps),
+          `${formatPriceSmart(dz.bottom)} – ${formatPriceSmart(dz.top)}`,
+          `${dz.rule.ruleId} · ${dz.bigCandleApplied ? 'close → wick' : 'open → wick'}`,
+        ],
+      });
     } else setHoveredBoxInfo(null);
   };
   const finishPointer = (e: ReactPointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
@@ -839,7 +855,7 @@ export function LiveCandlestickChart({
     if (cutoff == null) return;
     const plan = signals.find(candidate => candidate.id === selectedMarkId &&
       candidate.time >= (visibleCandles[0]?.openTime ?? Infinity) && candidate.time <= cutoff)
-      ?? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff));
+      ?? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection);
     const fib = appearance.layers.fib.visible && appearance.layers.fib.sources.includes(timeframe) ? selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
       (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), (visibleCandles.at(-1)?.closeTime ?? cutoff) + 1) : undefined;
     const prices = [

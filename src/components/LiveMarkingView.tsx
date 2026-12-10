@@ -741,7 +741,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
   const freshPlan = overlays.showSignals && !overlays.step2CheckMode &&
     appearance.layers.signals.visible && appearance.layers.signals.sources.includes(selectedTimeframe)
     ? selectFreshStudyPlan(primarySignals, effectivePrimaryCandles, planCutoff,
-        parentRegimeStart(primaryStructure, planCutoff))
+        parentRegimeStart(primaryStructure, planCutoff), primaryStructure?.parentDirection)
     : undefined;
 
   const contextAreas = selectContextAreas(primaryStructure, effectivePrimaryCandles,
@@ -1726,7 +1726,11 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         <WhyMarkInspectorPanel
           selectedMark={selectedMark}
           codebookRules={studyState.rules}
+          recentEvents={primaryStructure?.events}
+          studySettings={studySettings}
+          selectedCoin={selectedCoin}
           onClearSelection={() => setSelectedMark(null)}
+          onSelectEvent={(evt) => setSelectedMark({ kind: 'event', item: evt })}
           onJumpToRule={onJumpToRule}
         />
 

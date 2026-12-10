@@ -24,8 +24,10 @@ export function fibConfluence(fibs: readonly AutoFib[], box: StructureBoxZone) {
 export function buildAutoFibs(
   candles: readonly LiveCandle[], points: readonly StructurePointMark[],
   events: readonly StructureEventMark[], sourceTf: LiveTimeframe,
+  boxes: readonly StructureBoxZone[] = [],
 ): AutoFib[] {
-  const output: AutoFib[] = [];
+  const parentFibs: AutoFib[] = [];
+  const extensions: AutoFib[] = [];
   const triggers = events.filter(event => event.scope === 'parent' &&
     (event.kind === 'MSS' || event.rule.ruleId === 'L03-BOS-ROLL' && event.kind === 'BOS'));
   for (const [index, event] of triggers.entries()) {
@@ -61,14 +63,17 @@ export function buildAutoFibs(
     const a = candles[startIdx], b = candles[extremeIdx];
     const anchors = [{ time: a.openTime, price: a[originSide] }, { time: b.openTime, price: b[endSide] }];
     if (anchors[0].time > anchors[1].time || (up ? anchors[1].price <= anchors[0].price : anchors[1].price >= anchors[0].price)) continue;
-    output.push({
+    parentFibs.push({
       id: event.id + '-fib', kind: event.kind === 'MSS' ? 'FIB-02' : 'FIB-03', scope: 'parent',
       sourceTf, direction: event.direction, triggerTime: trigger.closeTime + 1,
       confirmedTime: event.fibOriginDeveloping ? null : end?.confirmTime ?? null,
       status: !event.fibOriginDeveloping && end?.status === 'confirmed' ? 'confirmed' : 'developing',
-      historical: index < triggers.length - 1, anchors, levels: fibLevels(anchors, retracementRatios),
+      historical: false, anchors, levels: fibLevels(anchors, retracementRatios),
     });
   }
+  for (const fib of parentFibs.slice(0, -1)) fib.historical = true;
+  const latestParentTriggerTime = parentFibs.at(-1)?.triggerTime ?? -Infinity;
+
   // Following the local close through C, the preceding parent P3, A and B are
   // three known anchors. An extension projects from B and is only a later target.
   for (const event of events.filter(e => e.kind === 'HANDOFF')) {
@@ -84,15 +89,17 @@ export function buildAutoFibs(
       time: p.extremeTime, price: candles[p.extremeIdx][(index === 1) === up ? 'high' : 'low'],
     }));
     const triggerTime = candles[event.candleIdx].closeTime + 1;
-    output.push({
+    const handoffBoxes = boxes.filter(box => box.scope === 'local' && box.revealIdx === event.candleIdx);
+    const allHandoffBoxesHistorical = handoffBoxes.length > 0 && handoffBoxes.every(box => box.status === 'historical');
+    extensions.push({
       id: event.id + '-extension', kind: 'FIB-06', sourceTf, scope: 'local', direction: event.direction,
-      triggerTime, confirmedTime: triggerTime, status: 'confirmed', historical: false,
+      triggerTime, confirmedTime: triggerTime, status: 'confirmed',
+      historical: triggerTime < latestParentTriggerTime || allHandoffBoxesHistorical,
       anchors, levels: fibLevels(anchors, extensionRatios),
     });
   }
-  const extensions = output.filter(f => f.kind === 'FIB-06');
   for (const ext of extensions.slice(0, -1)) ext.historical = true;
-  return output;
+  return [...parentFibs, ...extensions];
 }
 
 export function selectFreshAutoFib(fibs: readonly AutoFib[], cutoff: number): AutoFib | undefined {

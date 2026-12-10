@@ -15,6 +15,7 @@ import {
   LIVE_TIMEFRAMES,
   type LiveStudySettings,
   type LiveTimeframe,
+  type StructureEventMark,
   type StudyTradeSignal,
   type TimeframeCapability,
   type TimeframeStructureResult,
@@ -46,35 +47,71 @@ function getSelectedMarkId(target: WhyMarkTarget | null): string | null {
 export interface WhyMarkInspectorPanelProps {
   selectedMark: WhyMarkTarget | null;
   codebookRules: readonly StudyRule[];
+  recentEvents?: readonly StructureEventMark[];
+  studySettings?: LiveStudySettings;
+  selectedCoin?: string;
   onClearSelection: () => void;
+  onSelectEvent?: (event: StructureEventMark) => void;
   onJumpToRule?: (ruleId: string) => void;
 }
 
 export function WhyMarkInspectorPanel({
   selectedMark,
   codebookRules,
+  recentEvents = [],
+  studySettings,
+  selectedCoin,
   onClearSelection,
+  onSelectEvent,
   onJumpToRule,
 }: WhyMarkInspectorPanelProps) {
   if (!selectedMark) {
+    const lastFive = [...recentEvents].slice(-5).reverse();
     return (
-      <div className="rounded-lg border border-ivory-line bg-white p-4">
-        <div className="flex items-center gap-2">
-          <Info className="h-4 w-4 text-teal" aria-hidden="true" />
-          <h3 className="font-display text-sm font-semibold text-ink">
-            Why This Mark? Inspector
-          </h3>
+      <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Info className="h-4 w-4 text-teal" aria-hidden="true" />
+            <h3 className="font-display text-sm font-semibold text-ink">
+              Why This Mark? Inspector
+            </h3>
+          </div>
+          {lastFive.length > 0 && (
+            <span className="font-mono text-[11px] text-ink-muted">
+              Last {lastFive.length} confirmed events
+            </span>
+          )}
         </div>
-        <p className="mt-2 text-xs leading-relaxed text-ink-muted">
+        <p className="text-xs leading-relaxed text-ink-muted">
           Click any <span className="font-mono text-ink">1-2-3</span>,{' '}
           <span className="font-mono text-ink">A–E</span>,{' '}
           <span className="font-mono text-ink">3·1</span>,{' '}
           <span className="font-mono text-ink">QML</span>,{' '}
           <span className="font-mono text-ink">Breaker</span>,{' '}
-          <span className="font-mono text-ink">BOS / MSS</span>,{' '}
+          <span className="font-mono text-ink">Double top/bottom</span>,{' '}
+          <span className="font-mono text-ink">BOS / MSS / CHoCH</span>,{' '}
           <span className="font-mono text-ink">MC</span>, or{' '}
-          <span className="font-mono text-ink">M1–M8</span> badge on the chart or in the Signals list to inspect the exact rule ID, lecture timestamp, and closed-candle OHLCV evidence.
+          <span className="font-mono text-ink">M1–M8</span> badge on the chart or pick a confirmed event below to inspect rule ID, lecture timestamp, and closed-candle OHLCV evidence.
         </p>
+        {lastFive.length > 0 && (
+          <div className="divide-y divide-ivory-line/60 rounded border border-ivory-line">
+            {lastFive.map((evt) => (
+              <button
+                key={evt.id}
+                type="button"
+                onClick={() => onSelectEvent?.(evt)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory"
+              >
+                <span className="font-semibold text-ink">
+                  [{evt.sourceTf}] {evt.label} ({evt.kind})
+                </span>
+                <span className="text-ink-muted tabular-nums">
+                  {formatPrice(evt.price)} · {formatUtc(evt.confirmationTime ?? evt.time)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -164,22 +201,47 @@ export function WhyMarkInspectorPanel({
           (b.invalidationReason ? ' · ' + b.invalidationReason : ''),
       }] : []),
     ];
+  } else if (selectedMark.kind === 'doubleReturn') {
+    const dz = selectedMark.item;
+    sourceTf = dz.sourceTf;
+    scopeLabel = 'parent-return';
+    statusLabel = dz.status;
+    title = `Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} Return Zone`;
+    const srcLine = formatEvidenceCandleLine(evidence.find(ev => ev.openTime === dz.sourceCandleTime)) ?? formatUtc(dz.sourceCandleTime);
+    detailRows = [
+      { label: 'Source TF / Scope', value: `${dz.sourceTf} · parent (post-MSS)` },
+      { label: 'Status', value: dz.status },
+      { label: 'Zone Bottom – Top', value: `${formatPrice(dz.bottom)} – ${formatPrice(dz.top)}` },
+      { label: 'Bounds Rule', value: dz.bigCandleApplied ? 'Big candle exception (close → wick)' : 'Standard P3 return (open → wick)' },
+      { label: 'Source P3 Candle', value: srcLine },
+      { label: 'Revealed At MSS', value: formatUtc(dz.revealTime) },
+      ...(dz.invalidatedAt ? [{
+        label: 'Stopped / Cancelled',
+        value: `Closes ${formatUtc(dz.invalidatedAt)} · ${dz.invalidationReason ?? '2 closes beyond zone'}`,
+      }] : []),
+    ];
   } else if (selectedMark.kind === 'event') {
     const e = selectedMark.item;
     sourceTf = e.sourceTf;
     scopeLabel = e.scope;
     statusLabel = e.kind;
     title = `Event: ${e.label} (${e.kind})`;
+    const firstEv = e.firstCloseTime ? evidence.find(ev => ev.openTime === e.firstCloseTime) : undefined;
+    const secondEv = e.secondCloseTime ? evidence.find(ev => ev.openTime === e.secondCloseTime) : undefined;
+    const p2Ev = e.referenceTime ? evidence.find(ev => ev.openTime === e.referenceTime) : undefined;
     detailRows = [
       { label: 'Source TF / Scope', value: `${e.sourceTf} · scope=${e.scope}` },
       { label: 'Direction', value: e.direction.toUpperCase() },
       { label: 'Break reference price', value: formatPrice(e.price) },
-      ...(e.markedReferencePrice == null ? [] : [{label: 'Filtered mark', value: formatPrice(e.markedReferencePrice)}]),
-      ...(e.referenceTime == null ? [] : [{label: 'Reference candle opens', value: formatUtc(e.referenceTime)}]),
-      ...(e.confirmationTime == null ? [] : [{label: 'Confirmation candle closes', value: formatUtc(e.confirmationTime)}]),
-      ...(e.kind === 'HANDOFF' ? [{label:'Evidence note',value:'D-close reference unresolved · short-clip evidence.'}] : []),
+      ...(e.assumption ? [{ label: 'Detector Assumption', value: e.assumption }] : []),
+      ...(p2Ev ? [{ label: 'Protected Level Candle', value: formatEvidenceCandleLine(p2Ev) ?? formatUtc(e.referenceTime) }] : []),
+      ...(e.markedReferencePrice == null ? [] : [{ label: 'Filtered mark', value: formatPrice(e.markedReferencePrice) }]),
+      ...(e.referenceTime == null ? [] : [{ label: 'Reference candle opens', value: formatUtc(e.referenceTime) }]),
+      ...(e.firstCloseTime ? [{ label: '1st Close Candle', value: formatEvidenceCandleLine(firstEv) ?? formatUtc(e.firstCloseTime) }] : []),
+      ...(e.secondCloseTime ? [{ label: '2nd Close Candle', value: formatEvidenceCandleLine(secondEv) ?? formatUtc(e.secondCloseTime) }] : []),
+      ...(e.confirmationTime == null ? [] : [{ label: 'Confirmation candle closes', value: formatUtc(e.confirmationTime) }]),
+      ...(e.kind === 'HANDOFF' ? [{ label: 'Evidence note', value: 'D-close reference unresolved · short-clip evidence.' }] : []),
       { label: 'Triggered At', value: formatUtc(e.time) },
-      ...(e.firstCloseTime ? [{ label: '1st Close Time', value: formatUtc(e.firstCloseTime) }] : []),
     ];
   } else if (selectedMark.kind === 'mother') {
     const m = selectedMark.item;
@@ -201,15 +263,18 @@ export function WhyMarkInspectorPanel({
     sourceTf = s.timeframe;
     scopeLabel = 'signal';
     statusLabel = 'study';
+    const pipKey = selectedCoin ?? 'BTC';
+    const pipSetting = studySettings?.pipSizes?.[pipKey];
     title = `${s.modelTitle} (${s.direction.toUpperCase()})`;
     detailRows = [
       { label: 'Plan evidence', value: s.notes },
       ...(s.triggerCandleTime != null && s.triggerConfirmedAt != null ? [
-        {label: 'Trigger bar', value: formatUtc(s.triggerCandleTime) + ' · closed ' + formatUtc(s.triggerConfirmedAt)},
-        {label: 'Entry reference', value: s.entryTiming === 'next-open' ? 'Next open ' + formatUtc(s.time) : 'Touch within trigger bar · exact intrabar time unknown'},
+        { label: 'Trigger bar', value: formatUtc(s.triggerCandleTime) + ' · closed ' + formatUtc(s.triggerConfirmedAt) },
+        { label: 'Entry reference', value: s.entryTiming === 'next-open' ? 'Next open ' + formatUtc(s.time) : 'Touch within trigger bar · exact intrabar time unknown' },
       ] : []),
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
+      { label: 'Pip Setting', value: pipSetting != null ? `${pipSetting} (${pipKey} · ${studySettings?.stopBufferPips ?? 3} pips)` : `Structural stop · ${pipKey} pip not set` },
       { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)} (${s.tp2Label})` },
       { label: 'R:R & HTF', value: s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
     ];
@@ -503,7 +568,7 @@ export function CrossTfMatrixPanel({
               <th className="py-1.5 px-2 font-semibold">1-2-3</th>
               <th className="py-1.5 px-2 font-semibold">A–E</th>
               <th className="py-1.5 px-2 font-semibold">QML / BRK</th>
-              <th className="py-1.5 px-2 font-semibold">BOS / MSS</th>
+              <th className="py-1.5 px-2 font-semibold">BOS / MSS / CHoCH</th>
               <th className="py-1.5 px-2 font-semibold">Sigs</th>
               <th className="py-1.5 pl-2 font-semibold">Latest Event</th>
             </tr>
@@ -571,7 +636,7 @@ export function CrossTfMatrixPanel({
                     {res ? `${res.counts.activeQml}/${res.counts.activeBreaker}` : '—'}
                   </td>
                   <td className="py-1.5 px-2">
-                    {res ? `${res.counts.bos}/${res.counts.mss}` : '—'}
+                    {res ? `${res.counts.bos}/${res.counts.mss}/${res.counts.choch ?? 0}` : '—'}
                   </td>
                   <td className="py-1.5 px-2 font-semibold text-ink">
                     {res ? sigCount : '—'}
@@ -752,6 +817,24 @@ export function StudySettingsDrawer({
         </div>
 
         <div className="space-y-1.5">
+          <label className="space-y-1 block">
+            <span className="block font-medium text-ink-muted">
+              L10 CHoCH Detector Mode <span className="text-amber">(unresolved · study setting)</span>
+            </span>
+            <select
+              value={settings.chochDetector ?? 'unselected'}
+              onChange={(e) =>
+                onUpdateSettings({
+                  chochDetector: e.target.value as LiveStudySettings['chochDetector'],
+                })
+              }
+              className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
+            >
+              <option value="unselected">Unselected (default · emits no CHoCH)</option>
+              <option value="assume-two-close">Assumption: 2 consecutive closes</option>
+              <option value="assume-one-close">Assumption: 1 close beyond P2</option>
+            </select>
+          </label>
           <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
             <input
               type="checkbox"
@@ -771,6 +854,16 @@ export function StudySettingsDrawer({
               }
             />
             <span>L03 Mother (b) Invalidates [Study setting]</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={Boolean(settings.doubleTopTwoWickDetector)}
+              onChange={(e) =>
+                onUpdateSettings({ doubleTopTwoWickDetector: e.target.checked })
+              }
+            />
+            <span>Two-Wick Double Top/Bottom [Study setting, off]</span>
           </label>
         </div>
 

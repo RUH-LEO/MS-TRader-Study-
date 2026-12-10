@@ -114,6 +114,48 @@ interface Label {
   painted?: boolean;
   parts?: Label[];
 }
+export interface HypotheticalScenarioBar {
+  bar: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export function buildHypotheticalScenarioBars(
+  waypoints: readonly { bar: number; price: number }[],
+  avgBarSpan: number,
+): HypotheticalScenarioBar[] {
+  const safeSpan = Math.max(1e-6, avgBarSpan);
+  const bars: HypotheticalScenarioBar[] = [];
+  let open = waypoints[0].price;
+  let segment = 1;
+  for (let bar = 1; bar <= 10; bar++) {
+    while (segment < waypoints.length - 1 && bar > waypoints[segment].bar) segment++;
+    const previous = waypoints[segment - 1];
+    const next = waypoints[segment];
+    const fraction = (bar - previous.bar) / Math.max(1, next.bar - previous.bar);
+    const progress = fraction * fraction * (3 - 2 * fraction);
+    const baseClose = previous.price + (next.price - previous.price) * progress;
+    // Slight deterministic counter-bar wiggle so hypothetical bars read as individual candlesticks, never a flat line
+    const pullbackTick = bar % 3 === 0 ? -Math.sign(next.price - previous.price || 1) * safeSpan * 0.22 : 0;
+    const minBody = Math.max(safeSpan * 0.14, Math.abs(next.price - previous.price) * 0.03);
+    let close = baseClose + pullbackTick;
+    if (bar === 10) {
+      close = next.price;
+    } else if (Math.abs(close - open) < minBody) {
+      const dir = next.price >= open ? 1 : -1;
+      close = open + dir * minBody;
+    }
+    const wickPad = Math.max(safeSpan * 0.28, Math.abs(close - open) * 0.35);
+    const high = Math.max(open, close) + wickPad * (bar % 2 === 0 ? 1.05 : 0.72);
+    const low = Math.min(open, close) - wickPad * (bar % 2 === 1 ? 1.05 : 0.72);
+    bars.push({ bar, open, high, low, close });
+    open = close;
+  }
+  return bars;
+}
+
 export function renderChartMarks(s: Scene): ChartHit[] {
   const { ctx, priceToY, timeToX, width, height, appearance, overlays } = s;
   if (!s.candles.length) {
@@ -166,7 +208,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
             f.anchors.every((a) => a.time <= last),
         )
       : [];
-  const currentFib = selectFreshAutoFib(fibs.filter(fib => fib.sourceTf === s.timeframe), last + 1);
+  const nativeFibs = fibs.filter(fib => fib.sourceTf === s.timeframe);
+  const currentFib = selectFreshAutoFib(nativeFibs, last + 1) ??
+    nativeFibs
+      .filter(fib => fib.triggerTime <= last + 1 && (!fib.confirmedTime || fib.confirmedTime <= last + 1))
+      .reduce<AutoFib | undefined>((latest, fib) => (!latest || fib.triggerTime > latest.triggerTime ? fib : latest), undefined);
   const currentFibs = currentFib ? [currentFib] : [];
   const drawQueue: { front: boolean; run: () => void }[] = [];
   const labels: Label[] = [];
@@ -227,11 +273,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     ctx.font = `600 ${textSize}px ui-monospace, monospace`;
     const w = Math.min(width - 4, Math.max(18, ctx.measureText(l.text).width + 8)),
       h = textSize + 6;
-    const reserve = Math.min(100, Math.max(0, width * 0.16)),
+    const reserve = l.id === 'scenario-caption' ? 4 : Math.min(100, Math.max(0, width * 0.16)),
       anchor = l.edge ? width - 2 - w : clamp(l.x - w / 2, 2, Math.max(2, width - reserve - w));
     let rect: Rect | undefined;
-    const shifts = l.edge ? [0] : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35];
-    for (let lane = 0; lane < 12 && !rect; lane++) {
+    const shifts = l.edge
+      ? [0]
+      : l.id === 'scenario-caption'
+        ? [0, -w * 0.35, -w * 0.7]
+        : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35];
+    const maxLanes = l.edge ? 36 : 14;
+    for (let lane = 0; lane < maxLanes && !rect; lane++) {
       const distance = (Math.floor(lane / 2) + 1) * (h + 3),
         sign = (lane % 2 === 0 ? -1 : 1) * (l.high === false ? -1 : 1);
       const top = clamp(l.y + sign * distance - h / 2, 2, Math.max(2, height - h - 2));
@@ -388,25 +439,28 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         drawZone('fvg', 'fvg-' + right.openTime, up ? 'FVG ↑' : 'FVG ↓', i, filled < 0 ? s.candles.length : filled, top, bottom);
       }
     }
-    if (plane('doubleReturn')) for (const event of s.structure?.events ?? []) {
-      if (event.kind !== 'MSS' || event.scope !== 'parent' || !event.sequenceId) continue;
-      const point = s.structure?.points.find(p => p.scope === 'parent' && p.pointKey === '3' &&
-        p.status === 'confirmed' && p.sequenceId === event.sequenceId && p.confirmTime != null && p.confirmTime <= last + 1);
-      const index = point ? s.candles.findIndex(c => c.openTime === point.extremeTime) : -1;
-      if (index < 0) continue;
-      const candle = s.candles[index];
-      const isTop = point!.direction === 'bullish';
-      const top = isTop ? candle.high : candle.open;
-      const bottom = isTop ? candle.open : candle.low;
-      let closes = 0;
-      const invalid = s.candles.findIndex(c => {
-        if (!c.isClosed || c.openTime < point!.confirmTime!) return false;
-        closes = (isTop ? c.close > top : c.close < bottom) ? closes + 1 : 0;
-        return closes === 2;
-      });
-      if (invalid >= 0 && !overlays.showHistoricalBoxes) continue;
-      drawZone('doubleReturn', event.id + '-return', isTop ? 'Double top' : 'Double bottom',
-        index, invalid < 0 ? s.candles.length : invalid, top, bottom);
+    if (plane('doubleReturn')) {
+      for (const dz of s.structure?.courseDoubleReturns ?? []) {
+        if (dz.revealTime > last + 1) continue;
+        if (dz.status === 'historical' && !overlays.showHistoricalBoxes) continue;
+        if (dz.sourceCandleTime > last || (dz.endTime !== null && dz.endTime < first)) continue;
+        const x1 = dz.sourceCandleTime < first ? 0 : timeToX(dz.sourceCandleTime);
+        const endRaw = dz.endTime == null || dz.endTime > last ? width : Math.min(width, timeToX(dz.endTime) + s.slot * 0.35);
+        const x2 = appearance.zoneBars && dz.sourceCandleTime >= first ? Math.min(endRaw, x1 + s.slot * appearance.zoneBars) : endRaw;
+        const y1 = priceToY(dz.top), y2 = priceToY(dz.bottom);
+        const target: WhyMarkTarget = { kind: 'doubleReturn', item: dz };
+        queue('doubleReturn', () => borderBox('doubleReturn', x1, x2, dz.top, dz.bottom));
+        hits.push({ id: dz.id, x1, x2, y1, y2, priority: 1, target });
+        addLabel({
+          id: dz.id,
+          layer: 'doubleReturn',
+          text: `${dz.direction === 'bullish' ? 'Double top' : 'Double bottom'}${dz.bigCandleApplied ? ' · big candle' : ''}${dz.status === 'historical' ? ' · historical' : ''}`,
+          x: Math.min(width, x1 + 2),
+          y: y1,
+          status: dz.status,
+          target,
+        });
+      }
     }
   }
   for (const mc of s.structure?.motherCandles ?? []) {
@@ -436,9 +490,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ? 'bos'
         : e.kind === 'MSS'
           ? 'mss'
-          : e.kind === 'SWEEP' || e.kind === 'FAILED_MSS'
-            ? 'sweep'
-            : 'local';
+          : e.kind === 'CHoCH'
+            ? 'choch'
+            : e.kind === 'SWEEP' || e.kind === 'FAILED_MSS'
+              ? 'sweep'
+              : 'local';
     if (
       !plane(key) ||
       (key === 'bos' && !overlays.showBos) ||
@@ -464,7 +520,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     addLabel({
       id: e.id,
       layer: key,
-      text: displayPointLabels([e.label]),
+      text: e.kind === 'CHoCH' && e.assumption
+        ? `${displayPointLabels([e.label])} (${e.assumption})`
+        : displayPointLabels([e.label]),
       x,
       y,
       up: e.direction === 'bullish',
@@ -700,7 +758,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const signalInView = (time: number) => visibleTime(time) || time === s.nextOpenTime;
     const cutoff = s.nextOpenTime ?? last;
     const native = all.filter(plan => plan.timeframe === s.timeframe && plane('signals', plan.timeframe));
-    const current = selectFreshStudyPlan(native, s.seriesCandles ?? s.candles, cutoff, parentRegimeStart(s.structure, cutoff));
+    const current = selectFreshStudyPlan(native, s.seriesCandles ?? s.candles, cutoff, parentRegimeStart(s.structure, cutoff), s.structure?.parentDirection);
     for (const sig of current ? [current] : []) {
       if (!plane('signals', sig.timeframe) || !signalInView(sig.time)) continue;
       const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time),
@@ -749,35 +807,64 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   // Hypothetical bodies exist only in the paint pass. They have no OHLC, hit regions, or engine inputs.
   function drawScenario(x: number, waypoints: {bar:number;price:number}[], caption: string, stop?: number) {
     const color = appearance.layers.signals.color;
+    const recent = s.candles.slice(-14);
+    const avgBarSpan = Math.max(
+      1e-6,
+      recent.reduce((sum, c) => sum + (c.high - c.low), 0) / Math.max(1, recent.length),
+    );
+    const bars = buildHypotheticalScenarioBars(waypoints, avgBarSpan);
     queue('signals', () => {
-      let open = waypoints[0].price;
-      let segment = 1;
-      for (let bar = 1; bar <= 10; bar++) {
-        while (bar > waypoints[segment].bar) segment++;
-        const previous = waypoints[segment - 1], next = waypoints[segment];
-        const fraction = (bar - previous.bar) / (next.bar - previous.bar);
-        const progress = fraction * fraction * (3 - 2 * fraction);
-        const close = previous.price + (next.price - previous.price) * progress;
-        const center = x + bar * s.slot;
-        const openY = priceToY(open), closeY = priceToY(close);
+      const candleW = Math.max(3, s.candleWidth * 0.68);
+      for (const bar of bars) {
+        const center = x + bar.bar * s.slot;
+        const openY = priceToY(bar.open);
+        const closeY = priceToY(bar.close);
+        const highY = priceToY(bar.high);
+        const lowY = priceToY(bar.low);
+        const isUp = bar.close >= bar.open;
+        const stroke = isUp ? appearance.candleUp : appearance.candleDown;
+        const bodyTop = Math.min(openY, closeY);
+        const bodyH = Math.max(3, Math.abs(closeY - openY));
+
         ctx.save();
-        ctx.strokeStyle = close >= open ? appearance.candleUp : appearance.candleDown;
-        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = stroke;
+        ctx.fillStyle = stroke;
+        ctx.globalAlpha = 0.78;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([]);
+        // Upper and lower wicks around the hollow dashed body
+        ctx.beginPath();
+        ctx.moveTo(center, highY);
+        ctx.lineTo(center, bodyTop);
+        ctx.moveTo(center, bodyTop + bodyH);
+        ctx.lineTo(center, lowY);
+        ctx.stroke();
+
+        // Hypothetical hollow dashed candlestick body
+        ctx.globalAlpha = 0.16;
+        ctx.fillRect(center - candleW / 2, bodyTop, candleW, bodyH);
+        ctx.globalAlpha = 0.85;
         ctx.setLineDash([2, 2]);
-        ctx.strokeRect(center - s.candleWidth * 0.3, Math.min(openY, closeY),
-          s.candleWidth * 0.6, Math.max(1, Math.abs(closeY - openY)));
+        ctx.strokeRect(center - candleW / 2, bodyTop, candleW, bodyH);
         ctx.restore();
-        line(center - s.slot, openY, center, closeY, color, 1, 'dotted');
-        open = close;
       }
-      if (stop != null && Number.isFinite(stop)) line(x, priceToY(stop), x + 10 * s.slot,
-        priceToY(stop), appearance.layers.sl.color, 1, 'dashed');
-      ctx.save();
-      ctx.font = '11px ui-monospace, monospace';
-      ctx.fillStyle = color;
-      ctx.textAlign = 'right';
-      ctx.fillText(caption, Math.min(width - 4, x + 10 * s.slot), clamp(priceToY(open) + 18, 12, height - 4));
-      ctx.restore();
+      if (stop != null && Number.isFinite(stop)) {
+        line(x, priceToY(stop), x + 10 * s.slot, priceToY(stop), appearance.layers.sl.color, 1, 'dashed');
+      }
+    });
+    const lastBar = bars[bars.length - 1];
+    const scenBull = lastBar.close >= bars[0].open;
+    const scenExtreme = bars.reduce((acc, b) => (scenBull ? Math.max(acc, b.high) : Math.min(acc, b.low)), bars[0].open);
+    const centerBar = Math.min(bars.length - 1, 5);
+    addLabel({
+      id: 'scenario-caption',
+      layer: 'signals',
+      text: caption,
+      x: clamp(x + centerBar * s.slot, 4, width - 4),
+      y: priceToY(scenExtreme),
+      high: scenBull,
+      status: 'watch',
+      color,
     });
   }
 
@@ -796,10 +883,20 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const area = s.contextScenario;
       const candle = s.candles.at(-1)!;
       const x = timeToX(candle.openTime);
+      const zoneSpan = Math.max(Math.abs(area.top - area.bottom), Math.abs(candle.close) * 0.002);
+      const mid = (area.top + area.bottom) / 2;
+      const insideZone = candle.close >= area.bottom && candle.close <= area.top;
+      const touchTarget = insideZone
+        ? (area.direction === 'bullish' ? area.bottom + zoneSpan * 0.2 : area.top - zoneSpan * 0.2)
+        : mid;
+      const reactTarget = area.direction === 'bullish'
+        ? area.top + zoneSpan * 1.35
+        : area.bottom - zoneSpan * 1.35;
       drawScenario(x, [
-        {bar:0, price:candle.close},
-        {bar:10, price:clamp(candle.close, area.bottom, area.top)},
-      ], 'Hypothetical · 10 bars · trigger pending');
+        { bar: 0, price: candle.close },
+        { bar: 4, price: touchTarget },
+        { bar: 10, price: reactTarget },
+      ], 'Hypothetical · 10 candles · trigger pending');
     }
   }
   if (s.projection && !check && overlays.showSignals) {
@@ -813,7 +910,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (entryAhead) points.push({bar:3,price:plan.entryPrice});
     points.push({bar:Number.isFinite(plan.tp2) ? 7 : 10,price:plan.tp1});
     if (Number.isFinite(plan.tp2)) points.push({bar:10,price:target});
-    if (Number.isFinite(target)) drawScenario(x, points, 'Hypothetical · 10 bars', plan.stopLoss);
+    if (Number.isFinite(target)) drawScenario(x, points, 'Hypothetical · 10 candles', plan.stopLoss);
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();
@@ -832,15 +929,25 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       for (const extra of group.slice(1)) labels.splice(labels.indexOf(extra), 1);
     }
   }
-  // Place foreground labels first so imported history cannot displace a selected pivot.
+  // Place foreground/actionable labels first so imported history cannot displace Entry/SL/TP or selected pivots.
+  const labelPriority = (l: Label) => {
+    if (l.layer === 'entry' || l.layer === 'sl' || l.layer === 'tp1' || l.layer === 'tp2' || l.layer === 'signals') return 0;
+    if (l.layer === 'qml' || l.layer === 'breaker') return 1;
+    if (l.layer === 'fib') return 2;
+    if (l.layer === 'parent' || l.layer === 'local') return 3;
+    if (l.layer === 'imports' || l.layer === 'historical') return 5;
+    return 4;
+  };
   labels.sort(
     (a, b) =>
-      Number(b.id === s.selectedId) - Number(a.id === s.selectedId) || Number(a.edge) - Number(b.edge),
+      Number(b.id === s.selectedId) - Number(a.id === s.selectedId) ||
+      Number(Boolean(a.edge)) - Number(Boolean(b.edge)) ||
+      labelPriority(a) - labelPriority(b),
   );
   for (const front of [false, true]) {
     if (front) s.drawCandles();
     for (const item of drawQueue) if (item.front === front) item.run();
-    for (const label of labels) if (appearance.layers[label.layer].front === front) paintLabel(label);
   }
+  for (const label of labels) paintLabel(label);
   return hits;
 }
