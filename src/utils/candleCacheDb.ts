@@ -1,20 +1,28 @@
-import type { LiveCandle, LiveTimeframe } from '../types/liveMarking';
+import type { LiveCandle, LiveTimeframe, TimeBasis } from '../types/liveMarking';
 
-const CANDLE_DB_NAME = 'ms-trader-live-candles-v1';
+const CANDLE_DB_NAME = 'ms-trader-live-candles-v2';
 const CANDLE_STORE_NAME = 'candle-series';
 const CANDLE_DB_VERSION = 1;
 const MAX_CACHED_CANDLES_PER_SERIES = 3000;
+const DEFAULT_FEED = 'hyperliquid';
 
 export interface CachedCandleSeriesRecord {
   key: string;
+  feed: string;
   coin: string;
   timeframe: LiveTimeframe;
+  timeBasis: TimeBasis;
   candles: LiveCandle[];
   updatedAt: number;
 }
 
-function seriesKey(coin: string, timeframe: LiveTimeframe): string {
-  return `${coin}::${timeframe}`;
+export function candleCacheSeriesKey(
+  coin: string,
+  timeframe: LiveTimeframe,
+  timeBasis: TimeBasis = 'provider-native',
+  feed: string = DEFAULT_FEED,
+): string {
+  return `${feed}::${coin}::${timeframe}::${timeBasis}`;
 }
 
 function openCandleDb(): Promise<IDBDatabase | null> {
@@ -41,6 +49,8 @@ function openCandleDb(): Promise<IDBDatabase | null> {
 export async function loadCachedCandlesFromIndexedDb(
   coin: string,
   timeframe: LiveTimeframe,
+  timeBasis: TimeBasis = 'provider-native',
+  feed: string = DEFAULT_FEED,
 ): Promise<CachedCandleSeriesRecord | null> {
   const db = await openCandleDb();
   if (!db) return null;
@@ -48,7 +58,7 @@ export async function loadCachedCandlesFromIndexedDb(
     const rec = await new Promise<CachedCandleSeriesRecord | null>((resolve) => {
       const tx = db.transaction(CANDLE_STORE_NAME, 'readonly');
       const store = tx.objectStore(CANDLE_STORE_NAME);
-      const req = store.get(seriesKey(coin, timeframe));
+      const req = store.get(candleCacheSeriesKey(coin, timeframe, timeBasis, feed));
       req.onsuccess = () =>
         resolve((req.result as CachedCandleSeriesRecord | undefined) ?? null);
       req.onerror = () => resolve(null);
@@ -65,10 +75,12 @@ export async function saveCachedCandlesToIndexedDb(
   coin: string,
   timeframe: LiveTimeframe,
   candles: readonly LiveCandle[],
+  timeBasis: TimeBasis = 'provider-native',
+  feed: string = DEFAULT_FEED,
 ): Promise<void> {
-  // Only persist closed candles so forming candle states never masquerade as finalized cache rows
+  // Only persist closed complete candles so forming/partial states never masquerade as finalized cache rows
   const closedCandles = candles
-    .filter((c) => c.isClosed)
+    .filter((c) => c.isClosed && !c.isPartial)
     .slice(-MAX_CACHED_CANDLES_PER_SERIES);
   if (closedCandles.length === 0) return;
 
@@ -79,9 +91,11 @@ export async function saveCachedCandlesToIndexedDb(
     const tx = db.transaction(CANDLE_STORE_NAME, 'readwrite');
     const store = tx.objectStore(CANDLE_STORE_NAME);
     store.put({
-      key: seriesKey(coin, timeframe),
+      key: candleCacheSeriesKey(coin, timeframe, timeBasis, feed),
+      feed,
       coin,
       timeframe,
+      timeBasis,
       candles: closedCandles,
       updatedAt: Date.now(),
     } satisfies CachedCandleSeriesRecord);

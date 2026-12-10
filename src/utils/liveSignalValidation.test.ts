@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
-import { assessStudyPlan, eligibleStudyPlanLines, selectContextAreas, selectFreshStudyPlan } from './signalsAndOverlays';
+import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
+import { renderChartMarks } from '../components/chartMarkRenderer';
+import type { LiveOverlayVisibility, LiveTimeframe, StudySignalLifecycleState, StudyTradeSignal } from '../types/liveMarking';
+import { parseHyperliquidCandle, type HyperliquidRawCandle } from './hyperliquidClient';
+import {
+  assessStudyPlan,
+  buildCrossTfOverlays,
+  eligibleStudyPlanLines,
+  evaluateSignalLifecycle,
+  selectContextAreas,
+  selectFreshStudyPlan,
+} from './signalsAndOverlays';
 
 test('rejects the observed 30m M3 wrong-side stop and its short mirror without R:R', () => {
   assert.deepEqual(assessStudyPlan('long', 45995, 46285.07, 46575.14), {
@@ -67,7 +80,7 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   assert.equal(run([pointTwo, pointThree]).length, 0);
 });
 
-test('native context areas remain visible while waiting and retire on a full fill only at the closed replay cutoff', () => {
+test('native context areas remain visible on far-edge wick touch and retire only when marked historical at closed cutoff', () => {
   const box = (kind: StructureBoxZone['kind'], bottom: number, top: number): StructureBoxZone => ({
     id:kind, kind, scope:'parent', sourceTf:'4h', direction:'bullish', sourcePointLabel:'test',
     sourceCandleTime:0, sourceCandleIdx:0, revealTime:60, revealIdx:0,
@@ -78,10 +91,21 @@ test('native context areas remain visible while waiting and retire on a full fil
     {openTime:60,closeTime:119,open:110,high:113,low:104,close:112,volume:0,trades:0,isClosed:true},
     {openTime:120,closeTime:179,open:112,high:113,low:99,close:105,volume:0,trades:0,isClosed:true},
   ];
-  const structure = {...evaluateTimeframeStructure([], '4h'), boxes:[box('QML',100,105),box('BRK',90,95)]};
-  assert.deepEqual(selectContextAreas(structure,candles,119).map(area=>area.kind),['QML','BRK']);
-  assert.deepEqual(selectContextAreas(structure,candles,179).map(area=>area.kind),['BRK']);
-  assert.deepEqual(selectContextAreas(structure,[candles[0],{...candles[1],isClosed:false}],179).map(area=>area.kind),['QML','BRK']);
+  // Far-edge wick (low 99, close 105) leaves QML active/tested (non-historical) and shared across engine + chart + card
+  const testedStructure = {
+    ...evaluateTimeframeStructure([], '4h'),
+    boxes:[{ ...box('QML',100,105), status: 'tested' as const, touchedAt: 180 }, box('BRK',90,95)],
+  };
+  assert.deepEqual(selectContextAreas(testedStructure,candles,119).map(area=>area.kind),['QML','BRK']);
+  assert.deepEqual(selectContextAreas(testedStructure,candles,179).map(area=>area.kind),['QML','BRK']);
+
+  // Retirement occurs ONLY when the engine marks the zone historical with invalidatedAt <= cutoff
+  const retiredStructure = {
+    ...evaluateTimeframeStructure([], '4h'),
+    boxes:[{ ...box('QML',100,105), status: 'historical' as const, endTime: 120, endIdx: 1, invalidatedAt: 180 }, box('BRK',90,95)],
+  };
+  assert.deepEqual(selectContextAreas(retiredStructure,candles,120).map(area=>area.kind),['QML','BRK']);
+  assert.deepEqual(selectContextAreas(retiredStructure,candles,180).map(area=>area.kind),['BRK']);
 });
 
 import type { AutoFib, StructureEventMark } from '../types/liveMarking';
@@ -405,3 +429,350 @@ test('M7 resolves external confirmed P3 wick for TP1 and P3 extreme fallback avo
   assert.equal(m1Fallback.tp1, 120, 'M1 should fall back to P3 extreme price when P3 close is behind entry');
   assert.notEqual(m1Fallback.planStatus, 'invalid');
 });
+
+test('lifecycle resolves entry-bar stop (Dec 10 09:01 BTC 1m M2), later stop while parent P2 holds (M8), and monthly provisional M1', () => {
+  // (a) Dec 10 09:01 UTC BTC 1m M2 short (open 47560, sl 47657, tp1 47534; bar H 47669, L 47559, C 47661)
+  const t0900 = Date.UTC(2026, 11, 10, 9, 0, 0);
+  const t0901 = Date.UTC(2026, 11, 10, 9, 1, 0);
+  const dec10Bars: LiveCandle[] = [
+    { openTime: t0900, closeTime: t0901 - 1, open: 47594, high: 47673, low: 47551, close: 47556, volume: 119, trades: 842, isClosed: true },
+    { openTime: t0901, closeTime: t0901 + 59_999, open: 47560, high: 47669, low: 47559, close: 47661, volume: 149, trades: 698, isClosed: true },
+  ];
+  const m2Dec10: StudyTradeSignal = {
+    id: '1m-provider-native-M2-qml-1796893260000',
+    model: 'M2',
+    modelTitle: 'Model 2 · Area 1 FTR test',
+    direction: 'short',
+    timeframe: '1m',
+    htfContextTf: '4h',
+    time: t0901,
+    candleIdx: 1,
+    triggerCandleTime: t0900,
+    triggerConfirmedAt: t0901,
+    entryTiming: 'next-open',
+    entryPrice: 47560,
+    entryZone: [47540, 47620],
+    stopLoss: 47657,
+    tp1: 47534,
+    tp1Label: 'TP1 · P3 target',
+    tp2: NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: null,
+    planStatus: 'watch',
+    approvalStatus: 'provisional',
+    newsCaution: false,
+    rule: { ruleId: 'SBT-M2', lecture: 'L07', summary: 'M2 short fixture', kind: 'draft' },
+    evidence: [],
+    notes: 'Dec 10 09:01 M2 short',
+  };
+  const dec10Eval = evaluateSignalLifecycle(m2Dec10, dec10Bars, dec10Bars[1].closeTime);
+  assert.equal(dec10Eval.state, 'stopped');
+  assert.equal(dec10Eval.resolvedAt, t0901 + 60_000);
+  assert.equal(selectFreshStudyPlan([m2Dec10], dec10Bars, dec10Bars[1].closeTime), undefined);
+
+  // (b) Synthetic M8 (entry open 109, sl 97, P2 95): both entry-bar stop and later-bar stop preserve P2 = 95
+  const m8EntryBarStop: LiveCandle[] = Array.from({ length: 11 }, (_, i): LiveCandle => ({
+    openTime: i * 60_000, closeTime: (i + 1) * 60_000 - 1,
+    open: 107, high: 112, low: 104, close: 108, volume: 10, trades: 5, isClosed: true,
+  }));
+  m8EntryBarStop[8] = { ...m8EntryBarStop[8], low: 97, close: 106 };
+  m8EntryBarStop[9] = { ...m8EntryBarStop[9], open: 109, low: 95.5, close: 101 };
+  const p2Point: StructurePointMark = {
+    id: 'm8-p2', scope: 'parent', sourceTf: '1m', direction: 'bullish', sequenceId: 1,
+    pointKey: '2', label: '2', price: 95, extremeTime: m8EntryBarStop[1].openTime, extremeIdx: 1,
+    confirmTime: m8EntryBarStop[2].closeTime + 1, confirmIdx: 2, status: 'confirmed',
+    rule: { ruleId: 'L03', lecture: 'L03', summary: 'P2=95', kind: 'teacher-rule' }, evidence: [],
+  };
+  const m8Sig: StudyTradeSignal = {
+    ...m2Dec10,
+    id: 'm8-synth',
+    model: 'M8',
+    direction: 'long',
+    time: m8EntryBarStop[9].openTime,
+    candleIdx: 9,
+    triggerCandleTime: m8EntryBarStop[8].openTime,
+    triggerConfirmedAt: m8EntryBarStop[9].openTime,
+    entryPrice: 109,
+    stopLoss: 97,
+    tp1: 122,
+  };
+  assert.equal(evaluateSignalLifecycle(m8Sig, m8EntryBarStop, m8EntryBarStop[9].closeTime).state, 'stopped');
+  assert.equal(p2Point.price, 95, 'P2=95 remains intact because 101 closed above P2=95');
+
+  const m8LaterBars = [...m8EntryBarStop];
+  m8LaterBars[9] = { ...m8LaterBars[9], open: 109, low: 106, close: 110 };
+  m8LaterBars[10] = { ...m8LaterBars[10], open: 110, low: 95.5, close: 101 };
+  assert.equal(evaluateSignalLifecycle(m8Sig, m8LaterBars, m8LaterBars[9].closeTime).state, 'active');
+  const laterEval = evaluateSignalLifecycle(m8Sig, m8LaterBars, m8LaterBars[10].closeTime);
+  assert.equal(laterEval.state, 'stopped');
+  assert.equal(laterEval.resolvedCandleTime, m8LaterBars[10].openTime);
+  assert.equal(selectFreshStudyPlan([m8Sig], m8LaterBars, m8LaterBars[10].closeTime), undefined);
+
+  // (c) Monthly provisional M1 (entry 61033, sl 57768, open 76805, low 55170)
+  const monthlyBar: LiveCandle = {
+    openTime: Date.UTC(2026, 10, 1), closeTime: Date.UTC(2026, 11, 1) - 1,
+    open: 76805, high: 77500, low: 55170, close: 62500, volume: 1000, trades: 500, isClosed: true,
+  };
+  const monthlyM1: StudyTradeSignal = {
+    ...m2Dec10,
+    id: '1M-provider-native-M1-brk',
+    model: 'M1',
+    direction: 'long',
+    timeframe: '1M',
+    time: monthlyBar.openTime,
+    candleIdx: 0,
+    triggerCandleTime: monthlyBar.openTime,
+    triggerConfirmedAt: monthlyBar.closeTime + 1,
+    entryTiming: 'touch',
+    entryPrice: 61033,
+    stopLoss: 57768,
+    tp1: 82000,
+    riskReward: null,
+    approvalStatus: 'provisional',
+  };
+  const monthlyEval = evaluateSignalLifecycle(monthlyM1, [monthlyBar], monthlyBar.closeTime);
+  assert.equal(monthlyEval.state, 'stopped');
+  assert.equal(monthlyM1.approvalStatus, 'provisional');
+  assert.equal(monthlyM1.riskReward, null);
+  assert.equal(selectFreshStudyPlan([monthlyM1], [monthlyBar], monthlyBar.closeTime), undefined);
+});
+
+test('lifecycle handles waiting-next-open at closed trigger, ambiguous intrabar order, and blocked/spent next open', () => {
+  const b0 = mkCandle(0, 100, 105, 95, 104, true);
+  const waitingPlan: StudyTradeSignal = {
+    id: 'wait-m3',
+    model: 'M3',
+    modelTitle: 'Model 3',
+    direction: 'long',
+    timeframe: '15m',
+    htfContextTf: '4h',
+    time: b0.closeTime + 1,
+    candleIdx: 1,
+    triggerCandleTime: b0.openTime,
+    triggerConfirmedAt: b0.closeTime + 1,
+    entryTiming: 'next-open',
+    entryPrice: NaN,
+    entryZone: [98, 102],
+    stopLoss: 94,
+    tp1: 112,
+    tp1Label: 'TP1 · P3 target',
+    tp2: NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: null,
+    planStatus: 'watch',
+    approvalStatus: 'provisional',
+    newsCaution: false,
+    rule: { ruleId: 'SBT-M3', lecture: 'L07', summary: 'Waiting test', kind: 'draft' },
+    evidence: [],
+    notes: 'waiting test',
+  };
+  assert.deepEqual(eligibleStudyPlanLines(waitingPlan), []);
+  assert.equal(evaluateSignalLifecycle(waitingPlan, [b0], b0.closeTime).state, 'waiting-next-open');
+  const selectedWaiting = selectFreshStudyPlan([waitingPlan], [b0], b0.closeTime);
+  assert.equal(selectedWaiting?.lifecycleState, 'waiting-next-open');
+
+  // Next-open hits both SL & TP1 on same closed candle -> ambiguous
+  const b1Both = mkCandle(1, 104, 114, 93, 108, true);
+  const activePlan: StudyTradeSignal = { ...waitingPlan, entryPrice: 104 };
+  assert.equal(evaluateSignalLifecycle(activePlan, [b0, b1Both], b1Both.closeTime).state, 'ambiguous');
+  assert.equal(selectFreshStudyPlan([activePlan], [b0, b1Both], b1Both.closeTime), undefined);
+
+  // Touch opening outside entry zone that hits entry AND TP1 on the same bar -> ambiguous
+  const touchOutside = mkCandle(2, 106, 113, 100, 112, true);
+  const touchPlan: StudyTradeSignal = {
+    ...waitingPlan,
+    id: 'touch-outside',
+    model: 'M1',
+    entryTiming: 'touch',
+    entryPrice: 101,
+    time: touchOutside.openTime,
+    triggerCandleTime: touchOutside.openTime,
+    triggerConfirmedAt: touchOutside.closeTime + 1,
+  };
+  assert.equal(evaluateSignalLifecycle(touchPlan, [b0, b1Both, touchOutside], touchOutside.closeTime).state, 'ambiguous');
+
+  // Blocked (next open <= SL) & Spent (next open >= TP1)
+  const blockedBar = mkCandle(1, 93, 99, 92, 96, true);
+  assert.equal(evaluateSignalLifecycle({ ...waitingPlan, entryPrice: blockedBar.open }, [b0, blockedBar], blockedBar.closeTime).state, 'blocked');
+  const spentBar = mkCandle(1, 113, 115, 110, 114, true);
+  assert.equal(evaluateSignalLifecycle({ ...waitingPlan, entryPrice: spentBar.open }, [b0, spentBar], spentBar.closeTime).state, 'spent');
+});
+
+test('11-TF MS-BTC-11TF-FROZEN recomputes lifecycle states cleanly, preserves stable zone IDs, and keeps far-edge contacts non-historical', () => {
+  const frozenPath = resolve('public/assets/aistudio/MS-BTC-11TF-FROZEN_8e9bb273.json');
+  const frozen = JSON.parse(readFileSync(frozenPath, 'utf8')) as {
+    cutoffUTC: string;
+    series: Record<LiveTimeframe, HyperliquidRawCandle[]>;
+  };
+  const nowMs = Date.parse(frozen.cutoffUTC) + 1;
+  const candlesByTf = {} as Record<LiveTimeframe, LiveCandle[]>;
+  const structuresByTf = {} as Record<LiveTimeframe, ReturnType<typeof evaluateTimeframeStructure>>;
+
+  for (const [tfKey, rawList] of Object.entries(frozen.series) as Array<[LiveTimeframe, HyperliquidRawCandle[]]>) {
+    candlesByTf[tfKey] = rawList
+      .map((r) => parseHyperliquidCandle(r, nowMs, 'provider-native'))
+      .filter((c): c is LiveCandle => c !== null)
+      .sort((a, b) => a.openTime - b.openTime);
+    structuresByTf[tfKey] = evaluateTimeframeStructure(candlesByTf[tfKey], tfKey, DEFAULT_LIVE_STUDY_SETTINGS, undefined, {
+      feed: 'hyperliquid',
+      instrument: 'BTC',
+      timeBasis: 'provider-native',
+    });
+  }
+
+  let totalSignals = 0;
+  const countsByState: Record<StudySignalLifecycleState, number> = {
+    'waiting-next-open': 0,
+    active: 0,
+    stopped: 0,
+    completed: 0,
+    ambiguous: 0,
+    blocked: 0,
+    spent: 0,
+  };
+  let totalBoxes = 0;
+  let boxesWithMeta = 0;
+  let farEdgeTestedNonHist = 0;
+  let preservedOnTrim = 0;
+  let totalTrimEligible = 0;
+
+  for (const tfKey of Object.keys(candlesByTf) as LiveTimeframe[]) {
+    const candles = candlesByTf[tfKey];
+    const structure = structuresByTf[tfKey];
+    const sigs = evaluateSbtStudySignals({
+      primaryTf: tfKey,
+      candles,
+      structuresByTf,
+      settings: DEFAULT_LIVE_STUDY_SETTINGS,
+      instrument: 'BTC',
+    });
+    totalSignals += sigs.length;
+    for (const s of sigs) {
+      assert.ok(s.lifecycleState, `signal ${s.id} must carry lifecycleState`);
+      countsByState[s.lifecycleState] += 1;
+    }
+
+    const lastBar = candles[candles.length - 1];
+    const cutoff = lastBar.isClosed ? lastBar.closeTime + 1 : lastBar.openTime;
+    const fresh = selectFreshStudyPlan(sigs, candles, cutoff, undefined, structure.parentDirection);
+    if (fresh) {
+      assert.ok(
+        fresh.lifecycleState === 'active' || fresh.lifecycleState === 'waiting-next-open',
+        `selectFreshStudyPlan on ${tfKey} returned terminal state ${fresh.lifecycleState}`,
+      );
+    }
+
+    for (const box of structure.boxes) {
+      totalBoxes += 1;
+      if (box.feed === 'hyperliquid' && box.instrument === 'BTC' && box.timeBasis === 'provider-native') {
+        boxesWithMeta += 1;
+      }
+      if (box.touchedAt != null && box.status !== 'historical') {
+        farEdgeTestedNonHist += 1;
+        assert.equal(box.status, 'tested');
+      }
+    }
+
+    // Compare bar-0 removal ID stability on all zones whose source is inside the trimmed slice (>= idx 5 to avoid bar-0 bootstrap difference)
+    if (candles.length > 10) {
+      const trimmed = evaluateTimeframeStructure(candles.slice(1), tfKey, DEFAULT_LIVE_STUDY_SETTINGS, undefined, {
+        feed: 'hyperliquid',
+        instrument: 'BTC',
+        timeBasis: 'provider-native',
+      });
+      const trimmedIds = new Set(trimmed.boxes.map((b) => b.id));
+      for (const box of structure.boxes) {
+        if (box.sourceCandleIdx >= 5 && box.sourceCandleTime > candles[1].openTime) {
+          totalTrimEligible += 1;
+          if (trimmedIds.has(box.id)) preservedOnTrim += 1;
+        }
+      }
+    }
+
+    // Verify chart renderer never emits 'filled' and uses box.status directly
+    const vis: LiveOverlayVisibility = {
+      step2CheckMode: false,
+      showParent123: true,
+      showLocalAE: true,
+      showQmlBoxes: true,
+      showBreakerBoxes: true,
+      showHistoricalBoxes: false,
+      showBos: true,
+      showMss: true,
+      showSweepsAndFailedMss: true,
+      showMotherCandles: false,
+      showCrossTfOverlays: true,
+      crossTfSources: ['4h'],
+      showSignals: true,
+      showFibs: false,
+    };
+    const drawnTexts: string[] = [];
+    const mockCtx = new Proxy({}, {
+      get: (_, key) =>
+        key === 'measureText'
+          ? (text: string) => ({ width: text.length * 5 })
+          : key === 'fillText'
+            ? (text: string) => { drawnTexts.push(text); }
+            : () => undefined,
+      set: () => true,
+    }) as CanvasRenderingContext2D;
+    const minP = Math.min(...candles.map((c) => c.low));
+    const maxP = Math.max(...candles.map((c) => c.high));
+    const firstOpen = candles[0].openTime;
+    const spanMs = Math.max(1, candles[candles.length - 1].closeTime - firstOpen);
+    renderChartMarks({
+      ctx: mockCtx,
+      width: 1400,
+      height: 500,
+      slot: 14,
+      candleWidth: 8,
+      candles,
+      seriesCandles: candles,
+      effectiveCutoff: cutoff,
+      currentPlan: fresh ?? undefined,
+      activeContextAreas: selectContextAreas(structure, candles, cutoff),
+      appearance: DEFAULT_APPEARANCE,
+      overlays: vis,
+      timeframe: tfKey,
+      structure,
+      imports: buildCrossTfOverlays(tfKey, structuresByTf, ['4h']),
+      signals: sigs,
+      importedPlans: [],
+      selectedId: null,
+      priceToY: (price) => 460 - ((price - minP) / Math.max(1e-6, maxP - minP)) * 420,
+      timeToX: (time) => 30 + ((time - firstOpen) / spanMs) * 1200,
+      formatPrice: String,
+      drawCandles: () => {},
+      fontOffset: 0,
+    });
+    assert.equal(
+      drawnTexts.some((t) => /\bfilled\b/i.test(t)),
+      false,
+      `${tfKey}: chart mark renderer must never synthesize filled label`,
+    );
+  }
+
+  console.log('11-TF Frozen Summary:', { totalSignals, countsByState, totalBoxes, boxesWithMeta, farEdgeTestedNonHist, preservedOnTrim, totalTrimEligible });
+  assert.ok(totalSignals > 200, 'Expected full 11-TF BTC frozen study candidates');
+  assert.equal(boxesWithMeta, totalBoxes, 'Every box across 11 TFs must attach feed, instrument, and timeBasis');
+  assert.ok(farEdgeTestedNonHist >= 10, 'Expected far-edge tested boxes preserved as non-historical');
+  assert.ok(preservedOnTrim / Math.max(1, totalTrimEligible) >= 0.9, 'Zone IDs must stay stable under bar-0 trim backfill');
+
+  // Verify step2_btc15m_window.json retains >= 26/28 zone IDs when bar 0 is trimmed
+  const step2Candles = JSON.parse(readFileSync(resolve('fixtures/step2_btc15m_window.json'), 'utf8')) as LiveCandle[];
+  const s2Full = evaluateTimeframeStructure(step2Candles, '15m', DEFAULT_LIVE_STUDY_SETTINGS, undefined, {
+    feed: 'hyperliquid',
+    instrument: 'BTC',
+    timeBasis: 'provider-native',
+  });
+  const s2Trimmed = evaluateTimeframeStructure(step2Candles.slice(1), '15m', DEFAULT_LIVE_STUDY_SETTINGS, undefined, {
+    feed: 'hyperliquid',
+    instrument: 'BTC',
+    timeBasis: 'provider-native',
+  });
+  const s2TrimIds = new Set(s2Trimmed.boxes.map((b) => b.id));
+  const s2Preserved = s2Full.boxes.filter((b) => s2TrimIds.has(b.id)).length;
+  console.log('Step2 15m trim stability:', { fullBoxes: s2Full.boxes.length, preserved: s2Preserved });
+  assert.ok(s2Full.boxes.length >= 26 && s2Preserved >= 26, `Expected >=26 preserved boxes on bar-0 trim, got ${s2Preserved}/${s2Full.boxes.length}`);
+});
+

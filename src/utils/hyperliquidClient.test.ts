@@ -1,17 +1,25 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LiveCandle, LiveTimeframe } from '../types/liveMarking';
+import { candleCacheSeriesKey } from './candleCacheDb';
 import {
   discoverHyperliquidAssets,
   fetchCandleHistoryRange,
   parseDiscoveredAssets,
+  parseHyperliquidCandle,
   probeTimeframeCapabilities,
   resolveDefaultWatchlist,
 } from './hyperliquidClient';
+import { evaluateTimeframeStructure } from './structureEngine';
 import {
   aggregateCandlesUtc,
   buildTimeframeCapabilities,
+  detectSeriesDiscontinuities,
+  getCloseBoundaryTimeMs,
   getUtcBucketBounds,
+  isCandleClosedAt,
   mergeCandlesByOpenTime,
 } from './timeframeAggregator';
 
@@ -233,4 +241,157 @@ test('backward history fetch merges pages cleanly and preserves deduplicated chr
   ], base + 5 * hourMs);
   assert.equal(merged.length, 2);
   assert.equal(merged[1].close, 12.5);
+});
+
+test('Causal clock boundary, incomplete aggregation (:00 + :14), duplicates, gaps, reordered & forming-candle invariance', () => {
+  // 1) Causal boundary: 5m candle opening 10:00 has closeTime = 10:04:59.999, confirm = 10:05:00.000
+  const open1000 = Date.UTC(2026, 11, 10, 10, 0, 0, 0);
+  const close1000 = open1000 + 5 * 60_000 - 1; // 10:04:59.999
+  const boundary1005 = getCloseBoundaryTimeMs(close1000); // 10:05:00.000
+  const at1001 = open1000 + 60_000;
+  assert.equal(isCandleClosedAt(close1000, at1001), false);
+  assert.equal(isCandleClosedAt(close1000, close1000), false);
+  assert.equal(isCandleClosedAt(close1000, boundary1005), true);
+
+  const raw5m = { t: open1000, T: close1000, o: '100', h: '110', l: '95', c: '109', v: '50', n: 10 };
+  const parsedAt1001 = parseHyperliquidCandle(raw5m, at1001);
+  assert.ok(parsedAt1001);
+  assert.equal(parsedAt1001.isClosed, false); // 5m opening 10:00 cannot confirm a 1m decision at 10:01!
+  const parsedAt1005 = parseHyperliquidCandle(raw5m, boundary1005);
+  assert.ok(parsedAt1005);
+  assert.equal(parsedAt1005.isClosed, true);
+  assert.equal(parsedAt1005.firstKnownTime, boundary1005);
+
+  // Rejects corrupt negative/inverted OHLC or T < t
+  assert.equal(parseHyperliquidCandle({ t: open1000, T: open1000 - 1, o: '100', h: '101', l: '99', c: '100', v: '1' }), null);
+  assert.equal(parseHyperliquidCandle({ t: open1000, T: close1000, o: '0', h: '101', l: '99', c: '100', v: '1' }), null);
+  assert.equal(parseHyperliquidCandle({ t: open1000, T: close1000, o: '100', h: '99', l: '98', c: '100', v: '1' }), null);
+
+  // 2) Minutes :00 and :14 alone cannot produce a closed 15m bar (even after 10:15:00)
+  const m00: LiveCandle = {
+    openTime: open1000, closeTime: open1000 + 59_999,
+    open: 100, high: 101, low: 99, close: 100.5, volume: 10, trades: 2, isClosed: true,
+  };
+  const m14: LiveCandle = {
+    openTime: open1000 + 14 * 60_000, closeTime: open1000 + 15 * 60_000 - 1,
+    open: 100.5, high: 105, low: 100, close: 104, volume: 12, trades: 3, isClosed: true,
+  };
+  const aggIncomplete = aggregateCandlesUtc([m00, m14], '15m', '1m', open1000 + 20 * 60_000);
+  assert.equal(aggIncomplete.length, 1);
+  assert.equal(aggIncomplete[0].isClosed, false);
+  assert.equal(aggIncomplete[0].isPartial, true);
+  assert.equal(aggIncomplete[0].hasGap, true);
+  // Even after mergeCandlesByOpenTime recalculates clock, partial bar stays non-closed!
+  assert.equal(mergeCandlesByOpenTime([], aggIncomplete, open1000 + 30 * 60_000)[0].isClosed, false);
+
+  // Minute :00 alone is also partial & non-closed
+  const aggOnly00 = aggregateCandlesUtc([m00], '15m', '1m', open1000 + 20 * 60_000);
+  assert.equal(aggOnly00[0].isClosed, false);
+  assert.equal(aggOnly00[0].isPartial, true);
+
+  // Complete 15 consecutive 1m bars DO produce isClosed: true at >= 10:15:00
+  const full15 = Array.from({ length: 15 }, (_, k): LiveCandle => ({
+    openTime: open1000 + k * 60_000,
+    closeTime: open1000 + (k + 1) * 60_000 - 1,
+    open: 100 + k, high: 102 + k, low: 99 + k, close: 101 + k, volume: 5, trades: 1, isClosed: true,
+  }));
+  const aggComplete = aggregateCandlesUtc(full15, '15m', '1m', open1000 + 15 * 60_000);
+  assert.equal(aggComplete[0].isClosed, true);
+  assert.equal(aggComplete[0].isPartial, false);
+  assert.equal(aggComplete[0].timeBasis, 'calendar-resampled');
+  assert.equal(aggComplete[0].firstKnownTime, open1000 + 15 * 60_000);
+
+  // 3) Reordered, duplicated, gapped bars + prefix / extreme forming candle invariance
+  const baseBars: LiveCandle[] = Array.from({ length: 10 }, (_, i) => ({
+    openTime: open1000 + i * 60_000,
+    closeTime: open1000 + (i + 1) * 60_000 - 1,
+    open: i % 2 === 0 ? 100 + i : 102 + i,
+    high: 105 + i,
+    low: 95 + i,
+    close: i % 2 === 0 ? 104 + i : 98 + i,
+    volume: 10,
+    trades: 2,
+    isClosed: true,
+  }));
+  // Shuffle + duplicate bar[3]
+  const reordered = [baseBars[5], baseBars[1], baseBars[3], baseBars[0], baseBars[3], baseBars[2], baseBars[4]];
+  const cleanPrefix = mergeCandlesByOpenTime([], baseBars.slice(0, 6), open1000 + 10 * 60_000);
+  const mergedReordered = mergeCandlesByOpenTime([], reordered, open1000 + 10 * 60_000);
+  assert.deepEqual(
+    evaluateTimeframeStructure(cleanPrefix, '1m'),
+    evaluateTimeframeStructure(mergedReordered, '1m'),
+  );
+
+  // Extreme forming candle / modified future bar leaves confirmed structure up to prefix identical
+  const prefixStruct = evaluateTimeframeStructure(cleanPrefix, '1m');
+  const extremeForming: LiveCandle = {
+    openTime: open1000 + 6 * 60_000,
+    closeTime: open1000 + 7 * 60_000 - 1,
+    open: 104,
+    high: 999_999,
+    low: 1,
+    close: 500_000,
+    volume: 9999,
+    trades: 500,
+    isClosed: false,
+  };
+  const withExtremeForming = evaluateTimeframeStructure([...cleanPrefix, extremeForming], '1m');
+  assert.deepEqual(withExtremeForming.points, prefixStruct.points);
+  assert.deepEqual(withExtremeForming.boxes, prefixStruct.boxes);
+  assert.deepEqual(withExtremeForming.events, prefixStruct.events);
+
+  // Discontinuity detector catches explicit gap cleanly
+  const withGap = mergeCandlesByOpenTime([baseBars[0], baseBars[3]], [], open1000 + 10 * 60_000);
+  assert.equal(withGap[1].hasGap, true);
+  assert.equal(withGap[1].gapBeforeMs, 2 * 60_000);
+  const report = detectSeriesDiscontinuities(withGap, '1m', 'provider-native', 'hyperliquid', 'BTC');
+  assert.equal(report.gapCount, 1);
+  assert.equal(report.discontinuities[0].gapMs, 2 * 60_000);
+});
+
+test('TimeBasis separates cache keys cleanly and preserves 1w/1M native vs calendar opposition & 1M discontinuity', () => {
+  assert.notEqual(
+    candleCacheSeriesKey('BTC', '1w', 'provider-native', 'hyperliquid'),
+    candleCacheSeriesKey('BTC', '1w', 'calendar-resampled', 'hyperliquid'),
+  );
+
+  const frozenPath = resolve(process.cwd(), 'public', 'assets', 'aistudio', 'MS-BTC-11TF-FROZEN_8e9bb273.json');
+  if (!existsSync(frozenPath)) return;
+  const frozen = JSON.parse(readFileSync(frozenPath, 'utf8')) as {
+    cutoffUTC: string;
+    series: Record<LiveTimeframe, Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string; n?: number }>>;
+  };
+  const cutoffMs = Date.parse(frozen.cutoffUTC);
+  const parseTf = (tf: LiveTimeframe) =>
+    frozen.series[tf]
+      .map((r) => parseHyperliquidCandle(r, cutoffMs, 'provider-native'))
+      .filter((c): c is LiveCandle => Boolean(c));
+
+  const native1d = parseTf('1d');
+  const native1w = parseTf('1w');
+  const native1M = parseTf('1M');
+  const calendar1w = aggregateCandlesUtc(native1d, '1w', '1d', cutoffMs);
+  const calendar1M = aggregateCandlesUtc(native1d, '1M', '1d', cutoffMs);
+
+  const n1wStruct = evaluateTimeframeStructure(native1w, '1w', undefined, undefined, { feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'provider-native' });
+  const c1wStruct = evaluateTimeframeStructure(calendar1w, '1w', undefined, undefined, { feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'calendar-resampled' });
+  const n1MStruct = evaluateTimeframeStructure(native1M, '1M', undefined, undefined, { feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'provider-native' });
+  const c1MStruct = evaluateTimeframeStructure(calendar1M, '1M', undefined, undefined, { feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'calendar-resampled' });
+
+  // Verified opposing biases preserved without silent splicing
+  assert.equal(n1wStruct.parentDirection, 'bearish');
+  assert.equal(c1wStruct.parentDirection, 'bullish');
+  assert.equal(n1MStruct.parentDirection, 'bullish');
+  assert.equal(c1MStruct.parentDirection, 'bearish');
+
+  // Native 1M contains exact 30.00-day discontinuity from 2021-07-02 -> 2021-08-01 UTC
+  const report1M = detectSeriesDiscontinuities(native1M, '1M', 'provider-native', 'hyperliquid', 'BTC');
+  assert.ok(report1M.gapCount >= 1);
+  const julyGap = report1M.discontinuities.find(
+    (d) =>
+      new Date(d.expectedNextOpenTime).toISOString().startsWith('2021-07-02') &&
+      new Date(d.nextOpenTime).toISOString().startsWith('2021-08-01'),
+  );
+  assert.ok(julyGap, '1M series must surface the 2021-07-02 -> 2021-08-01 30-day discontinuity');
+  assert.equal(julyGap.gapDays, 30);
 });

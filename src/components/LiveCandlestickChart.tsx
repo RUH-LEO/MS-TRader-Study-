@@ -17,7 +17,10 @@ import type {
   LiveChartSettings,
   LiveOverlayVisibility,
   LiveTimeframe,
+  SeriesContinuityReport,
+  StructureBoxZone,
   StudyTradeSignal,
+  TimeBasis,
   TimeframeCapability,
   TimeframeStructureResult,
   WhyMarkTarget,
@@ -56,6 +59,11 @@ interface LiveCandlestickChartProps {
   settings: LiveChartSettings;
   replayActive: boolean;
   selectedMarkId: string | null;
+  effectiveCutoff?: number;
+  currentPlan?: StudyTradeSignal | null;
+  activeContextAreas?: StructureBoxZone[];
+  continuityReport?: SeriesContinuityReport | null;
+  timeBasis?: TimeBasis;
   onSelectMark: (target: WhyMarkTarget | null) => void;
   onRequestOlderHistory: () => void;
   onRetryLoad: () => void;
@@ -144,6 +152,11 @@ export function LiveCandlestickChart({
   settings,
   replayActive,
   selectedMarkId,
+  effectiveCutoff,
+  currentPlan,
+  activeContextAreas,
+  continuityReport,
+  timeBasis,
   onSelectMark,
   onRequestOlderHistory,
   onRetryLoad,
@@ -305,19 +318,25 @@ export function LiveCandlestickChart({
   const plotHeight = Math.max(10, size.height - bottomAxisHeight);
 
   const candlePlotWidth = Math.max(10, plotWidth - 3);
-  const currentPlan = useMemo(() => {
-    const cutoff = nextOpenTime ?? candles.at(-1)?.closeTime;
-    return cutoff == null || !showProjection || !appearance.layers.signals.visible ||
-      !appearance.layers.signals.sources.includes(timeframe) ? undefined
-      : selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection);
-  }, [appearance.layers.signals,candles,nextOpenTime,showProjection,signals,structure,timeframe]);
-  const projection = endIdx === total && currentPlan && Number.isFinite(currentPlan.tp1) ? currentPlan : undefined;
-  const expectedScenarioDir = currentPlan
-    ? (currentPlan.direction === 'long' ? 'bullish' : 'bearish')
+  const resolvedCutoff = effectiveCutoff ?? nextOpenTime ?? candles.at(-1)?.closeTime;
+  const canonicalCurrentPlan = useMemo<StudyTradeSignal | null | undefined>(() => {
+    if (currentPlan !== undefined) {
+      return currentPlan && appearance.layers.signals.visible &&
+        appearance.layers.signals.sources.includes(timeframe)
+        ? currentPlan
+        : null;
+    }
+    return resolvedCutoff == null || !appearance.layers.signals.visible ||
+      !appearance.layers.signals.sources.includes(timeframe) ? null
+      : (selectFreshStudyPlan(signals, candles, resolvedCutoff, parentRegimeStart(structure, resolvedCutoff), structure?.parentDirection) ?? null);
+  }, [appearance.layers.signals, candles, currentPlan, resolvedCutoff, signals, structure, timeframe]);
+  const projection = showProjection && endIdx === total && canonicalCurrentPlan && Number.isFinite(canonicalCurrentPlan.tp1) ? canonicalCurrentPlan : undefined;
+  const expectedScenarioDir = canonicalCurrentPlan
+    ? (canonicalCurrentPlan.direction === 'long' ? 'bullish' : 'bearish')
     : (structure?.parentDirection && structure.parentDirection !== 'neutral' ? structure.parentDirection : undefined);
   const contextScenario = showProjection && appearance.layers.signals.visible &&
     appearance.layers.signals.sources.includes(timeframe) && endIdx === total && !projection
-    ? selectContextAreas(structure, candles, candles.at(-1)?.closeTime ?? 0)
+    ? (activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0))
       .filter((area) => !expectedScenarioDir || area.direction === expectedScenarioDir)
       .sort((a, b) => {
         const price = candles.at(-1)?.close ?? 0;
@@ -528,6 +547,9 @@ export function LiveCandlestickChart({
       candleWidth: bodyW,
       candles: visibleCandles,
       seriesCandles: candles,
+      effectiveCutoff: resolvedCutoff,
+      currentPlan: canonicalCurrentPlan,
+      activeContextAreas,
       projection,
       contextScenario,
       nextOpenTime: endIdx === total ? nextOpenTime : undefined,
@@ -657,6 +679,9 @@ export function LiveCandlestickChart({
     timeframe,
     quote,
     nextOpenTime,
+    resolvedCutoff,
+    canonicalCurrentPlan,
+    activeContextAreas,
     projection,
     contextScenario,
     endIdx,
@@ -851,11 +876,13 @@ export function LiveCandlestickChart({
     fitPrice();
   };
   function fitStudyLevels() {
-    const cutoff = endIdx === total && nextOpenTime != null ? nextOpenTime : visibleCandles.at(-1)?.closeTime;
+    const cutoff = resolvedCutoff ?? (endIdx === total && nextOpenTime != null ? nextOpenTime : visibleCandles.at(-1)?.closeTime);
     if (cutoff == null) return;
     const plan = signals.find(candidate => candidate.id === selectedMarkId &&
       candidate.time >= (visibleCandles[0]?.openTime ?? Infinity) && candidate.time <= cutoff)
-      ?? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection);
+      ?? (canonicalCurrentPlan === undefined
+        ? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection)
+        : (canonicalCurrentPlan ?? undefined));
     const fib = appearance.layers.fib.visible && appearance.layers.fib.sources.includes(timeframe) ? selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
       (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), (visibleCandles.at(-1)?.closeTime ?? cutoff) + 1) : undefined;
     const prices = [
@@ -902,6 +929,22 @@ export function LiveCandlestickChart({
             <>
               <span className="text-slate-500">·</span>
               <span className="text-amber-300">{capability.label}</span>
+            </>
+          )}
+          {timeBasis && (
+            <>
+              <span className="text-slate-500">·</span>
+              <span className={timeBasis === 'calendar-resampled' ? 'text-amber-300' : 'text-slate-400'}>
+                {timeBasis}
+              </span>
+            </>
+          )}
+          {continuityReport && (continuityReport.gapCount > 0 || continuityReport.incompleteBarCount > 0) && (
+            <>
+              <span className="text-slate-500">·</span>
+              <span className="text-amber-300" title={continuityReport.discontinuities[0]?.reason}>
+                {continuityReport.gapCount} gap(s) · {continuityReport.incompleteBarCount} partial
+              </span>
             </>
           )}
           {compact === 'full' && readoutCandle && (

@@ -12,6 +12,7 @@ import type {
   StructureDirection,
   StructureEventMark,
   StructurePointMark,
+  TimeBasis,
   TimeframeStructureResult,
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
@@ -309,6 +310,7 @@ function stepRetracementTracker(
   settings: LiveStudySettings,
   motherBoxesOut: MotherCandleBox[],
   codebookRules?: readonly StudyRule[],
+  idPrefix: string = tf,
 ): RetracementTrigger | null {
   if (i <= tracker.anchorExtremeIdx) return null;
   const curr = closedCandles[i];
@@ -361,7 +363,7 @@ function stepRetracementTracker(
         );
         if (stepRes.status === 'qualified') {
           const mBox: MotherCandleBox = {
-            id: `${tf}-MC-${mc.openTime}`,
+            id: `${idPrefix}-MC-${mc.openTime}`,
             sourceTf: tf,
             direction: 'bullish',
             openTime: mc.openTime,
@@ -391,7 +393,7 @@ function stepRetracementTracker(
         if (stepRes.status === 'unresolved') {
           if (tracker.motherStatus !== 'unresolved') {
             motherBoxesOut.push({
-              id: `${tf}-MC-${mc.openTime}`,
+              id: `${idPrefix}-MC-${mc.openTime}`,
               sourceTf: tf,
               direction: 'bullish',
               openTime: mc.openTime,
@@ -411,7 +413,7 @@ function stepRetracementTracker(
           tracker.motherStatus = 'unresolved';
         } else if (stepRes.status === 'cancelled') {
           motherBoxesOut.push({
-            id: `${tf}-MC-${mc.openTime}`,
+            id: `${idPrefix}-MC-${mc.openTime}`,
             sourceTf: tf,
             direction: 'bullish',
             openTime: mc.openTime,
@@ -476,7 +478,7 @@ function stepRetracementTracker(
         );
         if (stepRes.status === 'qualified') {
           const mBox: MotherCandleBox = {
-            id: `${tf}-MC-${mc.openTime}`,
+            id: `${idPrefix}-MC-${mc.openTime}`,
             sourceTf: tf,
             direction: 'bearish',
             openTime: mc.openTime,
@@ -506,7 +508,7 @@ function stepRetracementTracker(
         if (stepRes.status === 'unresolved') {
           if (tracker.motherStatus !== 'unresolved') {
             motherBoxesOut.push({
-              id: `${tf}-MC-${mc.openTime}`,
+              id: `${idPrefix}-MC-${mc.openTime}`,
               sourceTf: tf,
               direction: 'bearish',
               openTime: mc.openTime,
@@ -526,7 +528,7 @@ function stepRetracementTracker(
           tracker.motherStatus = 'unresolved';
         } else if (stepRes.status === 'cancelled') {
           motherBoxesOut.push({
-            id: `${tf}-MC-${mc.openTime}`,
+            id: `${idPrefix}-MC-${mc.openTime}`,
             sourceTf: tf,
             direction: 'bearish',
             openTime: mc.openTime,
@@ -617,12 +619,25 @@ function isNearDoubleExtreme(a: number, b: number): boolean {
  * Pure, zero-lookahead multi-scope structure engine (Parent 1-2-3, QML/Breaker boxes,
  * Local A-E + C->1 / D->2 handoff, BOS 3.1 roll on old P3 wick, 2-close MSS / Failed MSS / Sweep).
  */
+export interface StructureEvaluationContext {
+  feed?: string;
+  instrument?: string;
+  timeBasis?: TimeBasis;
+}
+
 export function evaluateTimeframeStructure(
   allCandles: readonly LiveCandle[],
   timeframe: LiveTimeframe,
   settings: LiveStudySettings = DEFAULT_LIVE_STUDY_SETTINGS,
   codebookRules?: readonly StudyRule[],
+  context: StructureEvaluationContext = {},
 ): TimeframeStructureResult {
+  const feed = context.feed ?? 'hyperliquid';
+  const instrument = context.instrument ?? 'UNSPECIFIED';
+  const timeBasis: TimeBasis =
+    context.timeBasis ?? allCandles[0]?.timeBasis ?? 'provider-native';
+  const idPrefix = `${feed}:${instrument}:${timeBasis}:${timeframe}`;
+
   const closedCandles = allCandles.filter((c) => c.isClosed);
   const formingCandle =
     allCandles.length > 0 && !allCandles[allCandles.length - 1].isClosed
@@ -639,6 +654,9 @@ export function evaluateTimeframeStructure(
 
   if (closedCandles.length < 2) {
     return {
+      feed,
+      instrument,
+      timeBasis,
       timeframe,
       candleCount: allCandles.length,
       closedCandleCount: closedCandles.length,
@@ -754,7 +772,10 @@ export function evaluateTimeframeStructure(
     const revealAtClose = getCloseBoundaryTime(bosCandle);
 
     boxes.push({
-      id: `${timeframe}-${scope}-QML-${qCandle.openTime}-${revealIdx}`,
+      id: `${idPrefix}:${scope}:QML:${dir}:${qCandle.openTime}:${revealAtClose}`,
+      feed,
+      instrument,
+      timeBasis,
       kind: 'QML',
       scope,
       sourceTf: timeframe,
@@ -777,7 +798,10 @@ export function evaluateTimeframeStructure(
     });
 
     boxes.push({
-      id: `${timeframe}-${scope}-BRK-${bCandle.openTime}-${revealIdx}`,
+      id: `${idPrefix}:${scope}:BRK:${dir}:${bCandle.openTime}:${revealAtClose}`,
+      feed,
+      instrument,
+      timeBasis,
       kind: 'BRK',
       scope,
       sourceTf: timeframe,
@@ -890,7 +914,7 @@ export function evaluateTimeframeStructure(
           .some(bar => isBearLocal ? bar.close > first.high : bar.close < first.low);
         if (!clearsDoji) return null;
       }
-      return stepRetracementTracker(closedCandles, i, lt.rtTracker, timeframe, settings, motherCandles, codebookRules);
+      return stepRetracementTracker(closedCandles, i, lt.rtTracker, timeframe, settings, motherCandles, codebookRules, idPrefix);
     };
 
     // L08 First-variation void: if internal sub-wave closes beyond internal P2 (B) before C-handoff completes
@@ -904,7 +928,7 @@ export function evaluateTimeframeStructure(
         : cmpBelow(curr.close, lt.bExtremePrice, eq);
       if (voidBroken) {
         events.push({
-          id: `${timeframe}-VOID-${curr.openTime}`,
+          id: `${idPrefix}:local:VOID:${lt.direction}:${curr.openTime}`,
           kind: 'FIRST_VAR_VOID',
           scope: 'local',
           sourceTf: timeframe,
@@ -954,7 +978,7 @@ export function evaluateTimeframeStructure(
         lt.waveCount = 1;
         lt.phase = 'SEEK_B';
         const pt: StructurePointMark = {
-          id: `${timeframe}-L-A-${aC.openTime}`,
+          id: `${idPrefix}:local:A:${lt.direction}:${aC.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'local',
           sourceTf: timeframe,
           direction: lt.direction,
@@ -1003,7 +1027,7 @@ export function evaluateTimeframeStructure(
           motherIdx: null,
         };
         const pt: StructurePointMark = {
-          id: `${timeframe}-L-B-${bC.openTime}`,
+          id: `${idPrefix}:local:B:${lt.direction}:${bC.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'local',
           sourceTf: timeframe,
           direction: lt.direction,
@@ -1045,7 +1069,7 @@ export function evaluateTimeframeStructure(
           : cCandle.high < (lt.aExtremePrice ?? Number.POSITIVE_INFINITY);
         if (failedPastA) {
           events.push({
-            id: `${timeframe}-3WAVE-${curr.openTime}`,
+            id: `${idPrefix}:local:3WAVE:${lt.direction}:${curr.openTime}`,
             kind: 'THREE_WAVE_IGNORE',
             scope: 'local',
             sourceTf: timeframe,
@@ -1099,7 +1123,7 @@ export function evaluateTimeframeStructure(
         }
         lt.phase = 'SEEK_D';
         const pt: StructurePointMark = {
-          id: `${timeframe}-L-C-${cC.openTime}`,
+          id: `${idPrefix}:local:C:${lt.direction}:${cC.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'local',
           sourceTf: timeframe,
           direction: lt.direction,
@@ -1139,7 +1163,7 @@ export function evaluateTimeframeStructure(
         lt.dRetracement = tracker;
         const previous = closedCandles[tracker.anchorExtremeIdx];
         const newExtreme = isBearLocal ? curr.high >= previous.high : curr.low <= previous.low;
-        const trigger = stepRetracementTracker(closedCandles, i, tracker, timeframe, settings, motherCandles, codebookRules);
+        const trigger = stepRetracementTracker(closedCandles, i, tracker, timeframe, settings, motherCandles, codebookRules, idPrefix);
         if (trigger) {
           lt.dIdx = tracker.anchorExtremeIdx;
           lt.retracementEvidence = [...lt.retracementEvidence, ...trigger.evidence];
@@ -1174,7 +1198,7 @@ export function evaluateTimeframeStructure(
         };
 
         const dPt: StructurePointMark = {
-          id: `${timeframe}-L-D-${dC.openTime}`,
+          id: `${idPrefix}:local:D:${lt.direction}:${dC.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'local',
           sourceTf: timeframe,
           direction: lt.direction,
@@ -1203,12 +1227,12 @@ export function evaluateTimeframeStructure(
             toEvidence('BOS Close Through C', curr),
           ],
         };
-        points.push(dPt, { ...dPt, pointKey: '2', id: dPt.id + '-P2' });
+        points.push(dPt, { ...dPt, pointKey: '2', id: dPt.id + ':P2' });
         lt.emittedPoints.push(dPt);
 
         // Update C label tag cleanly on its handoff event without mutating confirmed history
         points.push({
-          id: `${timeframe}-L-C1-${cC.openTime}-${i}`,
+          id: `${idPrefix}:local:C1:${lt.direction}:${cC.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'local',
           sourceTf: timeframe,
           direction: lt.direction,
@@ -1253,7 +1277,7 @@ export function evaluateTimeframeStructure(
         );
 
         events.push({
-          id: `${timeframe}-HANDOFF-${curr.openTime}`,
+          id: `${idPrefix}:local:HANDOFF:${lt.direction}:${cC.openTime}:${curr.openTime}`,
           kind: 'HANDOFF',
           scope: 'local',
           sourceTf: timeframe,
@@ -1302,7 +1326,7 @@ export function evaluateTimeframeStructure(
         const eC = closedCandles[eIdx];
         const ePrice = isBearLocal ? getEffectiveLow(eC, settings) : getEffectiveHigh(eC, settings);
         const ePt: StructurePointMark = {
-          id: `${timeframe}-L-E-${eC.openTime}`,
+          id: `${idPrefix}:local:E:${lt.direction}:${eC.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'local',
           sourceTf: timeframe,
           direction: lt.direction,
@@ -1355,6 +1379,7 @@ export function evaluateTimeframeStructure(
               settings,
               motherCandles,
               codebookRules,
+              idPrefix,
             )
           : null;
       const bearTrig =
@@ -1367,6 +1392,7 @@ export function evaluateTimeframeStructure(
               settings,
               motherCandles,
               codebookRules,
+              idPrefix,
             )
           : null;
 
@@ -1381,7 +1407,7 @@ export function evaluateTimeframeStructure(
         postMssOriginInvalidationPrice = null;
         seekingBestExtremeIdx = i;
         points.push({
-          id: `${timeframe}-P1-${c1.openTime}-${sequenceId}`,
+          id: `${idPrefix}:parent:1:bullish:${c1.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'parent',
           sourceTf: timeframe,
           direction: 'bullish',
@@ -1424,7 +1450,7 @@ export function evaluateTimeframeStructure(
         postMssOriginInvalidationPrice = null;
         seekingBestExtremeIdx = i;
         points.push({
-          id: `${timeframe}-P1-${c1.openTime}-${sequenceId}`,
+          id: `${idPrefix}:parent:1:bearish:${c1.openTime}:${getCloseBoundaryTime(curr)}`,
           scope: 'parent',
           sourceTf: timeframe,
           direction: 'bearish',
@@ -1479,7 +1505,7 @@ export function evaluateTimeframeStructure(
         }
         // Check alternate bearish P1 if downtrend develops before P1 breaks
         if (altP1Idx === null) {
-          const altTrig = stepRetracementTracker(closedCandles, i, bootBearRt, timeframe, settings, motherCandles, codebookRules);
+          const altTrig = stepRetracementTracker(closedCandles, i, bootBearRt, timeframe, settings, motherCandles, codebookRules, idPrefix);
           if (altTrig) {
             const aIdx = findExtremeIndex(closedCandles, Math.min(i, p1Idx + 1), altTrig.confirmedIdx, 'low', settings);
             altP1Rt = altTrig;
@@ -1516,7 +1542,7 @@ export function evaluateTimeframeStructure(
           altP1Price = null;
 
           points.push({
-            id: `${timeframe}-P1-${cP1.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:1:bearish:${cP1.openTime}:${getCloseBoundaryTime(pivotConfirm)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bearish',
@@ -1534,7 +1560,7 @@ export function evaluateTimeframeStructure(
             evidence: [toEvidence('Bearish P1', cP1), ...(pivotRt?.evidence ?? []), toEvidence('BOS < P1 (formation)', curr)],
           });
           points.push({
-            id: `${timeframe}-P2-${cP2.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:2:bearish:${cP2.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bearish',
@@ -1552,7 +1578,7 @@ export function evaluateTimeframeStructure(
             evidence: [toEvidence('Bearish P2', cP2), toEvidence('BOS < P1', curr)],
           });
           events.push({
-            id: `${timeframe}-BOS-${curr.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:BOS:bearish:${cP1.openTime}:${getCloseBoundaryTime(curr)}`,
             kind: 'BOS',
             scope: 'parent',
             sourceTf: timeframe,
@@ -1588,7 +1614,7 @@ export function evaluateTimeframeStructure(
           altP1Price = null;
 
           points.push({
-            id: `${timeframe}-P2-${cP2.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:2:bullish:${cP2.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bullish',
@@ -1606,7 +1632,7 @@ export function evaluateTimeframeStructure(
             evidence: [toEvidence('P1 High', cP1), toEvidence('P2 Low Extreme', cP2), toEvidence('1-2 Formation Close > P1', curr)],
           });
           events.push({
-            id: `${timeframe}-BOS-${curr.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:BOS:bullish:${cP1.openTime}:${getCloseBoundaryTime(curr)}`,
             kind: 'BOS',
             scope: 'parent',
             sourceTf: timeframe,
@@ -1628,7 +1654,7 @@ export function evaluateTimeframeStructure(
           seekingBestExtremeIdx = i;
         }
         if (altP1Idx === null) {
-          const altTrig = stepRetracementTracker(closedCandles, i, bootBullRt, timeframe, settings, motherCandles, codebookRules);
+          const altTrig = stepRetracementTracker(closedCandles, i, bootBullRt, timeframe, settings, motherCandles, codebookRules, idPrefix);
           if (altTrig) {
             const aIdx = findExtremeIndex(closedCandles, Math.min(i, p1Idx + 1), altTrig.confirmedIdx, 'high', settings);
             altP1Rt = altTrig;
@@ -1664,7 +1690,7 @@ export function evaluateTimeframeStructure(
           altP1Price = null;
 
           points.push({
-            id: `${timeframe}-P1-${cP1.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:1:bullish:${cP1.openTime}:${getCloseBoundaryTime(pivotConfirm)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bullish',
@@ -1682,7 +1708,7 @@ export function evaluateTimeframeStructure(
             evidence: [toEvidence('Bullish P1', cP1), ...(pivotRt?.evidence ?? []), toEvidence('BOS > P1 (formation)', curr)],
           });
           points.push({
-            id: `${timeframe}-P2-${cP2.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:2:bullish:${cP2.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bullish',
@@ -1700,7 +1726,7 @@ export function evaluateTimeframeStructure(
             evidence: [toEvidence('Bullish P2', cP2), toEvidence('BOS > P1', curr)],
           });
           events.push({
-            id: `${timeframe}-BOS-${curr.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:BOS:bullish:${cP1.openTime}:${getCloseBoundaryTime(curr)}`,
             kind: 'BOS',
             scope: 'parent',
             sourceTf: timeframe,
@@ -1736,7 +1762,7 @@ export function evaluateTimeframeStructure(
           altP1Price = null;
 
           points.push({
-            id: `${timeframe}-P2-${cP2.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:2:bearish:${cP2.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bearish',
@@ -1754,7 +1780,7 @@ export function evaluateTimeframeStructure(
             evidence: [toEvidence('P1 Low', cP1), toEvidence('P2 High Extreme', cP2), toEvidence('1-2 Formation Close < P1', curr)],
           });
           events.push({
-            id: `${timeframe}-BOS-${curr.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:BOS:bearish:${cP1.openTime}:${getCloseBoundaryTime(curr)}`,
             kind: 'BOS',
             scope: 'parent',
             sourceTf: timeframe,
@@ -1789,7 +1815,7 @@ export function evaluateTimeframeStructure(
         if (!closedBeyond) return;
         chochEmittedForSeq = true;
         events.push({
-          id: `${timeframe}-CHOCH-${curr.openTime}-${sequenceId}`,
+          id: `${idPrefix}:parent:CHoCH:${nextDir}:${closedCandles[p2Idx].openTime}:${curr.openTime}`,
           kind: 'CHoCH',
           scope: 'parent',
           sourceTf: timeframe,
@@ -1829,7 +1855,7 @@ export function evaluateTimeframeStructure(
         chochEmittedForSeq = true;
         chochFirstCloseIdx = null;
         events.push({
-          id: `${timeframe}-CHOCH-${curr.openTime}-${sequenceId}`,
+          id: `${idPrefix}:parent:CHoCH:${nextDir}:${closedCandles[p2Idx].openTime}:${curr.openTime}`,
           kind: 'CHoCH',
           scope: 'parent',
           sourceTf: timeframe,
@@ -1879,7 +1905,7 @@ export function evaluateTimeframeStructure(
           mssFirstCloseIdx = i;
         } else if (wickBeyond) {
           events.push({
-            id: `${timeframe}-SWEEP-${curr.openTime}`,
+            id: `${idPrefix}:parent:SWEEP:${direction}:${closedCandles[p2Idx].openTime}:${curr.openTime}`,
             kind: 'SWEEP',
             scope: 'parent',
             sourceTf: timeframe,
@@ -1902,7 +1928,7 @@ export function evaluateTimeframeStructure(
         const firstCloseCandle = closedCandles[mssFirstCloseIdx];
         const nextDir: StructureDirection = isBull ? 'bearish' : 'bullish';
         const prevSeqId = sequenceId;
-        const mssId = `${timeframe}-MSS-${curr.openTime}`;
+        const mssId = `${idPrefix}:parent:MSS:${nextDir}:${closedCandles[p2Idx].openTime}:${curr.openTime}`;
         const mssEvent: StructureEventMark = {
           id: mssId,
           kind: 'MSS',
@@ -1958,7 +1984,7 @@ export function evaluateTimeframeStructure(
             const dzBottom = Math.min(bodyRef, wickRef);
             const dzTop = Math.max(bodyRef, wickRef);
             courseDoubleReturns.push({
-              id: `${mssId}-DBL`,
+              id: `${mssId}:DBL`,
               sourceTf: timeframe,
               direction: preMssP3.direction,
               mssEventId: mssId,
@@ -2030,7 +2056,7 @@ export function evaluateTimeframeStructure(
 
       // Closed back inside on the 2nd candle -> Failed MSS!
       events.push({
-        id: `${timeframe}-FMSS-${curr.openTime}`,
+        id: `${idPrefix}:parent:FMSS:${direction}:${closedCandles[p2Idx].openTime}:${curr.openTime}`,
         kind: 'FAILED_MSS',
         scope: 'parent',
         sourceTf: timeframe,
@@ -2071,6 +2097,7 @@ export function evaluateTimeframeStructure(
           settings,
           motherCandles,
           codebookRules,
+          idPrefix,
         );
         if (trig) {
           const foundP3Idx = findExtremeIndex(
@@ -2089,7 +2116,7 @@ export function evaluateTimeframeStructure(
           const isDT = Boolean(settings.doubleTopTwoWickDetector) && p1Price !== null && isNearDoubleExtreme(p3Price, p1Price);
 
           points.push({
-            id: `${timeframe}-P3-${cP3.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:3:bullish:${cP3.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bullish',
@@ -2135,6 +2162,7 @@ export function evaluateTimeframeStructure(
           settings,
           motherCandles,
           codebookRules,
+          idPrefix,
         );
         if (trig) {
           const foundP3Idx = findExtremeIndex(
@@ -2153,7 +2181,7 @@ export function evaluateTimeframeStructure(
           const isDB = Boolean(settings.doubleTopTwoWickDetector) && p1Price !== null && isNearDoubleExtreme(p3Price, p1Price);
 
           points.push({
-            id: `${timeframe}-P3-${cP3.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:3:bearish:${cP3.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bearish',
@@ -2221,7 +2249,7 @@ export function evaluateTimeframeStructure(
 
           // Roll point placed strictly on the OLD P3 wick without mutating the old P3 point!
           points.push({
-            id: `${timeframe}-ROLL-${oldP3Candle.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:ROLL:bullish:${oldP3Candle.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bullish',
@@ -2249,7 +2277,7 @@ export function evaluateTimeframeStructure(
           });
 
           points.push({
-            id: `${timeframe}-P2-${newP2Candle.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:2:bullish:${newP2Candle.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bullish',
@@ -2274,7 +2302,7 @@ export function evaluateTimeframeStructure(
           });
 
           events.push({
-            id: `${timeframe}-BOS-${curr.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:BOS:bullish:${oldP3Candle.openTime}:${getCloseBoundaryTime(curr)}`,
             kind: 'BOS',
             scope: 'parent',
             sourceTf: timeframe,
@@ -2346,7 +2374,7 @@ export function evaluateTimeframeStructure(
           const rollDisplay = `3·${rollCount}`;
 
           points.push({
-            id: `${timeframe}-ROLL-${oldP3Candle.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:ROLL:bearish:${oldP3Candle.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bearish',
@@ -2374,7 +2402,7 @@ export function evaluateTimeframeStructure(
           });
 
           points.push({
-            id: `${timeframe}-P2-${newP2Candle.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:2:bearish:${newP2Candle.openTime}:${getCloseBoundaryTime(curr)}`,
             scope: 'parent',
             sourceTf: timeframe,
             direction: 'bearish',
@@ -2399,7 +2427,7 @@ export function evaluateTimeframeStructure(
           });
 
           events.push({
-            id: `${timeframe}-BOS-${curr.openTime}-${sequenceId}`,
+            id: `${idPrefix}:parent:BOS:bearish:${oldP3Candle.openTime}:${getCloseBoundaryTime(curr)}`,
             kind: 'BOS',
             scope: 'parent',
             sourceTf: timeframe,
@@ -2474,7 +2502,7 @@ export function evaluateTimeframeStructure(
           ? getEffectiveHigh(devCandle, settings)
           : getEffectiveLow(devCandle, settings);
       points.push({
-        id: `${timeframe}-P3-DEV-${devCandle.openTime}-${sequenceId}`,
+        id: `${idPrefix}:parent:3?:${direction}:${devCandle.openTime}`,
         scope: 'parent',
         sourceTf: timeframe,
         direction,
@@ -2506,7 +2534,7 @@ export function evaluateTimeframeStructure(
     const idx = lt.dIdx ?? findExtremeIndex(closedCandles, localTracker.cIdx + 1, closedCandles.length - 1, bearish ? 'high' : 'low', settings);
     const candle = closedCandles[idx];
     points.push({
-      id: timeframe + '-D-candidate-' + lt.parentSequenceId, pointKey: 'D', label: 'D?', scope: 'local',
+      id: `${idPrefix}:local:D?:${lt.direction}:${candle.openTime}`, pointKey: 'D', label: 'D?', scope: 'local',
       sourceTf: timeframe, direction: lt.direction, sequenceId: lt.parentSequenceId, extremeIdx: idx,
       extremeTime: candle.openTime, rawPrice: bearish ? candle.high : candle.low,
       price: bearish ? getEffectiveHigh(candle, settings) : getEffectiveLow(candle, settings),
@@ -2523,7 +2551,7 @@ export function evaluateTimeframeStructure(
       const isBearLocal = lt.direction === 'bearish';
       const eCand = closedCandles[lt.bestExtremeIdx] ?? closedCandles[dIdxVal];
       points.push({
-      id: `${timeframe}-L-EDEV-${eCand.openTime}`,
+      id: `${idPrefix}:local:E?:${lt.direction}:${eCand.openTime}`,
       scope: 'local',
       sourceTf: timeframe,
       direction: lt.direction,
@@ -2568,6 +2596,9 @@ export function evaluateTimeframeStructure(
   const handoffs = events.filter((e) => e.kind === 'HANDOFF').length;
 
   return {
+    feed,
+    instrument,
+    timeBasis,
     timeframe,
     candleCount: allCandles.length,
     closedCandleCount: closedCandles.length,

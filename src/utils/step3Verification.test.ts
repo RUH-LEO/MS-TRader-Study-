@@ -16,6 +16,10 @@ import {
   DEFAULT_LIVE_STUDY_SETTINGS,
   evaluateTimeframeStructure,
 } from './structureEngine';
+import {
+  buildStep3VerificationData,
+  generateStep3ReportMarkdown,
+} from './step3Report';
 
 const STEP_15M = 15 * 60 * 1000;
 const BASE_T = Date.UTC(2026, 10, 5, 0, 0, 0);
@@ -155,7 +159,7 @@ test('Step 3: MSS requires 2 consecutive closes vs Sweep vs Failed MSS vs non-co
   assert.ok(mssEvt);
   assert.equal(mssEvt.direction, 'bearish');
   assert.equal(mssEvt.price, 98);
-  assert.equal(mssEvt.firstCloseTime, base123.length ? confirmedMss.events.find(e => e.kind === 'MSS')?.firstCloseTime : undefined);
+  assert.equal(mssEvt.firstCloseTime, BASE_T + 8 * STEP_15M);
   assert.equal(mssEvt.time, BASE_T + 9 * STEP_15M);
   assert.equal(mssEvt.secondCloseTime, BASE_T + 9 * STEP_15M);
   assert.equal(mssEvt.confirmationTime, BASE_T + 10 * STEP_15M);
@@ -349,11 +353,77 @@ test('Step 3 (X-7, X-8): Frozen BTC 15m SHA-256 integrity, wick filter compariso
   });
   assert.deepEqual(resFilterOn2, resFilterOn);
 
-  // Expect non-trivial Step 3 events, parent 1-2-3, local A-E, and stopped historical boxes on frozen 480-bar BTC 15m window
-  assert.ok(resFilterOn.counts.confirmedParentPoints >= 3);
-  assert.ok(resFilterOn.counts.historicalBoxes >= 1);
-  assert.ok(resFilterOff.counts.confirmedParentPoints >= 3);
-  assert.ok(resFilterOn.counts.mss + resFilterOn.counts.bos >= 1);
+  // Assert exact externally specified Step 3 fixture counts, end states, CHoCH modes, first divergence, and report generation
+  const bundle = buildStep3VerificationData(btcCandles, sha);
+  const { onUnselected, offUnselected, onOneClose, offOneClose, onTwoClose, offTwoClose } =
+    bundle.configs;
+
+  assert.equal(bundle.parentOnlyInvariant, true);
+
+  // Wick filter ON, CHoCH unselected
+  assert.equal(onUnselected.result.counts.confirmedParentPoints, 40);
+  assert.equal(onUnselected.result.counts.confirmedLocalPoints, 21);
+  assert.equal(onUnselected.result.counts.bos, 12);
+  assert.equal(onUnselected.result.counts.mss, 7);
+  assert.equal(onUnselected.result.counts.choch, 0);
+  assert.equal(onUnselected.result.counts.failedMss, 1);
+  assert.equal(onUnselected.result.counts.sweeps, 8);
+  assert.equal(onUnselected.doubleReturnsCount, 7);
+  assert.equal(onUnselected.result.counts.activeQml, 1);
+  assert.equal(onUnselected.result.counts.activeBreaker, 4);
+  assert.equal(onUnselected.result.counts.historicalBoxes, 23);
+  assert.equal(onUnselected.result.parentDirection, 'bullish');
+  assert.equal(onUnselected.latestParentSequence.p1, 48026);
+  assert.equal(onUnselected.latestParentSequence.p2, null);
+  assert.equal(onUnselected.latestParentSequence.p3, null);
+  assert.equal(onUnselected.latestParentSequence.precedingBearishP3, 47365);
+  assert.equal(onUnselected.latestEvent?.kind, 'MSS');
+  assert.equal(onUnselected.latestEvent?.price, 47806);
+  assert.equal(onUnselected.latestEvent?.timeIso, '2026-12-08T09:30:00.000Z');
+  assert.equal(onUnselected.latestEvent?.confirmationTimeIso, '2026-12-08T09:45:00.000Z');
+
+  // Wick filter OFF, CHoCH unselected
+  assert.equal(offUnselected.result.counts.confirmedParentPoints, 38);
+  assert.equal(offUnselected.result.counts.confirmedLocalPoints, 22);
+  assert.equal(offUnselected.result.counts.bos, 12);
+  assert.equal(offUnselected.result.counts.mss, 6);
+  assert.equal(offUnselected.result.counts.choch, 0);
+  assert.equal(offUnselected.result.counts.failedMss, 1);
+  assert.equal(offUnselected.result.counts.sweeps, 7);
+  assert.equal(offUnselected.doubleReturnsCount, 6);
+  assert.equal(offUnselected.result.counts.activeQml, 1);
+  assert.equal(offUnselected.result.counts.activeBreaker, 5);
+  assert.equal(offUnselected.result.counts.historicalBoxes, 22);
+  assert.equal(offUnselected.latestParentSequence.p1, 47751);
+  assert.equal(offUnselected.latestParentSequence.p2, 47276);
+  assert.equal(offUnselected.latestParentSequence.p3, 48026);
+  assert.equal(offUnselected.latestEvent?.kind, 'SWEEP');
+  assert.equal(offUnselected.latestEvent?.price, 47276);
+  assert.equal(offUnselected.latestEvent?.timeIso, '2026-12-08T10:45:00.000Z');
+
+  // CHoCH detectors
+  assert.equal(onOneClose.result.counts.choch, 7);
+  assert.equal(offOneClose.result.counts.choch, 6);
+  assert.equal(onTwoClose.result.counts.choch, 7);
+  assert.equal(offTwoClose.result.counts.choch, 6);
+  assert.equal(onOneClose.result.counts.mss, 7);
+  assert.equal(offOneClose.result.counts.mss, 6);
+
+  // First ON vs OFF divergence
+  assert.equal(bundle.firstDivergence.pointIndex, 1);
+  assert.equal(bundle.firstDivergence.onPoint.price, 50939);
+  assert.equal(bundle.firstDivergence.offPoint.price, 50823);
+  assert.equal(bundle.firstDivergence.onPoint.extremeTimeIso, '2026-12-03T12:15:00.000Z');
+  assert.equal(bundle.firstDivergence.offPoint.extremeTimeIso, '2026-12-03T12:45:00.000Z');
+  assert.equal(bundle.firstDivergence.confirmationTimeIso, '2026-12-03T14:15:00.000Z');
+  assert.equal(bundle.firstDivergence.dec8Cascade.onFirstClose, 47946);
+  assert.equal(bundle.firstDivergence.dec8Cascade.onSecondClose, 47826);
+  assert.equal(bundle.firstDivergence.dec8Cascade.onProtectedP2, 47806);
+
+  // Shared report generator must match committed docs/verification/step3_report.md byte-for-byte
+  const reportPath = resolve(process.cwd(), 'docs', 'verification', 'step3_report.md');
+  const expectedReport = generateStep3ReportMarkdown(bundle);
+  assert.equal(readFileSync(reportPath, 'utf8'), expectedReport);
 
   // Empty selection renders last confirmed events list (never empty!)
   const emptyHtml = renderToStaticMarkup(

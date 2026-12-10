@@ -4,12 +4,17 @@ import {
   type FeedConnectionStatus,
   type LiveCandle,
   type LiveTimeframe,
+  type SeriesContinuityReport,
+  type TimeBasis,
   type TimeframeCapability,
   type WatchlistSlot,
 } from '../types/liveMarking';
 import {
   aggregateCandlesUtc,
   buildTimeframeCapabilities,
+  detectSeriesDiscontinuities,
+  getCloseBoundaryTimeMs,
+  getTimeBasisForCapability,
   isCandleClosedAt,
   mergeCandlesByOpenTime,
   TIMEFRAME_APPROX_MS,
@@ -86,6 +91,7 @@ export async function postHyperliquidInfo(
 export function parseHyperliquidCandle(
   raw: HyperliquidRawCandle,
   nowMs: number = Date.now(),
+  timeBasis: TimeBasis = 'provider-native',
 ): LiveCandle | null {
   const openTime = Number(raw.t);
   const closeTime = Number(raw.T);
@@ -102,11 +108,19 @@ export function parseHyperliquidCandle(
     !Number.isFinite(open) ||
     !Number.isFinite(high) ||
     !Number.isFinite(low) ||
-    !Number.isFinite(close)
+    !Number.isFinite(close) ||
+    open <= 0 ||
+    high <= 0 ||
+    low <= 0 ||
+    close <= 0 ||
+    closeTime < openTime ||
+    high < Math.max(open, close) ||
+    low > Math.min(open, close)
   ) {
     return null;
   }
 
+  const isClosed = isCandleClosedAt(closeTime, nowMs);
   return {
     openTime,
     closeTime,
@@ -114,9 +128,11 @@ export function parseHyperliquidCandle(
     high,
     low,
     close,
-    volume: Number.isFinite(volume) ? volume : 0,
-    trades: Number.isFinite(trades) ? trades : 0,
-    isClosed: isCandleClosedAt(closeTime, nowMs),
+    volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
+    trades: Number.isFinite(trades) && trades >= 0 ? trades : 0,
+    isClosed,
+    timeBasis,
+    firstKnownTime: isClosed ? getCloseBoundaryTimeMs(closeTime) : nowMs,
   };
 }
 
@@ -473,10 +489,19 @@ export async function fetchCandleHistoryRange(
   candles: LiveCandle[];
   rawSourceCandles: LiveCandle[];
   hasMoreHistory: boolean;
+  timeBasis: TimeBasis;
+  continuity: SeriesContinuityReport;
 }> {
   const sourceTf = params.capability.sourceTimeframe;
+  const timeBasis = getTimeBasisForCapability(params.capability);
   if (params.capability.mode === 'unavailable' || !sourceTf) {
-    return { candles: [], rawSourceCandles: [], hasMoreHistory: false };
+    return {
+      candles: [],
+      rawSourceCandles: [],
+      hasMoreHistory: false,
+      timeBasis,
+      continuity: detectSeriesDiscontinuities([], params.targetTimeframe, timeBasis, 'hyperliquid', params.coin),
+    };
   }
 
   const ratio =
@@ -547,6 +572,14 @@ export async function fetchCandleHistoryRange(
       candles: aggregated,
       rawSourceCandles: collectedRaw,
       hasMoreHistory,
+      timeBasis,
+      continuity: detectSeriesDiscontinuities(
+        aggregated,
+        params.targetTimeframe,
+        timeBasis,
+        'hyperliquid',
+        params.coin,
+      ),
     };
   }
 
@@ -554,6 +587,14 @@ export async function fetchCandleHistoryRange(
     candles: collectedRaw,
     rawSourceCandles: collectedRaw,
     hasMoreHistory,
+    timeBasis,
+    continuity: detectSeriesDiscontinuities(
+      collectedRaw,
+      params.targetTimeframe,
+      timeBasis,
+      'hyperliquid',
+      params.coin,
+    ),
   };
 }
 

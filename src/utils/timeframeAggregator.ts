@@ -2,6 +2,9 @@ import {
   LIVE_TIMEFRAMES,
   type LiveCandle,
   type LiveTimeframe,
+  type SeriesContinuityReport,
+  type SeriesDiscontinuity,
+  type TimeBasis,
   type TimeframeCapability,
 } from '../types/liveMarking';
 
@@ -43,6 +46,16 @@ const AGGREGATION_SOURCES: Record<LiveTimeframe, readonly LiveTimeframe[]> = {
   '1M': ['1d', '12h', '4h', '1h'],
 };
 
+export function getTimeBasisForCapability(
+  capability?: Pick<TimeframeCapability, 'mode'> | null,
+): TimeBasis {
+  return capability?.mode === 'aggregated' ? 'calendar-resampled' : 'provider-native';
+}
+
+export function getCloseBoundaryTimeMs(closeTimeMs: number): number {
+  return closeTimeMs + 1;
+}
+
 /**
  * Returns the UTC-aligned [bucketStart, bucketEndExclusive] for any timestamp and target timeframe.
  */
@@ -74,6 +87,7 @@ export function getUtcBucketBounds(
 /**
  * Determines whether a Hyperliquid interval bar is closed at `nowMs`.
  * Hyperliquid candle `T` is inclusive end ms (e.g. openTime + duration - 1).
+ * Confirmation occurs strictly at the exclusive boundary `T + 1 <= nowMs` (`nowMs > closeTimeMs`).
  */
 export function isCandleClosedAt(closeTimeMs: number, nowMs: number = Date.now()): boolean {
   return nowMs > closeTimeMs;
@@ -81,8 +95,11 @@ export function isCandleClosedAt(closeTimeMs: number, nowMs: number = Date.now()
 
 /**
  * Aggregates smaller-timeframe candles into UTC-aligned buckets for `targetTf`.
- * Preserves `isClosed`: an aggregated bar is strictly closed ONLY when `nowMs > bucketEnd - 1`
- * AND the last constituent candle inside the bucket is closed (or `nowMs >= endExclusive`).
+ * Preserves causal accuracy:
+ * - An aggregated bar is strictly `isClosed: true` ONLY when `nowMs >= bucket.endExclusive`,
+ *   all constituent bars are closed, there are zero interior gaps, the trailing bar closes at
+ *   `bucket.endExclusive - 1`, and fixed-interval buckets have complete leading coverage.
+ * - Incomplete constituents (e.g., minutes :00 + :14 alone for 15m) NEVER yield `isClosed: true`.
  */
 export function aggregateCandlesUtc(
   sourceCandles: readonly LiveCandle[],
@@ -91,7 +108,11 @@ export function aggregateCandlesUtc(
   nowMs: number = Date.now(),
 ): LiveCandle[] {
   if (sourceCandles.length === 0) return [];
-  const sorted = [...sourceCandles].sort((a, b) => a.openTime - b.openTime);
+  const deduped = new Map<number, LiveCandle>();
+  for (const c of sourceCandles) {
+    deduped.set(c.openTime, c);
+  }
+  const sorted = Array.from(deduped.values()).sort((a, b) => a.openTime - b.openTime);
   const buckets = new Map<
     number,
     {
@@ -113,8 +134,10 @@ export function aggregateCandlesUtc(
 
   const out: LiveCandle[] = [];
   const orderedStarts = Array.from(buckets.keys()).sort((a, b) => a - b);
+  const sourceStepMs = TIMEFRAME_APPROX_MS[sourceTf];
 
-  for (const start of orderedStarts) {
+  for (let bucketIdx = 0; bucketIdx < orderedStarts.length; bucketIdx += 1) {
+    const start = orderedStarts[bucketIdx];
     const bucket = buckets.get(start)!;
     const items = bucket.items;
     const first = items[0];
@@ -123,15 +146,35 @@ export function aggregateCandlesUtc(
     let low = first.low;
     let volume = 0;
     let trades = 0;
-    for (const c of items) {
+    let hasInteriorGap = false;
+    let anyOpenConstituent = false;
+
+    for (let idx = 0; idx < items.length; idx += 1) {
+      const c = items[idx];
       if (c.high > high) high = c.high;
       if (c.low < low) low = c.low;
       volume += c.volume;
       trades += c.trades;
+      if (!c.isClosed || c.isPartial) {
+        anyOpenConstituent = true;
+      }
+      if (idx > 0) {
+        const prev = items[idx - 1];
+        if (c.openTime > prev.closeTime + 1 || c.openTime - prev.openTime > sourceStepMs) {
+          hasInteriorGap = true;
+        }
+      }
     }
+
     const closeTime = bucket.endExclusive - 1;
+    const missingHead =
+      first.openTime > bucket.start &&
+      (bucketIdx > 0 || (targetTf !== '1M' && targetTf !== '1w'));
+    const missingTail = last.closeTime + 1 < bucket.endExclusive;
+    const hasGap = hasInteriorGap || missingHead || Boolean(first.hasGap);
+    const isPartial = hasInteriorGap || missingHead || missingTail;
     const bucketCompleteByClock = nowMs >= bucket.endExclusive;
-    const closed = bucketCompleteByClock && last.isClosed;
+    const closed = bucketCompleteByClock && !anyOpenConstituent && !isPartial;
 
     out.push({
       openTime: bucket.start,
@@ -144,10 +187,62 @@ export function aggregateCandlesUtc(
       trades,
       isClosed: closed,
       aggregatedFrom: sourceTf,
+      timeBasis: 'calendar-resampled',
+      firstKnownTime: closed ? bucket.endExclusive : undefined,
+      isPartial,
+      hasGap,
     });
   }
 
   return out;
+}
+
+/**
+ * Inspects a chronologically ordered candle series for temporal discontinuities / missing intervals.
+ */
+export function detectSeriesDiscontinuities(
+  candles: readonly LiveCandle[],
+  timeframe: LiveTimeframe,
+  timeBasis: TimeBasis = 'provider-native',
+  feed: string = 'hyperliquid',
+  instrument: string = 'BTC',
+): SeriesContinuityReport {
+  const sorted = [...candles].sort((a, b) => a.openTime - b.openTime);
+  const discontinuities: SeriesDiscontinuity[] = [];
+  let incompleteBarCount = 0;
+
+  for (let i = 0; i < sorted.length; i += 1) {
+    const curr = sorted[i];
+    if (curr.isPartial) incompleteBarCount += 1;
+    if (i === 0) continue;
+    const prev = sorted[i - 1];
+    const expectedNextOpenTime = prev.closeTime + 1;
+    if (curr.openTime > expectedNextOpenTime) {
+      const gapMs = curr.openTime - expectedNextOpenTime;
+      const gapDays = Number((gapMs / DAY_MS).toFixed(2));
+      discontinuities.push({
+        prevOpenTime: prev.openTime,
+        prevCloseTime: prev.closeTime,
+        nextOpenTime: curr.openTime,
+        expectedNextOpenTime,
+        gapMs,
+        gapDays,
+        reason: `${timeframe} (${timeBasis}) gap: expected open ${new Date(expectedNextOpenTime).toISOString()}, observed ${new Date(curr.openTime).toISOString()} (+${gapDays}d)`,
+      });
+    }
+  }
+
+  return {
+    timeframe,
+    timeBasis,
+    feed,
+    instrument,
+    barCount: sorted.length,
+    closedBarCount: sorted.filter((c) => c.isClosed).length,
+    gapCount: discontinuities.length,
+    incompleteBarCount,
+    discontinuities,
+  };
 }
 
 /**
@@ -194,7 +289,7 @@ export function buildTimeframeCapabilities(
 
 /**
  * Merges and deduplicates candle arrays by `openTime`, keeping the freshest update per bar.
- * Also recalculates `isClosed` cleanly against `nowMs`.
+ * Recalculates `isClosed` cleanly against `nowMs` while preserving `isPartial` protection.
  */
 export function mergeCandlesByOpenTime(
   existing: readonly LiveCandle[],
@@ -202,17 +297,34 @@ export function mergeCandlesByOpenTime(
   nowMs: number = Date.now(),
 ): LiveCandle[] {
   const map = new Map<number, LiveCandle>();
-  for (const c of existing) {
+  const upsert = (c: LiveCandle) => {
+    const isClosed = c.isPartial ? false : isCandleClosedAt(c.closeTime, nowMs);
     map.set(c.openTime, {
       ...c,
-      isClosed: isCandleClosedAt(c.closeTime, nowMs),
+      isClosed,
+      firstKnownTime: isClosed ? getCloseBoundaryTimeMs(c.closeTime) : c.firstKnownTime ?? nowMs,
     });
+  };
+  for (const c of existing) upsert(c);
+  for (const c of incoming) upsert(c);
+
+  const sorted = Array.from(map.values()).sort((a, b) => a.openTime - b.openTime);
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    const expectedNext = prev.closeTime + 1;
+    if (curr.openTime > expectedNext) {
+      sorted[i] = {
+        ...curr,
+        hasGap: true,
+        gapBeforeMs: curr.openTime - expectedNext,
+      };
+    } else if (curr.gapBeforeMs != null) {
+      sorted[i] = {
+        ...curr,
+        gapBeforeMs: undefined,
+      };
+    }
   }
-  for (const c of incoming) {
-    map.set(c.openTime, {
-      ...c,
-      isClosed: isCandleClosedAt(c.closeTime, nowMs),
-    });
-  }
-  return Array.from(map.values()).sort((a, b) => a.openTime - b.openTime);
+  return sorted;
 }

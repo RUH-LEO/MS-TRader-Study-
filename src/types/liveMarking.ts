@@ -61,6 +61,8 @@ export interface TimeframeCapability {
   label: string;
 }
 
+export type TimeBasis = 'provider-native' | 'calendar-resampled';
+
 export interface LiveCandle {
   openTime: number;
   closeTime: number;
@@ -72,6 +74,33 @@ export interface LiveCandle {
   trades: number;
   isClosed: boolean;
   aggregatedFrom?: LiveTimeframe;
+  timeBasis?: TimeBasis;
+  firstKnownTime?: number;
+  isPartial?: boolean;
+  hasGap?: boolean;
+  gapBeforeMs?: number;
+}
+
+export interface SeriesDiscontinuity {
+  prevOpenTime: number;
+  prevCloseTime: number;
+  nextOpenTime: number;
+  expectedNextOpenTime: number;
+  gapMs: number;
+  gapDays: number;
+  reason: string;
+}
+
+export interface SeriesContinuityReport {
+  timeframe: LiveTimeframe;
+  timeBasis: TimeBasis;
+  feed: string;
+  instrument: string;
+  barCount: number;
+  closedBarCount: number;
+  gapCount: number;
+  incompleteBarCount: number;
+  discontinuities: SeriesDiscontinuity[];
 }
 
 export type FeedConnectionStatus =
@@ -132,6 +161,9 @@ export interface StructurePointMark {
 
 export interface StructureBoxZone {
   id: string;
+  feed?: string;
+  instrument?: string;
+  timeBasis?: TimeBasis;
   kind: 'QML' | 'BRK';
   scope: StructureScope;
   sourceTf: LiveTimeframe;
@@ -248,6 +280,9 @@ export interface AutoFib {
 export interface TimeframeStructureResult {
   autoFibs?: AutoFib[];
   courseDoubleReturns?: DoubleReturnZone[];
+  feed?: string;
+  instrument?: string;
+  timeBasis?: TimeBasis;
   timeframe: LiveTimeframe;
   candleCount: number;
   closedCandleCount: number;
@@ -280,12 +315,28 @@ export interface TimeframeStructureResult {
 
 export type StudySignalModel = 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M7' | 'M8';
 
+export type StudySignalLifecycleState =
+  | 'waiting-next-open'
+  | 'active'
+  | 'stopped'
+  | 'completed'
+  | 'ambiguous'
+  | 'blocked'
+  | 'spent';
+
+export type StudyApprovalStatus =
+  | 'approved'
+  | 'provisional'
+  | 'study-setting'
+  | 'unresolved';
+
 export interface StudyTradeSignal {
   id: string;
   model: StudySignalModel;
   modelTitle: string;
   direction: 'long' | 'short';
   timeframe: LiveTimeframe;
+  timeBasis?: TimeBasis;
   htfContextTf: LiveTimeframe;
   time: number;
   candleIdx: number;
@@ -302,6 +353,12 @@ export interface StudyTradeSignal {
   riskReward: number | null;
   planStatus?: 'invalid' | 'watch';
   planReason?: string;
+  lifecycleState?: StudySignalLifecycleState;
+  lifecycleReason?: string;
+  resolvedAt?: number;
+  resolvedCandleTime?: number;
+  ambiguousOrderReason?: string;
+  approvalStatus?: StudyApprovalStatus;
   newsCaution: boolean;
   rule: RuleAttribution;
   evidence: CandleEvidence[];

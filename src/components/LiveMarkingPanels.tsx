@@ -15,6 +15,7 @@ import {
   LIVE_TIMEFRAMES,
   type LiveStudySettings,
   type LiveTimeframe,
+  type SeriesContinuityReport,
   type StructureEventMark,
   type StudyTradeSignal,
   type TimeframeCapability,
@@ -22,7 +23,11 @@ import {
   type WhyMarkTarget,
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
-import type { Model6HtfContext } from '../utils/signalsAndOverlays';
+import {
+  isSignalCurrentLifecycleState,
+  resolveSignalApprovalStatus,
+  type Model6HtfContext,
+} from '../utils/signalsAndOverlays';
 
 function formatPrice(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
@@ -185,7 +190,7 @@ export function WhyMarkInspectorPanel({
     const revLine =
       formatEvidenceCandleLine(evidence.find(ev => ev.closeTime != null && (ev.closeTime + 1 === b.revealTime || ev.closeTime === b.revealTime))) ?? `${formatUtc(b.revealTime)} (${b.revealTime})`;
     detailRows = [
-      { label: 'Source TF / Scope', value: `${b.sourceTf} · scope=${b.scope}` },
+      { label: 'Source TF / Scope', value: `${b.sourceTf} · scope=${b.scope}${b.timeBasis ? ` · ${b.timeBasis}` : ''}` },
       { label: 'Status', value: b.status },
       { label: 'Box Bottom – Top', value: `${formatPrice(b.bottom)} – ${formatPrice(b.top)}` },
       { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
@@ -262,11 +267,17 @@ export function WhyMarkInspectorPanel({
     const s = selectedMark.item;
     sourceTf = s.timeframe;
     scopeLabel = 'signal';
-    statusLabel = 'study';
+    const lifecycleState = s.lifecycleState ?? 'active';
+    const approvalStatus = resolveSignalApprovalStatus(s);
+    statusLabel = `${lifecycleState} · ${approvalStatus}`;
     const pipKey = selectedCoin ?? 'BTC';
     const pipSetting = studySettings?.pipSizes?.[pipKey];
     title = `${s.modelTitle} (${s.direction.toUpperCase()})`;
     detailRows = [
+      { label: 'Lifecycle / Scope', value: `${lifecycleState} · ${approvalStatus} · ${s.timeBasis ?? 'provider-native'}` },
+      ...(s.lifecycleReason ? [{ label: 'Lifecycle Reason', value: s.lifecycleReason }] : []),
+      ...(s.resolvedAt ? [{ label: 'Resolved At', value: formatUtc(s.resolvedAt) }] : []),
+      ...(s.ambiguousOrderReason ? [{ label: 'Intrabar Order Note', value: s.ambiguousOrderReason }] : []),
       { label: 'Plan evidence', value: s.notes },
       ...(s.triggerCandleTime != null && s.triggerConfirmedAt != null ? [
         { label: 'Trigger bar', value: formatUtc(s.triggerCandleTime) + ' · closed ' + formatUtc(s.triggerConfirmedAt) },
@@ -381,6 +392,8 @@ export interface StudySignalsPanelProps {
   primaryTf: LiveTimeframe;
   model6Context: Model6HtfContext;
   signals: StudyTradeSignal[];
+  currentPlan?: StudyTradeSignal | null;
+  continuityReport?: SeriesContinuityReport | null;
   selectedMarkId: string | null;
   onSelectSignal: (signal: StudyTradeSignal) => void;
 }
@@ -389,6 +402,8 @@ export function StudySignalsPanel({
   primaryTf,
   model6Context,
   signals,
+  currentPlan,
+  continuityReport,
   selectedMarkId,
   onSelectSignal,
 }: StudySignalsPanelProps) {
@@ -432,6 +447,12 @@ export function StudySignalsPanel({
         </p>
       </div>
 
+      {continuityReport && (continuityReport.gapCount > 0 || continuityReport.incompleteBarCount > 0) && (
+        <div className="rounded-md border border-amber/35 bg-amber-soft px-3 py-1.5 font-mono text-[11px] text-ink">
+          Series continuity ({continuityReport.timeframe} · {continuityReport.timeBasis}): {continuityReport.gapCount} gap(s), {continuityReport.incompleteBarCount} partial/incomplete bar(s) kept non-confirmed.
+        </div>
+      )}
+
       {recentSignals.length === 0 ? (
         <div className="rounded-md border border-dashed border-ivory-line px-3 py-5 text-center text-xs text-ink-muted">
           No active M1–M5, M7, or M8 study setups confirmed on closed {primaryTf} candles yet.
@@ -442,6 +463,15 @@ export function StudySignalsPanel({
           {recentSignals.map((sig) => {
             const isSelected = selectedMarkId === sig.id;
             const isLong = sig.direction === 'long';
+            const lifecycleState = sig.lifecycleState ?? 'active';
+            const approval = resolveSignalApprovalStatus(sig);
+            const isCurrent = currentPlan?.id === sig.id && isSignalCurrentLifecycleState(lifecycleState);
+            const lifecycleLabel =
+              lifecycleState === 'waiting-next-open'
+                ? 'Waiting Next Open'
+                : isCurrent
+                  ? 'Current · Active'
+                  : `Historical · ${lifecycleState}`;
             return (
               <button
                 key={sig.id}
@@ -450,17 +480,33 @@ export function StudySignalsPanel({
                 className={`w-full rounded-md border p-2.5 text-left transition-colors ${
                   isSelected
                     ? 'border-charcoal bg-ivory'
-                    : 'border-ivory-line bg-white hover:bg-ivory/60'
+                    : isCurrent
+                      ? 'border-teal/50 bg-teal-soft/20 hover:bg-ivory/60'
+                      : 'border-ivory-line bg-white hover:bg-ivory/60'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`font-mono text-xs font-bold ${
-                        sig.planStatus ? 'text-ink-muted' : isLong ? 'text-teal' : 'text-rose-700'
+                        !isCurrent ? 'text-ink-muted' : isLong ? 'text-teal' : 'text-rose-700'
                       }`}
                     >
                       {sig.model} {sig.planStatus === 'invalid' ? 'INVALID PLAN' : sig.planStatus === 'watch' ? 'WATCH' : isLong ? 'LONG' : 'SHORT'}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        lifecycleState === 'waiting-next-open'
+                          ? 'bg-amber-soft text-amber'
+                          : isCurrent
+                            ? 'bg-teal-soft text-teal'
+                            : 'bg-ivory-muted text-ink-muted'
+                      }`}
+                    >
+                      {lifecycleLabel}
+                    </span>
+                    <span className="rounded bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                      {approval}
                     </span>
                     <span className="text-xs font-semibold text-ink">
                       {sig.modelTitle}
@@ -503,7 +549,10 @@ export function StudySignalsPanel({
                 </div>
 
                 <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
-                  <span>{sig.planReason ?? sig.rule.summary}</span>
+                  <span>
+                    {sig.lifecycleReason ?? sig.planReason ?? sig.rule.summary}
+                    {sig.resolvedAt ? ` · Closed ${formatUtc(sig.resolvedAt)}` : ''}
+                  </span>
                   <span className="font-mono shrink-0 text-teal">
                     {sig.rule.ruleId} · {sig.rule.lecture}
                   </span>
@@ -522,6 +571,7 @@ export interface CrossTfMatrixPanelProps {
   capabilities: Record<LiveTimeframe, TimeframeCapability>;
   structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>;
   signalsByTf: Partial<Record<LiveTimeframe, StudyTradeSignal[]>>;
+  continuityByTf?: Partial<Record<LiveTimeframe, SeriesContinuityReport>>;
   syncingMatrix: boolean;
   onSelectTimeframe: (tf: LiveTimeframe) => void;
   onSyncAllMatrix: () => void;
@@ -532,6 +582,7 @@ export function CrossTfMatrixPanel({
   capabilities,
   structuresByTf,
   signalsByTf,
+  continuityByTf,
   syncingMatrix,
   onSelectTimeframe,
   onSyncAllMatrix,
@@ -577,10 +628,12 @@ export function CrossTfMatrixPanel({
             {LIVE_TIMEFRAMES.map((tf) => {
               const cap = capabilities[tf];
               const res = structuresByTf[tf];
+              const cont = continuityByTf?.[tf];
               const sigCount = signalsByTf[tf]?.length ?? 0;
               const isCurrent = tf === selectedTimeframe;
               const latestEvt = res?.events[res.events.length - 1];
               const unavailable = cap.mode === 'unavailable';
+              const basisLabel = res?.timeBasis ?? (cap.mode === 'aggregated' ? 'calendar-resampled' : 'provider-native');
 
               return (
                 <tr
@@ -608,8 +661,11 @@ export function CrossTfMatrixPanel({
                     {unavailable
                       ? 'unavailable'
                       : cap.mode === 'aggregated'
-                        ? `agg ${cap.sourceTimeframe}`
-                        : 'native'}
+                        ? `agg ${cap.sourceTimeframe} (${basisLabel})`
+                        : `native (${basisLabel})`}
+                    {cont && (cont.gapCount > 0 || cont.incompleteBarCount > 0)
+                      ? ` · ${cont.gapCount}g/${cont.incompleteBarCount}p`
+                      : ''}
                   </td>
                   <td className="py-1.5 px-2">
                     {res ? (

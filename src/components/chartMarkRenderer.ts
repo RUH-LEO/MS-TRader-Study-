@@ -37,6 +37,9 @@ interface Scene {
   candles: readonly LiveCandle[];
   nextOpenTime?: number;
   seriesCandles?: readonly LiveCandle[];
+  effectiveCutoff?: number;
+  currentPlan?: StudyTradeSignal | null;
+  activeContextAreas?: StructureBoxZone[];
   projection?: StudyTradeSignal;
   contextScenario?: StructureBoxZone;
   appearance: ChartAppearance;
@@ -368,8 +371,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
   }
 
-  const freshZones = (s.structure?.boxes ?? []).filter(box => box.status === 'active');
-  for (const b of [...(s.structure?.boxes ?? [])].sort((a,b) => Number(a.status === 'active') - Number(b.status === 'active'))) {
+  const freshZones = (s.structure?.boxes ?? []).filter(box => box.status !== 'historical');
+  for (const b of [...(s.structure?.boxes ?? [])].sort((a,b) => Number(a.status !== 'historical') - Number(b.status !== 'historical'))) {
     const base = b.kind === 'QML' ? 'qml' : 'breaker',
       key = b.status === 'historical' ? 'historical' : base;
     if (
@@ -385,12 +388,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       continue;
     if (b.sourceCandleTime > last || (b.endTime !== null && b.endTime < first)) continue;
     const x1 = b.sourceCandleTime < first ? 0 : timeToX(b.sourceCandleTime);
-    const filledAt = s.candles.find(candle => candle.isClosed && candle.openTime >= b.revealTime &&
-      (b.direction === 'bullish' ? candle.low <= b.bottom : candle.high >= b.top))?.openTime;
-    if (filledAt != null && !overlays.showHistoricalBoxes) continue;
-    const displayedEnd = Math.min(b.endTime ?? Infinity, filledAt ?? Infinity);
+    // Keep zone extended until its own approved retirement rule sets endTime/historical.
+    // A far-edge wick touch alone marks the zone 'tested' without retiring or hiding it.
     const end =
-      displayedEnd > last ? width : Math.min(width, timeToX(displayedEnd) + s.slot * 0.35);
+      b.endTime == null || b.endTime > last ? width : Math.min(width, timeToX(b.endTime) + s.slot * 0.35);
     const x2 = appearance.zoneBars && b.sourceCandleTime >= first ? Math.min(end, x1 + s.slot * appearance.zoneBars) : end;
     const y1 = priceToY(b.top),
       y2 = priceToY(b.bottom);
@@ -406,7 +407,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     addLabel({
       id: b.id,
       layer: key,
-      text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${filledAt != null && b.status !== 'historical' ? 'filled' : b.status}${star}`,
+      text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}`,
       x: Math.min(width, x1 + 2),
       y: y1,
       status: b.status,
@@ -690,7 +691,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           const [a, b] = levels.map(level => priceToY(level.price));
           const bottom = Math.min(...levels.map(level => level.price));
           const top = Math.max(...levels.map(level => level.price));
-          const contextOverlap = s.structure?.boxes.some(box => box.status === 'active' &&
+          const contextOverlap = s.structure?.boxes.some(box => box.status !== 'historical' &&
             box.direction === fib.direction && box.top >= bottom && box.bottom <= top);
           addLabel({id:fib.id + '-reaction-' + band.ratios[0],layer:'fib',
             text:contextOverlap && fib.status === 'confirmed' ? 'Fib reaction zone · structure overlap' : 'Fib retracement watch',
@@ -755,24 +756,32 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           plane('imports', p.timeframe),
       ),
     ];
-    const signalInView = (time: number) => visibleTime(time) || time === s.nextOpenTime;
-    const cutoff = s.nextOpenTime ?? last;
+    const signalInView = (time: number) => visibleTime(time) || time === s.nextOpenTime || (s.currentPlan?.lifecycleState === 'waiting-next-open' && time >= last);
+    const cutoff = s.effectiveCutoff ?? s.nextOpenTime ?? last;
     const native = all.filter(plan => plan.timeframe === s.timeframe && plane('signals', plan.timeframe));
-    const current = selectFreshStudyPlan(native, s.seriesCandles ?? s.candles, cutoff, parentRegimeStart(s.structure, cutoff), s.structure?.parentDirection);
+    const current = s.currentPlan !== undefined
+      ? s.currentPlan
+      : selectFreshStudyPlan(native, s.seriesCandles ?? s.candles, cutoff, parentRegimeStart(s.structure, cutoff), s.structure?.parentDirection);
     for (const sig of current ? [current] : []) {
       if (!plane('signals', sig.timeframe) || !signalInView(sig.time)) continue;
-      const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time),
-        up = sig.direction === 'long';
+      const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time)
+        ?? (sig.triggerCandleTime != null ? s.candles.find((c) => c.openTime === sig.triggerCandleTime) : undefined);
+      const up = sig.direction === 'long';
+      const statusSuffix = sig.lifecycleState === 'waiting-next-open'
+        ? 'WAITING NEXT OPEN'
+        : sig.planStatus
+          ? sig.planStatus.toUpperCase()
+          : '';
       addLabel({
         id: sig.id,
         layer: 'signals',
-        text: `[${sig.timeframe}] ${sig.model} ${up ? 'BUY' : 'SELL'}${sig.planStatus ? ' · ' + sig.planStatus.toUpperCase() : ''}`,
-        x: timeToX(sig.time),
+        text: `[${sig.timeframe}] ${sig.model} ${up ? 'BUY' : 'SELL'}${statusSuffix ? ' · ' + statusSuffix : ''}`,
+        x: sig.lifecycleState === 'waiting-next-open' ? Math.min(width - 4, timeToX(s.candles.at(-1)!.openTime) + s.slot * 0.5) : timeToX(sig.time),
         y: priceToY(candle ? (up ? candle.low : candle.high) : sig.entryPrice),
         high: !up,
         up,
-        status: sig.planStatus,
-        color: sig.planStatus
+        status: sig.planStatus ?? sig.lifecycleState,
+        color: sig.planStatus || sig.lifecycleState === 'waiting-next-open'
           ? '#adb5c2'
           : up
             ? appearance.layers.signals.upColor
@@ -869,7 +878,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
 
   if (!check && overlays.showSignals) {
-    const areas = selectContextAreas(s.structure, s.seriesCandles ?? s.candles, last + 1);
+    const areas = s.activeContextAreas ?? selectContextAreas(s.structure, s.seriesCandles ?? s.candles, last + 1);
     for (const area of areas) {
       const key = area.kind === 'QML' ? 'qml' : 'breaker';
       if (!plane(key) || !enabledLayer(key)) continue;

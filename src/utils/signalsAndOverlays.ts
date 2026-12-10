@@ -6,7 +6,10 @@ import type {
   LiveTimeframe,
   StructureBoxZone,
   StructureDirection,
+  StudyApprovalStatus,
+  StudySignalLifecycleState,
   StudyTradeSignal,
+  TimeBasis,
   TimeframeStructureResult,
 } from '../types/liveMarking';
 
@@ -208,6 +211,14 @@ function isInNewsWindow(
   return newsTimestampsMs.some((t) => Math.abs(candleOpenMs - t) <= halfWindow);
 }
 
+export function resolveSignalApprovalStatus(signal: Pick<StudyTradeSignal, 'approvalStatus' | 'rule'>): StudyApprovalStatus {
+  if (signal.approvalStatus) return signal.approvalStatus;
+  if (signal.rule.kind === 'teacher-rule') return 'approved';
+  if (signal.rule.kind === 'study-setting') return 'study-setting';
+  if (signal.rule.kind === 'unresolved') return 'unresolved';
+  return 'provisional';
+}
+
 /** Validate direction before computing R:R. Missing evidence is a watch, never a trade. */
 export function assessStudyPlan(
   direction: StudyTradeSignal['direction'],
@@ -215,36 +226,242 @@ export function assessStudyPlan(
   stop: number,
   target: number,
 ) {
+  if (![entry, stop, target].every(Number.isFinite)) {
+    if (Number.isFinite(entry) && Number.isFinite(stop)) {
+      const partialRisk = direction === 'long' ? entry - stop : stop - entry;
+      if (partialRisk <= 0) {
+        return { status: 'invalid' as const, ratio: null, reason: 'Stop is on the wrong side of entry' };
+      }
+    }
+    if (Number.isFinite(entry) && Number.isFinite(target)) {
+      const partialReward = direction === 'long' ? target - entry : entry - target;
+      if (partialReward <= 0) {
+        return { status: 'invalid' as const, ratio: null, reason: 'TP1 is on the wrong side of entry' };
+      }
+    }
+    const reason = !Number.isFinite(entry)
+      ? 'Waiting Next Open · fill price unknown until next bar opens'
+      : !Number.isFinite(stop)
+        ? 'SL pending · structural invalidation required'
+        : 'TP1 pending · target evidence required';
+    return { status: 'watch' as const, ratio: null, reason };
+  }
   const risk = direction === 'long' ? entry - stop : stop - entry;
   const reward = direction === 'long' ? target - entry : entry - target;
   if (risk <= 0 || reward <= 0) {
-    return { status: 'invalid' as const, ratio: null, reason: risk <= 0 ? 'Stop is on the wrong side of entry' : 'TP1 is on the wrong side of entry' };
+    return {
+      status: 'invalid' as const,
+      ratio: null,
+      reason: risk <= 0 ? 'Stop is on the wrong side of entry' : 'TP1 is on the wrong side of entry',
+    };
   }
-  if (![entry, stop, target].every(Number.isFinite)) {
-    const reason = !Number.isFinite(entry) ? 'Entry pending · entry anchor required'
-      : !Number.isFinite(stop) ? 'SL pending · structural invalidation required' : 'TP1 pending · target evidence required';
-    return { status: 'watch' as const, ratio: null, reason };
-  }
-  return { status: 'watch' as const, ratio: Number((reward / risk).toFixed(2)), reason: 'Provisional · model rule chain requires verification' };
+  return {
+    status: 'watch' as const,
+    ratio: Number((reward / risk).toFixed(2)),
+    reason: 'Provisional · model rule chain requires verification',
+  };
 }
 
 type PlanLine = { key: 'entry' | 'sl' | 'tp1' | 'tp2'; price: number };
 
 /** A provisional card can supply grey levels only when its required anchors are present. */
 export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
-  if (signal.planStatus === 'invalid' || !Number.isFinite(signal.entryPrice) ||
-      assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).status === 'invalid') return [];
-  const levels: PlanLine[] = [{key: 'entry', price: signal.entryPrice}];
-  if (Number.isFinite(signal.stopLoss)) levels.push({key:'sl', price:signal.stopLoss});
-  if (Number.isFinite(signal.tp1)) levels.push({key:'tp1', price:signal.tp1});
+  if (
+    signal.planStatus === 'invalid' ||
+    !Number.isFinite(signal.entryPrice) ||
+    assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).status === 'invalid'
+  ) {
+    return [];
+  }
+  const levels: PlanLine[] = [{ key: 'entry', price: signal.entryPrice }];
+  if (Number.isFinite(signal.stopLoss)) levels.push({ key: 'sl', price: signal.stopLoss });
+  if (Number.isFinite(signal.tp1)) levels.push({ key: 'tp1', price: signal.tp1 });
   if (Number.isFinite(signal.tp1) && Number.isFinite(signal.tp2)) {
     if (signal.direction === 'long' ? signal.tp2 < signal.tp1 : signal.tp2 > signal.tp1) return [];
-    levels.push({key: 'tp2', price: signal.tp2});
+    levels.push({ key: 'tp2', price: signal.tp2 });
   }
   return levels;
 }
 
-/** Current watch candidate at the chart cutoff. Reached or invalidated plans stay in the study list. */
+export interface SignalLifecycleEvaluation {
+  state: StudySignalLifecycleState;
+  reason: string;
+  resolvedAt?: number;
+  resolvedCandleTime?: number;
+  ambiguousOrderReason?: string;
+}
+
+/**
+ * Single causal lifecycle evaluator shared by signal generation, selectFreshStudyPlan,
+ * header card, plotted Entry/SL/TP levels, 10-candle scenario, inspector, and history.
+ */
+export function evaluateSignalLifecycle(
+  signal: StudyTradeSignal,
+  candles: readonly LiveCandle[],
+  cutoff: number,
+): SignalLifecycleEvaluation {
+  const isNextOpen = signal.entryTiming === 'next-open';
+  const entryBarOpened = candles.some((c) => c.openTime === signal.time && c.openTime <= cutoff);
+  const long = signal.direction === 'long';
+
+  // Trigger closed, awaiting the next bar's actual open (never invent a fill price)
+  if (isNextOpen && (!Number.isFinite(signal.entryPrice) || !entryBarOpened)) {
+    return {
+      state: 'waiting-next-open',
+      reason: 'Waiting Next Open · next candle open pending (no fill price yet)',
+    };
+  }
+
+  // Geometry / eligibility check at entry
+  const geom = assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1);
+  if (signal.planStatus === 'invalid' || geom.status === 'invalid') {
+    if (
+      Number.isFinite(signal.entryPrice) &&
+      Number.isFinite(signal.stopLoss) &&
+      (long ? signal.entryPrice <= signal.stopLoss : signal.entryPrice >= signal.stopLoss)
+    ) {
+      return {
+        state: 'blocked',
+        reason: 'Blocked · entry opened at or beyond structural SL',
+        resolvedAt: signal.time,
+        resolvedCandleTime: signal.time,
+      };
+    }
+    if (
+      Number.isFinite(signal.entryPrice) &&
+      Number.isFinite(signal.tp1) &&
+      (long ? signal.entryPrice >= signal.tp1 : signal.entryPrice <= signal.tp1)
+    ) {
+      return {
+        state: 'spent',
+        reason: 'Spent · next open already cleared TP1',
+        resolvedAt: signal.time,
+        resolvedCandleTime: signal.time,
+      };
+    }
+    return {
+      state: 'blocked',
+      reason: signal.planReason ?? geom.reason,
+      resolvedAt: signal.time,
+      resolvedCandleTime: signal.time,
+    };
+  }
+
+  // Evaluate entry bar itself (openTime === signal.time) and subsequent closed bars up to cutoff
+  const relevantBars = candles
+    .filter((c) => c.isClosed && c.closeTime <= cutoff && c.openTime >= signal.time)
+    .sort((a, b) => a.openTime - b.openTime);
+
+  for (const bar of relevantBars) {
+    const hitSl =
+      Number.isFinite(signal.stopLoss) &&
+      (long ? bar.low <= signal.stopLoss : bar.high >= signal.stopLoss);
+    const hitTp1 =
+      Number.isFinite(signal.tp1) &&
+      (long ? bar.high >= signal.tp1 : bar.low <= signal.tp1);
+
+    if (bar.openTime === signal.time && signal.entryTiming === 'touch') {
+      if (hitSl && hitTp1) {
+        return {
+          state: 'ambiguous',
+          reason: 'Ambiguous · touch bar reached both SL and TP1 without intrabar tick order',
+          ambiguousOrderReason: 'Both SL and TP1 reachable on touch-entry candle OHLC without intrabar tick order',
+          resolvedAt: bar.closeTime + 1,
+          resolvedCandleTime: bar.openTime,
+        };
+      }
+      if (hitSl) {
+        return {
+          state: 'stopped',
+          reason: 'Stopped · observed touch and structural SL breach on entry bar',
+          resolvedAt: bar.closeTime + 1,
+          resolvedCandleTime: bar.openTime,
+        };
+      }
+      if (hitTp1) {
+        const openedAtOrThroughEntry = long
+          ? bar.open <= signal.entryPrice
+          : bar.open >= signal.entryPrice;
+        if (!openedAtOrThroughEntry) {
+          return {
+            state: 'ambiguous',
+            reason: 'Ambiguous · touch-entry bar hit TP1 from outside zone (intrabar order unresolved)',
+            ambiguousOrderReason: 'Touch-entry bar opened outside entry zone and touched both entry and TP1; OHLC alone cannot prove order',
+            resolvedAt: bar.closeTime + 1,
+            resolvedCandleTime: bar.openTime,
+          };
+        }
+        return {
+          state: 'completed',
+          reason: 'Completed · TP1 reached on entry bar',
+          resolvedAt: bar.closeTime + 1,
+          resolvedCandleTime: bar.openTime,
+        };
+      }
+      continue;
+    }
+
+    // Next-open entry bar OR any bar strictly after entry bar
+    if (hitSl && hitTp1) {
+      return {
+        state: 'ambiguous',
+        reason: 'Ambiguous · both SL and TP1 reachable within same candle OHLC',
+        ambiguousOrderReason: 'Both SL and TP1 reachable in same candle OHLC without intrabar tick order',
+        resolvedAt: bar.closeTime + 1,
+        resolvedCandleTime: bar.openTime,
+      };
+    }
+    if (hitSl) {
+      return {
+        state: 'stopped',
+        reason:
+          bar.openTime === signal.time
+            ? 'Stopped · entry-bar structural SL breached'
+            : 'Stopped · structural SL breached on closed candle',
+        resolvedAt: bar.closeTime + 1,
+        resolvedCandleTime: bar.openTime,
+      };
+    }
+    if (hitTp1) {
+      return {
+        state: 'completed',
+        reason:
+          bar.openTime === signal.time
+            ? 'Completed · entry-bar TP1 reached'
+            : 'Completed · TP1 reached on closed candle',
+        resolvedAt: bar.closeTime + 1,
+        resolvedCandleTime: bar.openTime,
+      };
+    }
+  }
+
+  // Incomplete watch with pending TP1: retire as spent if price moves >= 1R in the intended direction
+  const latest = relevantBars.at(-1);
+  if (!Number.isFinite(signal.tp1) && latest && Number.isFinite(signal.stopLoss)) {
+    const travel = long
+      ? latest.close - signal.entryPrice
+      : signal.entryPrice - latest.close;
+    if (travel >= Math.abs(signal.entryPrice - signal.stopLoss)) {
+      return {
+        state: 'spent',
+        reason: 'Spent · price moved >= 1R while TP1 remained pending',
+        resolvedAt: latest.closeTime + 1,
+        resolvedCandleTime: latest.openTime,
+      };
+    }
+  }
+
+  return {
+    state: 'active',
+    reason: signal.planReason ?? geom.reason,
+  };
+}
+
+export function isSignalCurrentLifecycleState(state: StudySignalLifecycleState | undefined): boolean {
+  return state === 'active' || state === 'waiting-next-open';
+}
+
+/** Current watch candidate at the chart cutoff. Reached, stopped, spent, blocked, or ambiguous plans stay in history only. */
 export function selectFreshStudyPlan(
   signals: readonly StudyTradeSignal[],
   candles: readonly LiveCandle[],
@@ -252,36 +469,43 @@ export function selectFreshStudyPlan(
   regimeStart?: number,
   activeDirection?: StructureDirection | 'neutral',
 ): StudyTradeSignal | undefined {
-  const latest = candles.filter(candle => candle.isClosed && candle.closeTime <= cutoff).at(-1);
   const sorted = [...signals].sort((a, b) =>
     b.time - a.time ||
+    Number(b.lifecycleState === 'waiting-next-open') - Number(a.lifecycleState === 'waiting-next-open') ||
     Number(Number.isFinite(b.tp1)) - Number(Number.isFinite(a.tp1)) ||
     Number(Number.isFinite(b.tp2)) - Number(Number.isFinite(a.tp2)) ||
     Number(Number.isFinite(b.stopLoss)) - Number(Number.isFinite(a.stopLoss)),
   );
   for (const signal of sorted) {
-    if (signal.time > cutoff || signal.time < (regimeStart ?? -Infinity) ||
-        !eligibleStudyPlanLines(signal).length) continue;
+    const triggerClosedAt = signal.triggerConfirmedAt != null
+      ? signal.triggerConfirmedAt - 1
+      : signal.time;
+    const isWaitingAtBoundary = signal.entryTiming === 'next-open' && signal.triggerConfirmedAt != null && cutoff >= triggerClosedAt;
+    if (!isWaitingAtBoundary && signal.time > cutoff) continue;
+    if (triggerClosedAt > cutoff || signal.time < (regimeStart ?? -Infinity)) continue;
+
     if (activeDirection && activeDirection !== 'neutral') {
       const expectedTradeDir = activeDirection === 'bullish' ? 'long' : 'short';
       const isPostRegimeLocal = signal.time > (regimeStart ?? -Infinity) && signal.notes.includes('local');
       if (signal.direction !== expectedTradeDir && !isPostRegimeLocal) continue;
     }
-    const long = signal.direction === 'long';
-    // An incomplete watch has no target to retire it. Once price has moved
-    // more than its structural risk in the intended direction, keep it in history.
-    if (!Number.isFinite(signal.tp1) && latest && Number.isFinite(signal.stopLoss)) {
-      const travel = long ? latest.close - signal.entryPrice : signal.entryPrice - latest.close;
-      if (travel >= Math.abs(signal.entryPrice - signal.stopLoss)) continue;
-    }
-    const retired = candles.some(candle => candle.isClosed && candle.openTime > signal.time &&
-      candle.closeTime <= cutoff && (
-        (Number.isFinite(signal.stopLoss) && (long ? candle.low <= signal.stopLoss : candle.high >= signal.stopLoss)) ||
-        (Number.isFinite(signal.tp1) && (long ? candle.high >= signal.tp1 : candle.low <= signal.tp1))
-      ));
-    if (!retired) return signal;
+
+    const lifecycle = evaluateSignalLifecycle(signal, candles, cutoff);
+    if (!isSignalCurrentLifecycleState(lifecycle.state)) continue;
+    if (lifecycle.state === 'active' && eligibleStudyPlanLines(signal).length === 0) continue;
+
+    return {
+      ...signal,
+      lifecycleState: lifecycle.state,
+      lifecycleReason: lifecycle.reason,
+      resolvedAt: lifecycle.resolvedAt,
+      resolvedCandleTime: lifecycle.resolvedCandleTime,
+      ambiguousOrderReason: lifecycle.ambiguousOrderReason,
+      approvalStatus: resolveSignalApprovalStatus(signal),
+    };
   }
 }
+
 export function parentRegimeStart(structure: TimeframeStructureResult | null | undefined, cutoff: number) {
   return structure?.events.reduce<number | undefined>((latest, event) =>
     event.scope === 'parent' && (event.kind === 'MSS' ||
@@ -327,12 +551,13 @@ export function selectContextAreas(
       (activeDir === 'neutral' || event.direction === activeDir))
     .at(-1)?.time;
   const distance = (box: StructureBoxZone) => Math.max(box.bottom - last.close, last.close - box.top, 0);
+  // Zone ownership shares exact engine history: a zone remains visible & extending until its own
+  // approved retirement rule sets invalidatedAt <= cutoff / status === 'historical' (never retired on far-edge wick).
   const areas = structure.boxes.filter(box => box.revealTime <= cutoff &&
+    (box.status !== 'historical' || (box.invalidatedAt != null && box.invalidatedAt > cutoff)) &&
     (box.invalidatedAt == null || box.invalidatedAt > cutoff) &&
     (activeDir === 'neutral' || box.direction === activeDir) &&
-    (latestMssTime == null || box.revealTime >= latestMssTime) &&
-    !closed.some(candle => candle.openTime >= box.revealTime &&
-      (box.direction === 'bullish' ? candle.low <= box.bottom : candle.high >= box.top)))
+    (latestMssTime == null || box.revealTime >= latestMssTime))
     .sort((a,b) => Number(b.scope === 'parent') - Number(a.scope === 'parent') || distance(a) - distance(b) || b.revealTime - a.revealTime);
   return (['QML','BRK'] as const).flatMap(kind => areas.find(area => area.kind === kind) ?? []);
 }
@@ -356,23 +581,31 @@ export function evaluateSbtStudySignals(params: {
   const { primaryTf, candles, structuresByTf, settings, instrument = '', newsWindowsUtc = [] } = params;
   const primary = structuresByTf[primaryTf];
   if (!primary || candles.length < 3) return [];
+  const timeBasis: TimeBasis = primary.timeBasis ?? candles[0]?.timeBasis ?? 'provider-native';
+  const lastSeriesBar = candles[candles.length - 1];
+  const seriesCutoff = lastSeriesBar.isClosed ? lastSeriesBar.closeTime : lastSeriesBar.openTime;
   const signals: StudyTradeSignal[] = [];
 
   const add = (
     model: StudyTradeSignal['model'], title: string, direction: 'long' | 'short',
     sourceId: string, trigger: number, entryIdx: number, entry: number, area: PriceArea,
     stopAnchor: number, target: number, targetLabel: string, evidence: CandleEvidence[], citation: string,
-    notes: string, sweep = false,
+    notes: string, sweep = false, forcedTiming?: 'touch' | 'next-open',
   ) => {
+    const triggerBar = candles[trigger];
+    if (!triggerBar?.isClosed) return;
     const bar = candles[entryIdx];
-    if (!bar || !candles[trigger].isClosed) return;
-    const confirmationTime = candles[trigger].closeTime + 1;
+    const barOpenTime = bar?.openTime ?? (triggerBar.closeTime + 1);
+    const confirmationTime = triggerBar.closeTime + 1;
+    const nextOpen = forcedTiming ? forcedTiming === 'next-open' : entryIdx > trigger;
+    const referencePriceForH4 = Number.isFinite(entry) ? entry : triggerBar.close;
+
     const h4 = structuresByTf['4h'];
     const contextDirection = direction === 'long' ? 'bullish' : 'bearish';
     const alignedH4Area = primaryTf === '1h' && !sweep && h4?.boxes.find(box =>
       box.direction === contextDirection && box.revealTime < confirmationTime &&
       (box.invalidatedAt == null || box.invalidatedAt > confirmationTime) &&
-      entry >= box.bottom && entry <= box.top);
+      referencePriceForH4 >= box.bottom && referencePriceForH4 <= box.top);
     const h4Target = alignedH4Area && settings.firstTpRule === 'h4-p3'
       ? h4?.points.filter(point => point.scope === 'parent' && point.pointKey === '3' &&
           point.direction === contextDirection && point.confirmTime != null && point.confirmTime <= confirmationTime &&
@@ -380,7 +613,7 @@ export function evaluateSbtStudySignals(params: {
         .sort((a,b) => b.confirmTime! - a.confirmTime!)[0]
       : undefined;
     const contextTarget = h4Target?.evidence.find(candle => candle.openTime === h4Target.extremeTime);
-    if (contextTarget && (direction === 'long' ? contextTarget.close > entry : contextTarget.close < entry)) {
+    if (contextTarget && (direction === 'long' ? contextTarget.close > referencePriceForH4 : contextTarget.close < referencePriceForH4)) {
       target = contextTarget.close;
       targetLabel = 'H4 Point 3 close · aligned L10 area';
       evidence = [...evidence, {...contextTarget, role:targetLabel}];
@@ -390,6 +623,7 @@ export function evaluateSbtStudySignals(params: {
     let reason = geometry.reason;
     if (geometry.status !== 'invalid') {
       const pending = [];
+      if (!Number.isFinite(entry)) pending.push('Waiting Next Open · no fill price yet');
       if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
       if (!Number.isFinite(target)) pending.push(targetLabel);
       if (pending.length) reason = pending.join(' · ');
@@ -408,14 +642,13 @@ export function evaluateSbtStudySignals(params: {
           });
         }).sort((a, b) => Math.abs(a.level.price - target) - Math.abs(b.level.price - target))[0]
       : undefined;
-    const stopSource = sweep ? candles[trigger] : primary.boxes.find(box =>
+    const stopSource = sweep ? triggerBar : primary.boxes.find(box =>
       isZoneAvailable(box, trigger) && (direction === 'long' ? box.bottom : box.top) === stop)?.evidence[0];
-    const nextOpen = entryIdx > trigger;
-    // Keep historical touches on their bar. OHLC cannot identify a precise intrabar fill time.
-    signals.push({
-      id: [primaryTf, model, sourceId, bar.openTime].join('-'), model, modelTitle: title, direction,
-      timeframe: primaryTf, htfContextTf: '4h', time: bar.openTime, candleIdx: entryIdx,
-      triggerCandleTime: candles[trigger].openTime, triggerConfirmedAt: candles[trigger].closeTime + 1,
+
+    const draftSignal: StudyTradeSignal = {
+      id: [primaryTf, timeBasis, model, sourceId, barOpenTime].join('-'), model, modelTitle: title, direction,
+      timeframe: primaryTf, timeBasis, htfContextTf: '4h', time: barOpenTime, candleIdx: entryIdx,
+      triggerCandleTime: triggerBar.openTime, triggerConfirmedAt: confirmationTime,
       entryTiming: nextOpen ? 'next-open' : 'touch',
       entryPrice: entry, entryZone: [area.bottom, area.top], stopLoss: stop, tp1: target, tp1Label: targetLabel,
       tp2: laterTarget?.level.price ?? NaN,
@@ -424,14 +657,24 @@ export function evaluateSbtStudySignals(params: {
         : 'TP2 pending · confirmed extension and structure overlap required',
       riskReward: null,
       planStatus: geometry.status, planReason: reason,
-      newsCaution: settings.newsFilterEnabled && isInNewsWindow(bar.openTime, newsWindowsUtc, settings.newsCooldownMinutes),
+      approvalStatus: 'provisional',
+      newsCaution: settings.newsFilterEnabled && isInNewsWindow(barOpenTime, newsWindowsUtc, settings.newsCooldownMinutes),
       rule: {ruleId: 'SBT-' + model, lecture: citation, kind: 'draft', summary: notes},
-      evidence: [...evidence, ...(stopSource ? [{...stopSource,role:'SL source · structural invalidation'}] : []), toEv(nextOpen ? 'Closed test / recovery' : 'Touch and close confirmation', candles[trigger])],
+      evidence: [...evidence, ...(stopSource ? [{...stopSource,role:'SL source · structural invalidation'}] : []), toEv(nextOpen ? 'Closed test / recovery' : 'Touch and close confirmation', triggerBar)],
       notes: notes + ' · ' + (sweep ? 'Sweep wick invalidation' : 'Entry-timeframe structural invalidation') +
         ' · ' + targetLabel +
-        (nextOpen ? ' · next candle open' : ' · touch time within candle unknown') +
+        (nextOpen ? (bar ? ' · next candle open' : ' · waiting next open (no fill yet)') : ' · touch time within candle unknown') +
         ' · provisional pending model and higher-timeframe verification',
-    });
+    };
+
+    const lifecycle = evaluateSignalLifecycle(draftSignal, candles, seriesCutoff);
+    draftSignal.lifecycleState = lifecycle.state;
+    draftSignal.lifecycleReason = lifecycle.reason;
+    draftSignal.resolvedAt = lifecycle.resolvedAt;
+    draftSignal.resolvedCandleTime = lifecycle.resolvedCandleTime;
+    draftSignal.ambiguousOrderReason = lifecycle.ambiguousOrderReason;
+    draftSignal.approvalStatus = resolveSignalApprovalStatus(draftSignal);
+    signals.push(draftSignal);
   };
 
   for (const box of primary.boxes) {
@@ -513,25 +756,26 @@ export function evaluateSbtStudySignals(params: {
       if (orderBlock) touch(box.kind === 'BRK' ? 'M4' : 'M5',
         box.kind === 'BRK' ? 'Model 4 · OB and FVG at Area 2' : 'Model 5 · OB and FVG at Area 1',
         {bottom:Math.max(box.bottom, orderBlock.low), top:Math.min(box.top, orderBlock.high)}, 'L12 10:33–19:55');
-      if (box.kind !== 'QML' || !candles[i + 1]) continue;
+      if (box.kind !== 'QML') continue;
       const next = candles[i + 1];
+      const nextEntry = next ? next.open : NaN;
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
-        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next.open);
+        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close);
         const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
-        add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, next.open, box, stop, target, tpLabel,
+        add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, nextEntry, box, stop, target, tpLabel,
           [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
-          'FTR zone test of ' + box.scope + ' QML closed on the qualifying side');
+          'FTR zone test of ' + box.scope + ' QML closed on the qualifying side', false, 'next-open');
       }
       if (gap && gapStart && !done.has('M3')) {
         const overlap = {bottom:Math.max(box.bottom, gap.bottom), top:Math.min(box.top, gap.top)};
         if (touches(c,overlap) && (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)) {
           done.add('M3');
-          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next.open);
+          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close);
           const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
-          add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,next.open,overlap,stop,target,tpLabel,
+          add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,nextEntry,overlap,stop,target,tpLabel,
             [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53',
-            'Closed test of the overlapping FVG and ' + box.scope + ' Area 1');
+            'Closed test of the overlapping FVG and ' + box.scope + ' Area 1', false, 'next-open');
         }
       }
     }
@@ -550,7 +794,7 @@ export function evaluateSbtStudySignals(params: {
     const source = candles[point.extremeIdx];
     if (!source) continue;
     let touched = false;
-    for (let i = Math.max(1,formation.confirmIdx+1); i + 1 < candles.length && i < opposingMssIdx; i++) {
+    for (let i = Math.max(1,formation.confirmIdx+1); i < candles.length && i < opposingMssIdx; i++) {
       const prev = candles[i-1], c = candles[i], next = candles[i+1];
       if (!c.isClosed) break;
       const wick = isLong ? c.low < level : c.high > level;
@@ -571,14 +815,17 @@ export function evaluateSbtStudySignals(params: {
         const ev = p.evidence.find(e => e.openTime === p.extremeTime);
         return ev ? (isLong ? ev.high : ev.low) : p.price;
       };
-      const external = candidates.filter(p => isLong ? rawWick(p) > next.open : rawWick(p) < next.open)
+      const entryRef = next ? next.open : c.close;
+      const external = candidates.filter(p => isLong ? rawWick(p) > entryRef : rawWick(p) < entryRef)
         .sort((a,b) => b.extremeTime-a.extremeTime)[0];
+      const nextEntry = next ? next.open : NaN;
       add(model,isM8 ? 'Model 8 · Clean Level 1 Sweep' : 'Model 7 · Retested Level 2 Sweep',
-        isLong ? 'long':'short',point.id,i,i+1,next.open,{bottom:Math.min(sweep,next.open),top:Math.max(sweep,next.open)},
+        isLong ? 'long':'short',point.id,i,i+1,nextEntry,{bottom:Math.min(sweep,entryRef),top:Math.max(sweep,entryRef)},
         sweep,external ? rawWick(external) : NaN,external ? 'External confirmed swing wick · study setting' : isM8 ? 'TP1 pending' : 'TP1 pending evidence',
         [toEv('Source '+point.pointKey,source),...(priorBeyond ? [toEv('Initial close beyond',prev)] : []),
           ...(external ? [toEv('External target '+external.id,candles[external.extremeIdx])] : [])],
-        'L13 28:53–37:30', 'Sweep recovery' + (isM8 && isLong ? ' · bullish TP1 word “excel” interpreted as external in translation' : ''));
+        'L13 28:53–37:30', 'Sweep recovery' + (isM8 && isLong ? ' · bullish TP1 word “excel” interpreted as external in translation' : ''),
+        true, 'next-open');
       break;
     }
   }
