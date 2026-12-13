@@ -317,3 +317,249 @@ test('Model 6 is strictly Context-Only and zero-lookahead Replay hides future ba
   });
   assert.equal(signals.some((s) => (s.model as string) === 'M6'), false);
 });
+
+test('close === P2 is strictly neutral: neither confirms MSS nor emits Failed MSS reclaim', () => {
+  const base: LiveCandle[] = [
+    bar(0, 96, 105, 95.5, 104),
+    bar(1, 104, 104.2, 98, 99),
+    bar(2, 99, 99.5, 95, 96),
+    bar(3, 96, 108, 95.8, 107),
+    bar(4, 107, 112, 106.5, 111.5),
+    bar(5, 111.5, 111.8, 105.8, 106),
+  ];
+
+  // Case 1: Close strictly below 95 -> exact equal close (95) on next bar must NOT confirm 2-close MSS or emit FAILED_MSS
+  const oneCloseThenEqual = [
+    ...base,
+    bar(6, 106, 106, 93, 94),
+    bar(7, 94, 96, 94, 95),
+  ];
+  const eqRes = evaluateTimeframeStructure(oneCloseThenEqual, '15m', {
+    ...DEFAULT_LIVE_STUDY_SETTINGS,
+    equalBoundaryCounts: false,
+  });
+  assert.equal(eqRes.events.some((e) => e.kind === 'MSS'), false);
+  assert.equal(eqRes.events.some((e) => e.kind === 'FAILED_MSS'), false);
+  assert.equal(eqRes.parentDirection, 'bullish');
+
+  // Case 2: Subsequent close below 95 after neutral bar must NOT count as 2 consecutive closes
+  const breakStreakRes = evaluateTimeframeStructure(
+    [...oneCloseThenEqual, bar(8, 95, 95.5, 91, 92)],
+    '15m',
+    { ...DEFAULT_LIVE_STUDY_SETTINGS, equalBoundaryCounts: false },
+  );
+  assert.equal(breakStreakRes.events.some((e) => e.kind === 'MSS'), false);
+});
+
+test('Causal FvgZone tracks 3-candle outer-wick gaps, lifecycle (active/tested/historical), and zero forming-bar leak', () => {
+  // Bar 0: H=102; Bar 1: bullish impulse (O=101, C=109, H=110); Bar 2: L=105 (gap 102..105)
+  const bullFvgBars: LiveCandle[] = [
+    bar(0, 99, 102, 98, 101),
+    bar(1, 101, 110, 100.5, 109),
+    bar(2, 109, 112, 105, 111),
+  ];
+  // Forming 3rd bar must NOT reveal an FVG
+  const forming3rd = evaluateTimeframeStructure(
+    [bullFvgBars[0], bullFvgBars[1], { ...bullFvgBars[2], isClosed: false }],
+    '15m',
+  );
+  assert.equal(forming3rd.fvgs?.length ?? 0, 0);
+
+  // Closed 3rd bar reveals active bullish FVG [102..105]
+  const revealed = evaluateTimeframeStructure(bullFvgBars, '15m');
+  assert.equal(revealed.fvgs?.length, 1);
+  assert.equal(revealed.fvgs?.[0].direction, 'bullish');
+  assert.equal(revealed.fvgs?.[0].bottom, 102);
+  assert.equal(revealed.fvgs?.[0].top, 105);
+  assert.equal(revealed.fvgs?.[0].status, 'active');
+  assert.equal(revealed.fvgs?.[0].revealTime, bullFvgBars[2].closeTime + 1);
+
+  // Bar 3 touches inside gap (low=103.5) and closes above bottom (106) -> status becomes 'tested'
+  const tested = evaluateTimeframeStructure(
+    [...bullFvgBars, bar(3, 111, 111.5, 103.5, 106)],
+    '15m',
+  );
+  assert.equal(tested.fvgs?.[0].status, 'tested');
+  assert.ok(tested.fvgs?.[0].touchedAt != null);
+
+  // Bar 4 closes/trades strictly through far edge (low=101 <= 102) -> status becomes 'historical'
+  const mitigated = evaluateTimeframeStructure(
+    [...bullFvgBars, bar(3, 111, 111.5, 103.5, 106), bar(4, 106, 106.5, 101, 101.5)],
+    '15m',
+  );
+  assert.equal(mitigated.fvgs?.[0].status, 'historical');
+  assert.ok(mitigated.fvgs?.[0].invalidatedAt != null);
+});
+
+test('2x 20-bar oversized zone narrowing respects oversizedZoneOverride setting and preserves ordinary bounds', () => {
+  // 20 normal small candles (body=1 each), then huge bullish P1 / bearish P2 setup
+  const smallBars = Array.from({ length: 20 }, (_, idx) =>
+    bar(idx, 100, 101.5, 99.5, 101),
+  );
+  // Bar 20: normal P1 high 105, bar 21-22 drop to P2 candle with massive body (open 104, low 92, close 93 -> body=11 >= 2*1)
+  const seq: LiveCandle[] = [
+    ...smallBars,
+    bar(20, 101, 105, 100.5, 104),
+    bar(21, 104, 104.2, 92, 93), // massive red P2 candle!
+    bar(22, 93, 94, 92.5, 93.5),
+    bar(23, 93.5, 107, 93, 106), // breaks P1=105 -> reveals BRK on bar 21
+  ];
+
+  const withOverride = evaluateTimeframeStructure(seq, '15m', {
+    ...DEFAULT_LIVE_STUDY_SETTINGS,
+    oversizedZoneOverride: true,
+  });
+  const withoutOverride = evaluateTimeframeStructure(seq, '15m', {
+    ...DEFAULT_LIVE_STUDY_SETTINGS,
+    oversizedZoneOverride: false,
+  });
+
+  const brkOn = withOverride.boxes.find((b) => b.kind === 'BRK' && b.sourceCandleTime === seq[21].openTime);
+  const brkOff = withoutOverride.boxes.find((b) => b.kind === 'BRK' && b.sourceCandleTime === seq[21].openTime);
+  assert.ok(brkOn && brkOff);
+  // With override: narrowed close->low (93..92), tagged study-setting, stores ordinaryBounds (92..104)
+  assert.equal(brkOn.oversizedOverrideApplied, true);
+  assert.equal(brkOn.rule.kind, 'study-setting');
+  assert.deepEqual(brkOn.ordinaryBounds, { bottom: 92, top: 104 });
+  assert.equal(brkOn.bottom, 92);
+  assert.equal(brkOn.top, 93);
+  // Without override: ordinary open->low (92..104)
+  assert.equal(brkOff.oversizedOverrideApplied, undefined);
+  assert.equal(brkOff.bottom, 92);
+  assert.equal(brkOff.top, 104);
+});
+
+test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-MSS P3 targets', () => {
+  // Synthetic bullish structure with Breaker [94..101.5], NO FVG inside bar 3..6, then bullish touch on bar 8
+  const baseCandles: LiveCandle[] = Array.from({ length: 10 }, (_, idx) =>
+    bar(idx, 102, 106, 99, 104),
+  );
+  // Bars 3..4 red OB candles, bar 5..6 bullish departure without FVG (bar 6 low 99.5 <= bar 4 high 100)
+  baseCandles[3] = bar(3, 102, 102.5, 98, 99.5);
+  baseCandles[4] = bar(4, 99.5, 100, 94, 95);
+  baseCandles[5] = bar(5, 95, 104, 94.5, 103);
+  baseCandles[6] = bar(6, 103, 106, 99.5, 105);
+  baseCandles[7] = bar(7, 105, 106, 103.5, 105.5);
+  baseCandles[8] = bar(8, 105.5, 106, 97, 104); // touches Breaker [94..101.5]
+  baseCandles[9] = bar(9, 104, 108, 103, 107);
+
+  const syntheticStruct = evaluateTimeframeStructure([], '15m');
+  syntheticStruct.parentDirection = 'bullish';
+  syntheticStruct.points = [
+    {
+      id: 'p1', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 1, pointKey: '1', label: '1',
+      price: 103, extremeTime: baseCandles[1].openTime, extremeIdx: 1, confirmTime: baseCandles[2].closeTime + 1, confirmIdx: 2,
+      status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P1', kind: 'teacher-rule' }, evidence: [],
+    },
+    {
+      id: 'p2', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 1, pointKey: '2', label: '2',
+      price: 94, extremeTime: baseCandles[4].openTime, extremeIdx: 4, confirmTime: baseCandles[6].closeTime + 1, confirmIdx: 6,
+      status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P2', kind: 'teacher-rule' }, evidence: [],
+    },
+    // Swept old P3 (at bar 2, swept at bar 5 when high 104 >= 103.5 -> invalid external target for M7)
+    {
+      id: 'p3-swept', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 1, pointKey: '3', label: '3',
+      price: 103.5, rawPrice: 103.5, extremeTime: baseCandles[2].openTime, extremeIdx: 2, confirmTime: baseCandles[2].closeTime + 1, confirmIdx: 2,
+      status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P3 swept', kind: 'teacher-rule' }, evidence: [],
+    },
+    // Unswept opposing P3 far above at 120 (later cycle) -> valid external target for M7
+    {
+      id: 'p3-fresh', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 2, pointKey: '3', label: '3',
+      price: 120, rawPrice: 120, extremeTime: baseCandles[7].openTime, extremeIdx: 7, confirmTime: baseCandles[7].closeTime + 1, confirmIdx: 7,
+      status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P3 fresh', kind: 'teacher-rule' }, evidence: [],
+    },
+  ];
+  syntheticStruct.boxes = [
+    {
+      id: 'brk-1', kind: 'BRK', scope: 'parent', sourceTf: '15m', direction: 'bullish', sourcePointLabel: '2',
+      sourceCandleTime: baseCandles[4].openTime, sourceCandleIdx: 4, revealTime: baseCandles[6].closeTime + 1, revealIdx: 6,
+      top: 101.5, bottom: 94, endTime: null, endIdx: null, status: 'active',
+      rule: { ruleId: 'L05-R02', lecture: 'L05', summary: 'BRK', kind: 'teacher-rule' }, evidence: [],
+    },
+  ];
+
+  const sigsNoFvg = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    instrument: 'BTC',
+    candles: baseCandles,
+    structuresByTf: { '15m': syntheticStruct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  assert.equal(sigsNoFvg.some((s) => s.model === 'M4' || s.model === 'M5'), false, 'OB without FVG must NOT emit M4/M5');
+
+  // Now create a genuine bullish FVG overlapping BRK [94..101.5] (bar 4 high=100, bar 6 low=101 -> FVG 100..101) with 2-candle red OB (bars 3..4)
+  const withFvgCandles = baseCandles.map((c, idx) =>
+    idx === 6
+      ? bar(6, 103, 106, 101, 105)
+      : c,
+  );
+  const sigsWithFvg = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    instrument: 'BTC',
+    candles: withFvgCandles,
+    structuresByTf: { '15m': syntheticStruct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  const m4 = sigsWithFvg.find((s) => s.model === 'M4');
+  assert.ok(m4, 'Multi-candle/red OB + FVG must emit M4');
+  assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (1/2)')));
+  assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (2/2)')));
+  assert.ok(m4.evidence.some((e) => e.role.includes('FVG')));
+
+  // M8 clean sweep below P1 (103) at bar 8 (low=97, close=104 > 103) with only swept P3 vs fresh P3 above entry (104):
+  // Ensure swept P3 (103.5 < 104 anyway, AND even if raised to 110 after bar 5 swept 110) and prior-MSS P3 are excluded!
+  const sweepCandles = withFvgCandles.map((c, idx) =>
+    idx === 5
+      ? bar(5, 95, 111, 94.5, 103) // bar 5 sweeps 110
+      : idx === 8
+        ? bar(8, 105.5, 106, 97, 104)
+        : c,
+  );
+  const sweepStruct = {
+    ...syntheticStruct,
+    boxes: [], // avoid competing zone suppression on P1=103
+    points: [
+      syntheticStruct.points[0],
+      syntheticStruct.points[1],
+      { ...syntheticStruct.points[2], price: 110, rawPrice: 110 }, // swept at bar 5 (high=111 >= 110)!
+      syntheticStruct.points[3], // fresh 120
+    ],
+  };
+  const m8Sigs = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    instrument: 'BTC',
+    candles: sweepCandles,
+    structuresByTf: { '15m': sweepStruct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  const m8 = m8Sigs.find((s) => s.model === 'M8');
+  assert.ok(m8, 'M8 sweep recovery should emit');
+  assert.equal(m8.tp1, 120, 'M8 must target unswept P3 (120) and skip swept P3 (110)');
+
+  // Now check opposing parent MSS between an older P3 (bar 3, confirmIdx 3) and current P2/trigger excludes that old-cycle P3 -> tp1 becomes NaN
+  const mssBlockedStruct = {
+    ...sweepStruct,
+    points: [
+      syntheticStruct.points[0],
+      syntheticStruct.points[1],
+      { ...syntheticStruct.points[3], id: 'p3-old-cycle', extremeIdx: 3, extremeTime: sweepCandles[3].openTime, confirmIdx: 3, confirmTime: sweepCandles[3].closeTime + 1 },
+    ],
+    events: [
+      {
+        id: 'opp-mss', kind: 'MSS' as const, scope: 'parent' as const, sourceTf: '15m' as const,
+        direction: 'bearish' as const, label: 'MSS-', price: 94, time: sweepCandles[5].closeTime + 1, candleIdx: 5,
+        rule: { ruleId: 'L04', lecture: 'L04', summary: 'Opposing MSS', kind: 'teacher-rule' as const }, evidence: [],
+      },
+    ],
+  };
+  const m8NoTarget = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    instrument: 'BTC',
+    candles: sweepCandles,
+    structuresByTf: { '15m': mssBlockedStruct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  }).find((s) => s.model === 'M8');
+  assert.ok(m8NoTarget);
+  assert.equal(Number.isNaN(m8NoTarget.tp1), true, 'M8 must NOT target a P3 from before an opposing parent MSS');
+});
+

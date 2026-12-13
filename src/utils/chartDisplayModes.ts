@@ -86,7 +86,7 @@ export function resolveInitialDisplayMode(
   if (hasStoredOverlays) {
     return 'full-research';
   }
-  return 'core-structure';
+  return 'teacher-marking';
 }
 
 export function applyDisplayModeToOverlays(
@@ -308,6 +308,13 @@ export function classifyMarkForInspector(
     if (rule.kind === 'study-setting') {
       incompleteConditions.push('Zone retirement uses configurable study setting (strict beyond far edge).');
     }
+    if (b.oversizedOverrideApplied && b.ordinaryBounds) {
+      incompleteConditions.push('2× 20-bar oversized candle narrowing applied (research assumption; toggle in Study Rules).');
+    }
+    const ordinaryNote =
+      b.oversizedOverrideApplied && b.ordinaryBounds
+        ? ` (ordinary open→wick ${fmtNum(b.ordinaryBounds.bottom)} – ${fmtNum(b.ordinaryBounds.top)})`
+        : '';
     return {
       evidenceBadge,
       meaning:
@@ -316,7 +323,7 @@ export function classifyMarkForInspector(
           : `${b.direction} Breaker (Point 2) protected flip zone.`,
       triggerReason: `${b.scope} ${b.kind} zone derived from ${b.sourcePointLabel} and revealed at closed break.`,
       originDescription: `Source ${b.sourcePointLabel} candle (${fmtUtc(b.sourceCandleTime) ?? 'n/a'})`,
-      exactBounds: `${fmtNum(b.bottom)} – ${fmtNum(b.top)}`,
+      exactBounds: `${fmtNum(b.bottom)} – ${fmtNum(b.top)}${ordinaryNote}`,
       sourceTf: b.sourceTf,
       formationUtc: fmtUtc(b.sourceCandleTime),
       confirmationUtc: fmtUtc(b.revealTime),
@@ -333,6 +340,10 @@ export function classifyMarkForInspector(
     const dz = target.item;
     const evidenceBadge: InspectorEvidenceBadge =
       rule.kind === 'teacher-rule' ? 'CONFIRMED' : rule.kind === 'unresolved' ? 'UNRESOLVED' : 'DRAFT';
+    const ordinaryNote =
+      dz.bigCandleApplied && dz.ordinaryBounds
+        ? ` (ordinary open→wick ${fmtNum(dz.ordinaryBounds.bottom)} – ${fmtNum(dz.ordinaryBounds.top)})`
+        : '';
     return {
       evidenceBadge,
       meaning: `Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} post-MSS return zone.`,
@@ -340,13 +351,40 @@ export function classifyMarkForInspector(
         ? 'Revealed at MSS using big-candle exception bounds (close → wick).'
         : 'Revealed at MSS using standard P3 return bounds (open → wick).',
       originDescription: `Source P3 candle (${fmtUtc(dz.sourceCandleTime) ?? 'n/a'})`,
-      exactBounds: `${fmtNum(dz.bottom)} – ${fmtNum(dz.top)}`,
+      exactBounds: `${fmtNum(dz.bottom)} – ${fmtNum(dz.top)}${ordinaryNote}`,
       sourceTf: dz.sourceTf,
       formationUtc: fmtUtc(dz.sourceCandleTime),
       confirmationUtc: fmtUtc(dz.revealTime),
       groundedLectureRef,
       validityStatus: dz.status === 'historical' ? 'Historical / cancelled' : `Active · ${dz.status}`,
       invalidationCondition: dz.invalidationReason ?? 'Cancels on two consecutive closed candles beyond zone.',
+      incompleteConditions: [],
+    };
+  }
+
+  if (target.kind === 'fvg') {
+    const f = target.item;
+    const evidenceBadge: InspectorEvidenceBadge =
+      rule.kind === 'teacher-rule' ? 'CONFIRMED' : rule.kind === 'unresolved' ? 'UNRESOLVED' : 'DRAFT';
+    return {
+      evidenceBadge,
+      meaning: `${f.sourceTf} ${f.direction} Fair Value Gap (FVG) 3-candle outer-wick imbalance.`,
+      triggerReason: rule.summary,
+      originDescription: `3-candle sequence ${fmtUtc(f.leftCandleTime) ?? 'n/a'} → ${fmtUtc(f.rightCandleTime) ?? 'n/a'}`,
+      exactBounds: `${fmtNum(f.bottom)} – ${fmtNum(f.top)}`,
+      sourceTf: f.sourceTf,
+      formationUtc: fmtUtc(f.middleCandleTime),
+      confirmationUtc: fmtUtc(f.revealTime),
+      groundedLectureRef,
+      validityStatus:
+        f.status === 'historical'
+          ? `Historical (${f.invalidationReason ?? 'mitigated'})`
+          : f.status === 'tested'
+            ? 'Active · tested'
+            : 'Active',
+      invalidationCondition: f.invalidatedAt
+        ? `Mitigated through far gap edge at ${fmtUtc(f.invalidatedAt) ?? 'n/a'}.`
+        : 'Retires to historical when a later closed candle trades through the full gap range.',
       incompleteConditions: [],
     };
   }

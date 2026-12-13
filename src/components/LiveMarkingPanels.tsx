@@ -208,6 +208,9 @@ export function WhyMarkInspectorPanel({
       { label: 'Source TF / Scope', value: `${b.sourceTf} · scope=${b.scope}${b.timeBasis ? ` · ${b.timeBasis}` : ''}` },
       { label: 'Status', value: b.status },
       { label: 'Box Bottom – Top', value: `${formatPrice(b.bottom)} – ${formatPrice(b.top)}` },
+      ...(b.oversizedOverrideApplied && b.ordinaryBounds
+        ? [{ label: 'Ordinary Open→Wick', value: `${formatPrice(b.ordinaryBounds.bottom)} – ${formatPrice(b.ordinaryBounds.top)}` }]
+        : []),
       { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
       { label: 'Source Candle (open + OHLC)', value: srcLine },
       { label: 'Reveal candle', value: revLine + ' · closes ' + formatUtc(b.revealTime) },
@@ -232,12 +235,36 @@ export function WhyMarkInspectorPanel({
       { label: 'Source TF / Scope', value: `${dz.sourceTf} · parent (post-MSS)` },
       { label: 'Status', value: dz.status },
       { label: 'Zone Bottom – Top', value: `${formatPrice(dz.bottom)} – ${formatPrice(dz.top)}` },
-      { label: 'Bounds Rule', value: dz.bigCandleApplied ? 'Big candle exception (close → wick)' : 'Standard P3 return (open → wick)' },
+      ...(dz.bigCandleApplied && dz.ordinaryBounds
+        ? [{ label: 'Ordinary Open→Wick', value: `${formatPrice(dz.ordinaryBounds.bottom)} – ${formatPrice(dz.ordinaryBounds.top)}` }]
+        : []),
+      { label: 'Bounds Rule', value: dz.bigCandleApplied ? '2× 20-bar narrowing (close → wick)' : 'Standard P3 return (open → wick)' },
       { label: 'Source P3 Candle', value: srcLine },
       { label: 'Revealed At MSS', value: formatUtc(dz.revealTime) },
       ...(dz.invalidatedAt ? [{
         label: 'Stopped / Cancelled',
         value: `Closes ${formatUtc(dz.invalidatedAt)} · ${dz.invalidationReason ?? '2 closes beyond zone'}`,
+      }] : []),
+    ];
+  } else if (selectedMark.kind === 'fvg') {
+    const f = selectedMark.item;
+    sourceTf = f.sourceTf;
+    scopeLabel = 'fvg';
+    statusLabel = f.status;
+    title = `${f.direction === 'bullish' ? 'Bullish' : 'Bearish'} FVG (3-Candle Imbalance)`;
+    const midEv = evidence.find((ev) => ev.openTime === f.middleCandleTime);
+    const rightEv = evidence.find((ev) => ev.openTime === f.rightCandleTime);
+    detailRows = [
+      { label: 'Source TF / Scope', value: `${f.sourceTf} · outer-wick FVG` },
+      { label: 'Status', value: f.status },
+      { label: 'Gap Bottom – Top', value: `${formatPrice(f.bottom)} – ${formatPrice(f.top)}` },
+      { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
+      { label: 'Middle Impulse Candle', value: formatEvidenceCandleLine(midEv) ?? formatUtc(f.middleCandleTime) },
+      { label: 'Confirmed (3rd Close)', value: `${formatEvidenceCandleLine(rightEv) ?? formatUtc(f.rightCandleTime)} · reveals ${formatUtc(f.revealTime)}` },
+      ...(f.touchedAt ? [{ label: 'First Touch', value: formatUtc(f.touchedAt) }] : []),
+      ...(f.invalidatedAt ? [{
+        label: 'Mitigated / Historical',
+        value: `Closes ${formatUtc(f.invalidatedAt)} · ${f.invalidationReason ?? 'mitigated'}`,
       }] : []),
     ];
   } else if (selectedMark.kind === 'event') {
@@ -534,7 +561,9 @@ export function StudySignalsPanel({
               lifecycleState === 'waiting-next-open'
                 ? 'Waiting Next Open'
                 : isCurrent
-                  ? 'Current · Active'
+                  ? sig.planStatus === 'watch'
+                    ? 'Current · Watch'
+                    : 'Current · Active'
                   : `Historical · ${lifecycleState}`;
             return (
               <button
@@ -556,7 +585,8 @@ export function StudySignalsPanel({
                         !isCurrent ? 'text-ink-muted' : isLong ? 'text-teal' : 'text-rose-700 dark:text-rose-400'
                       }`}
                     >
-                      {sig.model} {sig.planStatus === 'invalid' ? 'INVALID PLAN' : sig.planStatus === 'watch' ? 'WATCH' : isLong ? 'LONG' : 'SHORT'}
+                      {sig.model} {isLong ? 'LONG' : 'SHORT'}
+                      {sig.planStatus === 'invalid' ? ' · INVALID' : sig.planStatus === 'watch' ? ' · WATCH' : ''}
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
@@ -992,6 +1022,16 @@ export function StudySettingsDrawer({
               }
             />
             <span>Two-Wick Double Top/Bottom [Study setting, off]</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-ink">
+            <input
+              type="checkbox"
+              checked={settings.oversizedZoneOverride !== false}
+              onChange={(e) =>
+                onUpdateSettings({ oversizedZoneOverride: e.target.checked })
+              }
+            />
+            <span>2× 20-bar Oversized Zone Narrowing [Research assumption]</span>
           </label>
         </div>
 

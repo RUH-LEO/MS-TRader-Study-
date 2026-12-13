@@ -2,6 +2,7 @@ import { buildAutoFibs } from './autoFibs';
 import type {
   CandleEvidence,
   DoubleReturnZone,
+  FvgZone,
   LiveCandle,
   LiveStudySettings,
   LiveTimeframe,
@@ -33,6 +34,7 @@ export const DEFAULT_LIVE_STUDY_SETTINGS: LiveStudySettings = {
   chochDetector: 'unselected',
   doubleTopTwoWickDetector: false,
   htfCancelCloses: 1,
+  oversizedZoneOverride: true,
   newsFilterEnabled: false,
   newsCooldownMinutes: 30,
 };
@@ -733,6 +735,7 @@ export function evaluateTimeframeStructure(
   const points: StructurePointMark[] = [];
   const boxes: StructureBoxZone[] = [];
   const courseDoubleReturns: DoubleReturnZone[] = [];
+  const fvgs: FvgZone[] = [];
   const doubleReturnBeyondCloses = new Map<string, number>();
   const events: StructureEventMark[] = [];
   const motherCandles: MotherCandleBox[] = [];
@@ -747,6 +750,7 @@ export function evaluateTimeframeStructure(
       candleCount: allCandles.length,
       closedCandleCount: closedCandles.length,
       courseDoubleReturns,
+      fvgs,
       parentDirection: 'neutral',
       activeParentP1: null,
       activeParentP2: null,
@@ -846,9 +850,11 @@ export function evaluateTimeframeStructure(
     const bCandle = closedCandles[bIdx];
     const qBounds = computeStructureBoxBounds(qCandle, 'QML', dir, settings);
     const bBounds = computeStructureBoxBounds(bCandle, 'BRK', dir, settings);
+    const ordinaryBreakerBounds = { bottom: bBounds.bottom, top: bBounds.top };
     const priorBodies = closedCandles.slice(Math.max(0, bIdx - 20), bIdx);
     const averageBody = priorBodies.reduce((sum, bar) => sum + Math.abs(bar.close - bar.open), 0) / 20;
-    const narrowBreaker = priorBodies.length === 20 && averageBody > 0 &&
+    const narrowBreaker = settings.oversizedZoneOverride !== false &&
+      priorBodies.length === 20 && averageBody > 0 &&
       Math.abs(bCandle.close - bCandle.open) >= 2 * averageBody &&
       (dir === 'bullish' ? bCandle.close < bCandle.open : bCandle.close > bCandle.open);
     if (narrowBreaker) {
@@ -883,6 +889,16 @@ export function evaluateTimeframeStructure(
       ],
     });
 
+    const breakerRule: RuleAttribution = narrowBreaker
+      ? {
+          ruleId: rule.ruleId,
+          lecture: `${rule.lecture} · Study preset (2× 20-bar avg body)`,
+          summary: `Close-to-wick oversized Breaker override (optional 2× 20-bar research assumption; ordinary open-to-wick bounds ${ordinaryBreakerBounds.bottom.toFixed(2)}–${ordinaryBreakerBounds.top.toFixed(2)}).`,
+          kind: 'study-setting',
+          grade: 'Study',
+        }
+      : rule;
+
     boxes.push({
       id: `${idPrefix}:${scope}:BRK:${dir}:${bCandle.openTime}:${revealAtClose}`,
       feed,
@@ -899,10 +915,11 @@ export function evaluateTimeframeStructure(
       revealIdx,
       top: bBounds.top,
       bottom: bBounds.bottom,
+      ...(narrowBreaker ? { ordinaryBounds: ordinaryBreakerBounds, oversizedOverrideApplied: true } : {}),
       endTime: null,
       endIdx: null,
       status: 'active',
-      rule,
+      rule: breakerRule,
       evidence: [
         toEvidence(`${bLabel} Breaker Source Candle${narrowBreaker ? ' · oversized body, close-to-wick (study preset)' : ''}`, bCandle),
         toEvidence('1-2 Formation Confirm Close', bosCandle),
@@ -2033,8 +2050,8 @@ export function evaluateTimeframeStructure(
           kind: 'MSS',
           sequenceId: prevSeqId + 1,
           sourceSequenceId: prevSeqId,
-          fibOriginIdx: p3Idx ?? (p2ConfirmIdx != null && p2ConfirmIdx < mssFirstCloseIdx
-            ? findExtremeIndex(closedCandles, p2ConfirmIdx, mssFirstCloseIdx - 1, isBull ? 'high' : 'low', settings)
+          fibOriginIdx: p3Idx ?? (p2ConfirmIdx != null
+            ? findExtremeIndex(closedCandles, Math.min(p2ConfirmIdx, mssFirstCloseIdx), mssFirstCloseIdx, isBull ? 'high' : 'low', settings)
             : undefined),
           fibOriginDeveloping: p3Idx == null,
           scope: 'parent',
@@ -2076,10 +2093,12 @@ export function evaluateTimeframeStructure(
               ? prior20.reduce((sum, b) => sum + Math.abs(b.close - b.open), 0) / prior20.length
               : 0;
             const p3Body = Math.abs(p3C.close - p3C.open);
-            const bigCandle = prior20.length > 0 && avgBody > 0 && p3Body >= 2 * avgBody;
+            const bigCandle = settings.oversizedZoneOverride !== false && prior20.length > 0 && avgBody > 0 && p3Body >= 2 * avgBody;
             const isTop = preMssP3.direction === 'bullish';
             const bodyRef = bigCandle ? p3C.close : p3C.open;
             const wickRef = isTop ? getEffectiveHigh(p3C, settings) : getEffectiveLow(p3C, settings);
+            const ordinaryBottom = Math.min(p3C.open, wickRef);
+            const ordinaryTop = Math.max(p3C.open, wickRef);
             const dzBottom = Math.min(bodyRef, wickRef);
             const dzTop = Math.max(bodyRef, wickRef);
             courseDoubleReturns.push({
@@ -2094,17 +2113,27 @@ export function evaluateTimeframeStructure(
               revealIdx: i,
               top: dzTop,
               bottom: dzBottom,
+              ...(bigCandle ? { ordinaryBounds: { bottom: ordinaryBottom, top: ordinaryTop } } : {}),
               bigCandleApplied: bigCandle,
               endTime: null,
               endIdx: null,
               status: 'active',
-              rule: makeRule(
-                'L04-DBL-RETURN',
-                bigCandle ? 'Lecture 04 (14:29) / L06-L08 Big Candle' : 'Lecture 04 (14:29–22:29)',
-                `${isTop ? 'Double Top' : 'Double Bottom'} return zone (${bigCandle ? 'big candle: close → wick' : 'open → wick'}) revealed at MSS.`,
-                'teacher-rule',
-                codebookRules,
-              ),
+              rule: bigCandle
+                ? makeRule(
+                    'L04-DBL-RETURN',
+                    'Lecture 04 (14:29) · Study preset (2× 20-bar avg body)',
+                    `${isTop ? 'Double Top' : 'Double Bottom'} return zone using close → wick override (optional 2× 20-bar research assumption; ordinary open → wick ${ordinaryBottom.toFixed(2)}–${ordinaryTop.toFixed(2)}).`,
+                    'study-setting',
+                    codebookRules,
+                    'Study',
+                  )
+                : makeRule(
+                    'L04-DBL-RETURN',
+                    'Lecture 04 (14:29–22:29)',
+                    `${isTop ? 'Double Top' : 'Double Bottom'} return zone (open → wick) revealed at MSS.`,
+                    'teacher-rule',
+                    codebookRules,
+                  ),
               evidence: [
                 toEvidence(isTop ? 'P3 Top Candle' : 'P3 Bottom Candle', p3C),
                 toEvidence('MSS Confirm Close', curr),
@@ -2153,33 +2182,41 @@ export function evaluateTimeframeStructure(
         return true;
       }
 
-      // Closed back inside on the 2nd candle -> Failed MSS!
-      events.push({
-        id: `${idPrefix}:parent:FMSS:${direction}:${closedCandles[p2Idx].openTime}:${curr.openTime}`,
-        kind: 'FAILED_MSS',
-        scope: 'parent',
-        sourceTf: timeframe,
-        direction,
-        label: 'Failed MSS',
-        price: rawP2,
+      // Closed strictly back inside on the 2nd candle -> Failed MSS!
+      // Exact equality (curr.close === rawP2 when equalBoundaryCounts=false) is neutral: neither MSS nor Failed MSS.
+      const closedBackInside = isBull ? curr.close > rawP2 : curr.close < rawP2;
+      if (!eq && curr.close === rawP2) {
+        mssFirstCloseIdx = null;
+        return false;
+      }
+      if (closedBackInside || eq) {
+        events.push({
+          id: `${idPrefix}:parent:FMSS:${direction}:${closedCandles[p2Idx].openTime}:${curr.openTime}`,
+          kind: 'FAILED_MSS',
+          scope: 'parent',
+          sourceTf: timeframe,
+          direction,
+          label: 'Failed MSS',
+          price: rawP2,
           markedReferencePrice: p2Price,
           referenceTime: closedCandles[p2Idx].openTime,
-        time: curr.openTime,
-        candleIdx: i,
-        firstCloseTime: closedCandles[mssFirstCloseIdx].openTime,
-        rule: makeRule(
-          'L04-FAILED-MSS',
-          'Lecture 04 / L10',
-          'Single close beyond protected P2 followed by a close back inside — Failed MSS (no 2nd close).',
-          'teacher-rule',
-          codebookRules,
-        ),
-        evidence: [
-          toEvidence('Protected P2', closedCandles[p2Idx]),
-          toEvidence('1st Close Beyond P2', closedCandles[mssFirstCloseIdx]),
-          toEvidence('Back Inside Close', curr),
-        ],
-      });
+          time: curr.openTime,
+          candleIdx: i,
+          firstCloseTime: closedCandles[mssFirstCloseIdx].openTime,
+          rule: makeRule(
+            'L04-FAILED-MSS',
+            'Lecture 04 / L10',
+            'Single close beyond protected P2 followed by a close back inside — Failed MSS (no 2nd close).',
+            'teacher-rule',
+            codebookRules,
+          ),
+          evidence: [
+            toEvidence('Protected P2', closedCandles[p2Idx]),
+            toEvidence('1st Close Beyond P2', closedCandles[mssFirstCloseIdx]),
+            toEvidence('Back Inside Close', curr),
+          ],
+        });
+      }
       mssFirstCloseIdx = null;
       return false;
     };
@@ -2772,6 +2809,76 @@ export function evaluateTimeframeStructure(
   const aePoints = points.filter((p) => p.scope === 'local').length;
   const handoffs = events.filter((e) => e.kind === 'HANDOFF').length;
 
+  // Causal 3-candle Fair Value Gap (FVG) extraction:
+  // Requires 3 closed candles, matching middle-candle direction, strict outer-wick separation,
+  // and post-3rd-candle-close reveal & lifecycle tracking (active | tested | historical).
+  for (let i = 2; i < closedCandles.length; i += 1) {
+    const left = closedCandles[i - 2];
+    const middle = closedCandles[i - 1];
+    const right = closedCandles[i];
+    if (!left.isClosed || !middle.isClosed || !right.isClosed) continue;
+    const isUp = middle.close > middle.open && left.high < right.low;
+    const isDown = middle.close < middle.open && left.low > right.high;
+    if (!isUp && !isDown) continue;
+    const bottom = isUp ? left.high : right.high;
+    const top = isUp ? right.low : left.low;
+    if (!(bottom < top)) continue;
+
+    const dir: StructureDirection = isUp ? 'bullish' : 'bearish';
+    const revealTime = getCloseBoundaryTime(right);
+    const fvg: FvgZone = {
+      id: `${idPrefix}:FVG:${dir}:${right.openTime}`,
+      sourceTf: timeframe,
+      direction: dir,
+      top,
+      bottom,
+      startTime: left.openTime,
+      leftCandleTime: left.openTime,
+      middleCandleTime: middle.openTime,
+      rightCandleTime: right.openTime,
+      revealTime,
+      revealIdx: i,
+      endTime: null,
+      endIdx: null,
+      status: 'active',
+      rule: makeRule(
+        'L07-FVG',
+        'Lecture 07 / L08',
+        `3-candle ${dir} Fair Value Gap confirmed on closed 3rd candle (${left.openTime} → ${right.openTime}) with outer-wick separation.`,
+        'teacher-rule',
+        codebookRules,
+      ),
+      evidence: [
+        toEvidence('FVG Left Candle (1/3)', left),
+        toEvidence('FVG Displacement Middle (2/3)', middle),
+        toEvidence('FVG Confirming Right Candle (3/3)', right),
+      ],
+    };
+
+    for (let j = i + 1; j < closedCandles.length; j += 1) {
+      const bar = closedCandles[j];
+      if (!bar.isClosed) continue;
+      if (fvg.status === 'active' && bar.low <= top && bar.high >= bottom) {
+        fvg.status = 'tested';
+        fvg.touchedAt = getCloseBoundaryTime(bar);
+      }
+      const fullyMitigated = isUp ? bar.low <= bottom : bar.high >= top;
+      if (fullyMitigated) {
+        const closedPast = isUp ? bar.close < bottom : bar.close > top;
+        fvg.status = 'historical';
+        fvg.endTime = bar.openTime;
+        fvg.endIdx = j;
+        fvg.invalidatedAt = getCloseBoundaryTime(bar);
+        fvg.invalidationCandle = toEvidence('Mitigating Candle', bar);
+        fvg.invalidationReason = closedPast
+          ? `Closed strictly beyond FVG far edge (${isUp ? bottom.toFixed(2) : top.toFixed(2)})`
+          : `Mitigated through FVG far boundary (${isUp ? bottom.toFixed(2) : top.toFixed(2)})`;
+        break;
+      }
+    }
+    fvgs.push(fvg);
+  }
+
   return {
     feed,
     instrument,
@@ -2781,6 +2888,7 @@ export function evaluateTimeframeStructure(
     closedCandleCount: closedCandles.length,
     autoFibs: buildAutoFibs(closedCandles, points, events, timeframe, boxes),
     courseDoubleReturns,
+    fvgs,
     parentDirection: confirmedParentPoints > 0 ? direction : 'neutral',
     activeParentP1: p1Price,
     activeParentP2: p2Price,

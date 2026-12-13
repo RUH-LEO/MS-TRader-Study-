@@ -385,7 +385,7 @@ export function LiveMarkingPanel({
       typeof document === 'undefined' || document.documentElement.classList.contains('dark');
     const themeCanvas = isDarkTheme ? MIDNIGHT_NAVY_CANVAS : WARM_PEARL_CANVAS;
     if (isFreshUserPanel) {
-      return { ...applyDisplayModeToAppearance('core-structure', DEFAULT_APPEARANCE), ...themeCanvas };
+      return { ...applyDisplayModeToAppearance('teacher-marking', DEFAULT_APPEARANCE), ...themeCanvas };
     }
     return readPanelPreference(panel.index,'appearance',{ ...DEFAULT_APPEARANCE, ...themeCanvas });
   });
@@ -436,7 +436,7 @@ export function LiveMarkingPanel({
     readPanelPreference(panel.index,'rules',DEFAULT_LIVE_STUDY_SETTINGS));
   const [overlays, setOverlays] = useState<LiveOverlayVisibility>(()=>{
     if (isFreshUserPanel) {
-      return getCoreStructureOverlays(DEFAULT_CROSS_TF_OVERLAY_SOURCES);
+      return applyDisplayModeToOverlays('teacher-marking', getCoreStructureOverlays(DEFAULT_CROSS_TF_OVERLAY_SOURCES));
     }
     return readPanelPreference(panel.index,'overlays',DEFAULT_OVERLAY_VISIBILITY);
   });
@@ -560,6 +560,24 @@ export function LiveMarkingPanel({
     alertBaselineCoinTfRef.current = '';
     seenLiveAlertIdsRef.current = new Set();
   }, [selectedCoin, selectedTimeframe, panel.index]);
+  useEffect(() => {
+    if (!replayActive || !selectedMark || !replayCutoffMs) return;
+    const itemTime =
+      selectedMark.kind === 'point'
+        ? (selectedMark.item.confirmTime ?? selectedMark.item.extremeTime)
+        : selectedMark.kind === 'box' || selectedMark.kind === 'doubleReturn'
+          ? (selectedMark.item.revealTime ?? selectedMark.item.sourceCandleTime)
+          : selectedMark.kind === 'fvg'
+            ? (selectedMark.item.revealTime ?? selectedMark.item.startTime)
+            : selectedMark.kind === 'event'
+            ? (selectedMark.item.confirmationTime ?? selectedMark.item.time)
+            : selectedMark.kind === 'mother'
+              ? (selectedMark.item.decisionCandleTime ?? selectedMark.item.openTime)
+              : (selectedMark.item.triggerConfirmedAt ?? selectedMark.item.time);
+    if (itemTime > replayCutoffMs + 1) {
+      setSelectedMark(null);
+    }
+  }, [replayActive, replayCutoffMs, selectedMark]);
   useEffect(()=>{ if(!replayActive || (panel.linkedReplay && !panel.selected)) setReplayPlaying(false); },[replayActive,panel.linkedReplay,panel.selected]);
 
   const updateSeriesCandles = useCallback(
@@ -1379,11 +1397,15 @@ export function LiveMarkingPanel({
             <>
               {freshPlan ? (
                 <>
-                  {freshPlan.lifecycleState === 'waiting-next-open' ? 'Waiting Next Open' : 'Current · Active'}
+                  {freshPlan.lifecycleState === 'waiting-next-open'
+                    ? 'Waiting Next Open'
+                    : freshPlan.planStatus === 'watch'
+                      ? 'Current · Watch'
+                      : 'Current · Active'}
                   {' · '}
                   {resolveSignalApprovalStatus(freshPlan) === 'provisional' ? 'Provisional' : resolveSignalApprovalStatus(freshPlan)}
                   {' · '}
-                  {freshPlan.model} {freshPlan.direction.toUpperCase()} · {freshPlan.lifecycleReason ?? freshPlan.planReason}
+                  {freshPlan.model} {freshPlan.direction.toUpperCase()} · {(freshPlan.lifecycleReason ?? freshPlan.planReason ?? '').replace(/^Provisional\s*·\s*/i, '')}
                   {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
                   {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
                   {eligibleStudyPlanLines(freshPlan).length > 0 && ' · '}

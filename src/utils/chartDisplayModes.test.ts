@@ -40,9 +40,9 @@ const SAMPLE_RULE: StudyRule = {
   approvedForCodebook: true,
 };
 
-test('New users default to core-structure mode with projection off and clean minimal layers', () => {
-  assert.equal(resolveInitialDisplayMode(null, false), 'core-structure');
-  assert.equal(resolveInitialDisplayMode(undefined, false), 'core-structure');
+test('New users default to teacher-marking mode with projection off and structured teaching layers', () => {
+  assert.equal(resolveInitialDisplayMode(null, false), 'teacher-marking');
+  assert.equal(resolveInitialDisplayMode(undefined, false), 'teacher-marking');
 
   const coreOverlays = getCoreStructureOverlays(['1h', '4h']);
   assert.equal(coreOverlays.step2CheckMode, false);
@@ -56,10 +56,21 @@ test('New users default to core-structure mode with projection off and clean min
   assert.equal(coreOverlays.showSignals, false);
   assert.equal(coreOverlays.showFibs, false);
 
-  const coreAppearance = applyDisplayModeToAppearance('core-structure', DEFAULT_APPEARANCE);
-  assert.equal(coreAppearance.layers.fvg.visible, false);
-  assert.equal(coreAppearance.layers.doubleReturn.visible, false);
-  assert.equal(coreAppearance.layers.parent.visible, true);
+  const teacherOverlays = applyDisplayModeToOverlays('teacher-marking', coreOverlays);
+  assert.equal(teacherOverlays.showParent123, true);
+  assert.equal(teacherOverlays.showLocalAE, true);
+  assert.equal(teacherOverlays.showQmlBoxes, true);
+  assert.equal(teacherOverlays.showBreakerBoxes, true);
+  assert.equal(teacherOverlays.showMotherCandles, true);
+  assert.equal(teacherOverlays.showCrossTfOverlays, true);
+  assert.equal(teacherOverlays.showHistoricalBoxes, false);
+  assert.equal(teacherOverlays.showSignals, false);
+  assert.equal(teacherOverlays.showFibs, false);
+
+  const teacherAppearance = applyDisplayModeToAppearance('teacher-marking', DEFAULT_APPEARANCE);
+  assert.equal(teacherAppearance.layers.fvg.visible, false);
+  assert.equal(teacherAppearance.layers.doubleReturn.visible, true);
+  assert.equal(teacherAppearance.layers.parent.visible, true);
 });
 
 test('Returning users with legacy saved overlays keep full-research mode and do not lose explicit display mode', () => {
@@ -186,6 +197,40 @@ test('classifyMarkForInspector separates CONFIRMED, DRAFT, and UNRESOLVED and om
   assert.equal(classifiedSig.groundedLectureRef, null);
   assert.ok(classifiedSig.incompleteConditions.some((c) => c.includes('Provisional')));
   assert.ok(classifiedSig.incompleteConditions.some((c) => c.includes('TP2 pending')));
+
+  const classifiedFvg = classifyMarkForInspector(
+    {
+      kind: 'fvg',
+      item: {
+        id: 'fvg-1h-1',
+        sourceTf: '1h',
+        direction: 'bullish',
+        top: 50500,
+        bottom: 50100,
+        startTime: 1_700_000_000_000,
+        leftCandleTime: 1_700_000_000_000,
+        middleCandleTime: 1_700_003_600_000,
+        rightCandleTime: 1_700_007_200_000,
+        revealTime: 1_700_010_800_000,
+        revealIdx: 5,
+        endTime: null,
+        endIdx: null,
+        status: 'tested',
+        touchedAt: 1_700_014_400_000,
+        rule: {
+          ruleId: 'L03-R01',
+          lecture: 'L03',
+          summary: 'Outer-wick FVG confirmed on 3rd candle close',
+          kind: 'teacher-rule',
+        },
+        evidence: [],
+      },
+    },
+    [SAMPLE_RULE],
+  );
+  assert.equal(classifiedFvg.evidenceBadge, 'CONFIRMED');
+  assert.equal(classifiedFvg.validityStatus, 'Active · tested');
+  assert.match(classifiedFvg.exactBounds, /50,100\.00 – 50,500\.00/);
 });
 
 test('Hypothetical projection bars remain strictly isolated from structureEngine and signal evaluation', () => {

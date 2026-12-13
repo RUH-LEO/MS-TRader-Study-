@@ -175,6 +175,8 @@ export interface StructureBoxZone {
   revealIdx: number;
   top: number;
   bottom: number;
+  ordinaryBounds?: { bottom: number; top: number };
+  oversizedOverrideApplied?: boolean;
   endTime: number | null;
   endIdx: number | null;
   status: 'active' | 'tested' | 'historical';
@@ -198,7 +200,31 @@ export interface DoubleReturnZone {
   revealIdx: number;
   top: number;
   bottom: number;
+  ordinaryBounds?: { bottom: number; top: number };
   bigCandleApplied: boolean;
+  endTime: number | null;
+  endIdx: number | null;
+  status: 'active' | 'tested' | 'historical';
+  touchedAt?: number;
+  invalidatedAt?: number;
+  invalidationReason?: string;
+  invalidationCandle?: CandleEvidence;
+  rule: RuleAttribution;
+  evidence: CandleEvidence[];
+}
+
+export interface FvgZone {
+  id: string;
+  sourceTf: LiveTimeframe;
+  direction: StructureDirection;
+  top: number;
+  bottom: number;
+  startTime: number;
+  leftCandleTime: number;
+  middleCandleTime: number;
+  rightCandleTime: number;
+  revealTime: number;
+  revealIdx: number;
   endTime: number | null;
   endIdx: number | null;
   status: 'active' | 'tested' | 'historical';
@@ -285,6 +311,7 @@ export interface AutoFib {
 export interface TimeframeStructureResult {
   autoFibs?: AutoFib[];
   courseDoubleReturns?: DoubleReturnZone[];
+  fvgs?: FvgZone[];
   feed?: string;
   instrument?: string;
   timeBasis?: TimeBasis;
@@ -391,6 +418,7 @@ export type WhyMarkTarget =
   | { kind: 'point'; item: StructurePointMark }
   | { kind: 'box'; item: StructureBoxZone }
   | { kind: 'doubleReturn'; item: DoubleReturnZone }
+  | { kind: 'fvg'; item: FvgZone }
   | { kind: 'event'; item: StructureEventMark }
   | { kind: 'signal'; item: StudyTradeSignal }
   | { kind: 'mother'; item: MotherCandleBox };
@@ -425,6 +453,8 @@ export interface LiveStudySettings {
   doubleTopTwoWickDetector?: boolean;
   /** OQ (Unresolved): Cancel HTF bias on 1 vs 2 H4 closes */
   htfCancelCloses: 1 | 2;
+  /** Optional 2x 20-bar average-body close-to-wick zone narrowing heuristic (research assumption, not stated teacher rule) */
+  oversizedZoneOverride?: boolean;
   /** L18: News filter window toggle (user setting) */
   newsFilterEnabled: boolean;
   newsCooldownMinutes: number;

@@ -860,6 +860,18 @@ export function LiveCandlestickChart({
           `${dz.rule.ruleId} · ${dz.bigCandleApplied ? 'close → wick' : 'open → wick'}`,
         ],
       });
+    } else if (hit?.target?.kind === 'fvg') {
+      const fvg = hit.target.item;
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `${fvg.sourceTf} · ${fvg.direction === 'bullish' ? 'Bullish' : 'Bearish'} FVG · ${fvg.status}`,
+          formatFullTimestamp(fvg.middleCandleTime, settings.showUtcTimestamps),
+          `${formatPriceSmart(fvg.bottom)} – ${formatPriceSmart(fvg.top)}`,
+          `${fvg.rule.ruleId} · confirmed ${formatFullTimestamp(fvg.revealTime, settings.showUtcTimestamps)}`,
+        ],
+      });
     } else if (hit?.target?.kind === 'mother') {
       const mc = hit.target.item;
       const isRedMother = mc.direction === 'bullish';

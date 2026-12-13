@@ -726,7 +726,9 @@ export function evaluateSbtStudySignals(params: {
     let ftr: LiveCandle | undefined;
     let gap: PriceArea | undefined;
     let gapStart: LiveCandle | undefined;
-    let orderBlock: LiveCandle | undefined;
+    let gapConfirm: LiveCandle | undefined;
+    let orderBlockBounds: PriceArea | undefined;
+    let orderBlockCandles: LiveCandle[] = [];
     for (let k = box.sourceCandleIdx; k <= box.revealIdx; k++) {
       const c = candles[k];
       const opposite = bullish ? c.close < c.open : c.close > c.open;
@@ -737,11 +739,27 @@ export function evaluateSbtStudySignals(params: {
       if (bullish ? middle.close <= middle.open : middle.close >= middle.open) continue;
       const candidate = bullish ? {bottom:left.high, top:c.low} : {bottom:c.high, top:left.low};
       if (candidate.bottom >= candidate.top) continue;
-      if (inside(candidate, box)) { gap = candidate; gapStart = left; }
-      // A displaced opposite candle and adjacent three-candle imbalance locate a
-      // provisional OB. The course-specific CISD qualification remains on the card.
-      if ((bullish ? left.close < left.open && c.close > left.open : left.close > left.open && c.close < left.open) &&
-          touches(left, box)) orderBlock = left;
+      if (inside(candidate, box)) { gap = candidate; gapStart = left; gapConfirm = c; }
+      // Detect single- or multi-candle contiguous opposite OB run prior to displacement leg
+      const isLeftOpp = bullish ? left.close < left.open : left.close > left.open;
+      if (isLeftOpp) {
+        let runStart = k - 2;
+        while (runStart > Math.max(0, box.sourceCandleIdx - 3)) {
+          const prevBar = candles[runStart - 1];
+          if (!(bullish ? prevBar.close < prevBar.open : prevBar.close > prevBar.open)) break;
+          runStart -= 1;
+        }
+        const obSlice = candles.slice(runStart, k - 1);
+        const obArea = {
+          bottom: Math.min(...obSlice.map((bar) => bar.low)),
+          top: Math.max(...obSlice.map((bar) => bar.high)),
+        };
+        const displacedThroughOb = bullish ? c.close > left.open : c.close < left.open;
+        if (displacedThroughOb && inside(obArea, box)) {
+          orderBlockBounds = obArea;
+          orderBlockCandles = obSlice;
+        }
+      }
     }
     const done = new Set<string>();
     for (let i = availableFrom; i < candles.length && i < opposingMssIdx && isZoneAvailable(box, i); i++) {
@@ -752,40 +770,62 @@ export function evaluateSbtStudySignals(params: {
         .sort((a,b) => bullish ? b.bottom - a.bottom : a.top - b.top)[0];
       const stop = stopBox ? (bullish ? stopBox.bottom : stopBox.top) : NaN;
       const targetBar = third?.confirmIdx != null && third.confirmIdx <= i ? candles[third.extremeIdx] : undefined;
-      const resolveBoxTarget = (entryPrice: number) => {
+      const resolveBoxTarget = (entryPrice: number, isProvisionalModel: boolean) => {
+        const suffix = isProvisionalModel ? ' (provisional ref)' : '';
         if (!targetBar || !third) {
           return { target: NaN, tpLabel: 'TP1 pending · P3 confirmation required', targetBarForEv: undefined };
         }
         const closeValid = bullish ? targetBar.close > entryPrice : targetBar.close < entryPrice;
         if (closeValid) {
-          return { target: targetBar.close, tpLabel: 'TP1 · P3 source candle close', targetBarForEv: targetBar };
+          return { target: targetBar.close, tpLabel: `TP1 · P3 source candle close${suffix}`, targetBarForEv: targetBar };
         }
         const extremeValid = bullish ? third.price > entryPrice : third.price < entryPrice;
         if (extremeValid) {
-          return { target: third.price, tpLabel: 'TP1 · P3 extreme price', targetBarForEv: targetBar };
+          return { target: third.price, tpLabel: `TP1 · P3 extreme price${suffix}`, targetBarForEv: targetBar };
         }
         return { target: NaN, tpLabel: 'TP1 pending · P3 extreme cleared before trigger', targetBarForEv: undefined };
       };
-      const touch = (model: StudyTradeSignal['model'], label: string, region: PriceArea, citation: string) => {
+      const touch = (
+        model: StudyTradeSignal['model'],
+        label: string,
+        region: PriceArea,
+        citation: string,
+        extraEvidence: CandleEvidence[] = [],
+      ) => {
         if (done.has(model) || !touches(c, region)) return;
         done.add(model);
         const entry = Math.min(region.top, Math.max(region.bottom, c.open));
-        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(entry);
-        const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
+        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(entry, model !== 'M1');
+        const evidence = [
+          toEv('Source zone', source),
+          ...extraEvidence,
+          ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : []),
+        ];
         add(model, label, direction, box.id, i, i, entry, region, stop, target, tpLabel, evidence, citation,
           'First closed touch of ' + box.scope + ' ' + box.kind + ' · ' + (model === 'M1' ? 'P2' : 'OB + FVG candidate'));
       };
       if (box.kind === 'BRK') touch('M1', 'Model 1 · Area 2 first touch', box, 'L06 16:35–23:40');
-      if (orderBlock) touch(box.kind === 'BRK' ? 'M4' : 'M5',
-        box.kind === 'BRK' ? 'Model 4 · OB and FVG at Area 2' : 'Model 5 · OB and FVG at Area 1',
-        {bottom:Math.max(box.bottom, orderBlock.low), top:Math.min(box.top, orderBlock.high)}, 'L12 10:33–19:55');
+      if (orderBlockBounds && gap && gapStart) {
+        const obFvgEv: CandleEvidence[] = [
+          ...orderBlockCandles.map((obBar, idx) => toEv(orderBlockCandles.length > 1 ? `Order Block (${idx + 1}/${orderBlockCandles.length})` : 'Order Block', obBar)),
+          toEv('FVG Origin (1/3)', gapStart),
+          ...(gapConfirm ? [toEv('FVG Confirm (3/3)', gapConfirm)] : []),
+        ];
+        touch(
+          box.kind === 'BRK' ? 'M4' : 'M5',
+          box.kind === 'BRK' ? 'Model 4 · OB and FVG at Area 2' : 'Model 5 · OB and FVG at Area 1',
+          { bottom: Math.max(box.bottom, orderBlockBounds.bottom), top: Math.min(box.top, orderBlockBounds.top) },
+          'L12 10:33–19:55',
+          obFvgEv,
+        );
+      }
       if (box.kind !== 'QML') continue;
       const rawNext = candles[i + 1];
       const next = rawNext && !(rawNext.isPartial && rawNext.hasGap) ? rawNext : undefined;
       const nextEntry = next ? next.open : NaN;
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
-        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close);
+        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close, true);
         const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
         add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, nextEntry, box, stop, target, tpLabel,
           [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
@@ -795,7 +835,7 @@ export function evaluateSbtStudySignals(params: {
         const overlap = {bottom:Math.max(box.bottom, gap.bottom), top:Math.min(box.top, gap.top)};
         if (touches(c,overlap) && (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)) {
           done.add('M3');
-          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close);
+          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close, true);
           const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
           add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,nextEntry,overlap,stop,target,tpLabel,
             [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53',
@@ -834,13 +874,22 @@ export function evaluateSbtStudySignals(params: {
         b.sourceCandleIdx !== point.extremeIdx && level >= b.bottom && level <= b.top);
       if (competing) continue;
       const sweep = isLong ? Math.min(c.low,priorBeyond ? prev.low : c.low) : Math.max(c.high,priorBeyond ? prev.high : c.high);
-      const candidates = primary.points.filter(p => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' &&
-        p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i);
       const rawWick = (p: typeof point) => {
         const ev = p.evidence.find(e => e.openTime === p.extremeTime);
         return ev ? (isLong ? ev.high : ev.low) : p.price;
       };
       const entryRef = next ? next.open : c.close;
+      const candidates = primary.points.filter(p => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' &&
+        p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i &&
+        // Must belong to same active structural cycle (no opposing parent MSS between P3 confirm and trigger)
+        !primary.events.some(e =>
+          e.scope === 'parent' && e.kind === 'MSS' && e.direction !== point.direction &&
+          e.candleIdx > p.confirmIdx! && e.candleIdx <= i,
+        ) &&
+        // Must remain unswept before trigger candle i
+        !candles.slice(p.confirmIdx + 1, i).some(bar =>
+          bar.isClosed && (isLong ? bar.high >= rawWick(p) : bar.low <= rawWick(p)),
+        ));
       const external = candidates.filter(p => isLong ? rawWick(p) > entryRef : rawWick(p) < entryRef)
         .sort((a,b) => b.extremeTime-a.extremeTime)[0];
       const nextEntry = next ? next.open : NaN;

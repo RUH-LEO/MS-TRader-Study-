@@ -3,7 +3,7 @@ import type {
 } from '../types/liveMarking';
 
 const retracementRatios = [0.236, 0.382, 0.5, 0.618, 0.786];
-const extensionRatios = [1.414, 1.618, 2];
+const extensionRatios = [1, 1.414, 1.618, 2];
 
 export function fibLevels(anchors: AutoFib['anchors'], ratios: readonly number[]) {
   if (anchors.length !== 2 && anchors.length !== 3) return [];

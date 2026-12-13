@@ -425,8 +425,22 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
   }
 
-  const freshZones = (s.structure?.boxes ?? []).filter(box => box.status !== 'historical');
-  for (const b of [...(s.structure?.boxes ?? [])].sort((a,b) => Number(a.status !== 'historical') - Number(b.status !== 'historical'))) {
+  const sortedBoxes = [...(s.structure?.boxes ?? [])].sort(
+    (a, b) => Number(a.status !== 'historical') - Number(b.status !== 'historical'),
+  );
+  const visibleHistoricalBoxes = sortedBoxes.filter(
+    (b) =>
+      b.status === 'historical' &&
+      overlays.showHistoricalBoxes &&
+      !check &&
+      plane('historical') &&
+      plane(b.kind === 'QML' ? 'qml' : 'breaker') &&
+      (b.kind === 'QML' ? overlays.showQmlBoxes : overlays.showBreakerBoxes) &&
+      b.sourceCandleTime <= last &&
+      (b.endTime === null || b.endTime >= first),
+  );
+  const recentHistoricalBoxIds = new Set(visibleHistoricalBoxes.slice(-2).map((b) => b.id));
+  for (const b of sortedBoxes) {
     const base = b.kind === 'QML' ? 'qml' : 'breaker',
       key = b.status === 'historical' ? 'historical' : base;
     if (
@@ -458,40 +472,59 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     ).length
       ? ' ★'
       : '';
-    addLabel({
-      id: b.id,
-      layer: key,
-      text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}`,
-      x: Math.min(width, x1 + 2),
-      y: y1,
-      status: b.status,
-      target,
-      up: b.direction === 'bullish',
-    });
+    if (b.status !== 'historical' || b.id === s.selectedId || recentHistoricalBoxIds.has(b.id)) {
+      addLabel({
+        id: b.id,
+        layer: key,
+        text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}`,
+        x: Math.min(width, x1 + 2),
+        y: y1,
+        status: b.status,
+        target,
+        up: b.direction === 'bullish',
+      });
+    }
   }
   if (!check) {
-    const drawZone = (key: 'fvg' | 'doubleReturn', id: string, text: string, start: number, stop: number, top: number, bottom: number) => {
-      const left = Math.max(0, (start + 0.5) * s.slot);
-      const end = appearance.zoneBars ? Math.min(stop, start + appearance.zoneBars) : stop;
-      const right = Math.min(width, (end + 1) * s.slot);
-      queue(key, () => borderBox(key, left, right, top, bottom));
-      addLabel({id, layer:key, text, x:left, y:priceToY(top)});
-    };
     if (plane('fvg')) {
-      for (let i = 2; i < s.candles.length; i++) {
-        const [left, middle, right] = s.candles.slice(i - 2, i + 1);
-        const up = middle.close > middle.open && left.high < right.low;
-        const down = middle.close < middle.open && left.low > right.high;
-        if (!right.isClosed || (!up && !down)) continue;
-        const top = up ? right.low : left.low;
-        const bottom = up ? left.high : right.high;
-        const direction = up ? 'bullish' : 'bearish';
-        const zone = freshZones.find(box => box.direction === direction &&
-          box.sourceCandleTime <= right.closeTime && box.top >= bottom && box.bottom <= top);
-        if (!zone) continue;
-        const filled = s.candles.findIndex((c, j) => j > i && c.isClosed && (up ? c.low <= bottom : c.high >= top));
-        if (filled >= 0) continue;
-        drawZone('fvg', 'fvg-' + right.openTime, up ? 'FVG ↑' : 'FVG ↓', i, filled < 0 ? s.candles.length : filled, top, bottom);
+      const fvgList = s.structure?.fvgs ?? [];
+      const recentHistFvgIds = new Set(
+        fvgList.filter((f) => f.status === 'historical').slice(-2).map((f) => f.id),
+      );
+      for (const fvg of fvgList) {
+        if (fvg.revealTime > last + 1) continue;
+        if (fvg.status === 'historical' && !overlays.showHistoricalBoxes) continue;
+        if (fvg.startTime > last || (fvg.endTime !== null && fvg.endTime < first)) continue;
+        const x1 = fvg.startTime < first ? 0 : timeToX(fvg.startTime);
+        const endRaw =
+          fvg.endTime == null || fvg.endTime > last
+            ? width
+            : Math.min(width, timeToX(fvg.endTime) + s.slot * 0.35);
+        const x2 =
+          appearance.zoneBars && fvg.startTime >= first
+            ? Math.min(endRaw, x1 + s.slot * appearance.zoneBars)
+            : endRaw;
+        const y1 = priceToY(fvg.top);
+        const y2 = priceToY(fvg.bottom);
+        const target: WhyMarkTarget = { kind: 'fvg', item: fvg };
+        queue('fvg', () => borderBox('fvg', x1, x2, fvg.top, fvg.bottom, fvg.direction));
+        hits.push({ id: fvg.id, x1, x2, y1, y2, priority: 2, target });
+        if (
+          fvg.status !== 'historical' ||
+          s.selectedId === fvg.id ||
+          recentHistFvgIds.has(fvg.id)
+        ) {
+          addLabel({
+            id: fvg.id,
+            layer: 'fvg',
+            text: `FVG ${fvg.direction === 'bullish' ? '↑' : '↓'}${fvg.status === 'tested' ? ' · tested' : fvg.status === 'historical' ? ' · historical' : ''}`,
+            x: Math.min(width, x1 + 2),
+            y: y1,
+            status: fvg.status,
+            target,
+            up: fvg.direction === 'bullish',
+          });
+        }
       }
     }
     if (plane('doubleReturn')) {
@@ -518,8 +551,18 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       }
     }
   }
-  for (const mc of s.structure?.motherCandles ?? []) {
-    if (mc.status === 'cancelled' || check || !overlays.showMotherCandles || !plane('mother')) continue;
+  const visibleMothers = (s.structure?.motherCandles ?? []).filter((mc) => {
+    if (mc.status === 'cancelled' || check || !overlays.showMotherCandles || !plane('mother')) return false;
+    const resolutionBar = mc.evidence.at(-1);
+    const endOpenTime = mc.decisionCandleTime ?? resolutionBar?.openTime ?? s.candles[s.candles.length - 1].openTime;
+    return mc.openTime <= last && endOpenTime >= first;
+  });
+  const labelMotherIds = new Set<string>([
+    ...visibleMothers.filter((m) => m.status === 'active' || m.id === s.selectedId).map((m) => m.id),
+    ...visibleMothers.filter((m) => m.status === 'qualified').slice(-2).map((m) => m.id),
+    ...visibleMothers.filter((m) => m.status === 'unresolved').slice(-3).map((m) => m.id),
+  ]);
+  for (const mc of visibleMothers) {
     const isRedMother = mc.direction === 'bullish';
     const farPrice = isRedMother ? mc.lowPrice : mc.highPrice;
     const tipPrice = isRedMother ? mc.highPrice : mc.lowPrice;
@@ -527,7 +570,6 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const bandBottom = Math.min(mc.openPrice, farPrice);
     const resolutionBar = mc.evidence.at(-1);
     const endOpenTime = mc.decisionCandleTime ?? resolutionBar?.openTime ?? s.candles[s.candles.length - 1].openTime;
-    if (mc.openTime > last || endOpenTime < first) continue;
 
     const motherX = timeToX(mc.openTime);
     const xLeft = mc.openTime < first ? 0 : motherX;
@@ -628,25 +670,27 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       });
     }
 
-    const mcBadgeText =
-      mc.status === 'qualified'
-        ? 'MC · QUAL'
-        : mc.status === 'unresolved'
-          ? `MC · UNRES${mc.unresolvedSubcase ? ` (${mc.unresolvedSubcase})` : ''}`
-          : mc.formingNote?.startsWith('Conditional')
-            ? 'MC · COND'
-            : 'MC · PEND';
-    addLabel({
-      id: mc.id,
-      layer: 'mother',
-      text: mcBadgeText,
-      x: visibleTime(mc.openTime) ? motherX : xLeft + 6,
-      y: priceToY(isRedMother ? bandTop : bandBottom),
-      high: isRedMother,
-      color: strokeColor,
-      target,
-      status: mc.status === 'active' ? 'developing' : mc.status,
-    });
+    if (labelMotherIds.has(mc.id)) {
+      const mcBadgeText =
+        mc.status === 'qualified'
+          ? 'MC · QUAL'
+          : mc.status === 'unresolved'
+            ? `MC · UNRES${mc.unresolvedSubcase ? ` (${mc.unresolvedSubcase})` : ''}`
+            : mc.formingNote?.startsWith('Conditional')
+              ? 'MC · COND'
+              : 'MC · PEND';
+      addLabel({
+        id: mc.id,
+        layer: 'mother',
+        text: mcBadgeText,
+        x: visibleTime(mc.openTime) ? motherX : xLeft + 6,
+        y: priceToY(isRedMother ? bandTop : bandBottom),
+        high: isRedMother,
+        color: strokeColor,
+        target,
+        status: mc.status === 'active' ? 'developing' : mc.status,
+      });
+    }
   }
   for (const e of s.structure?.events ?? []) {
     if (check || !visibleTime(e.time)) continue;
@@ -799,12 +843,22 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       } else if (!visibleTime(item.time)) continue;
       const y = priceToY(item.price ?? item.top ?? NaN);
       if (!Number.isFinite(y) || y < 0 || y > height) continue;
-      const group = Math.floor(y / 27).toString();
+      const group = Math.floor(y / 84).toString();
       const items = clusters.get(group) ?? [];
       items.push(item);
       clusters.set(group, items);
     }
-    for (const [id, items] of clusters) {
+    const rankedClusters = [...clusters.entries()]
+      .sort((a, b) => {
+        const aActive = a[1].some((it) => it.status !== 'historical') ? 1 : 0;
+        const bActive = b[1].some((it) => it.status !== 'historical') ? 1 : 0;
+        if (bActive !== aActive) return bActive - aActive;
+        const aMax = Math.max(...a[1].map((it) => it.time));
+        const bMax = Math.max(...b[1].map((it) => it.time));
+        return bMax - aMax;
+      })
+      .slice(0, 3);
+    for (const [id, items] of rankedClusters) {
       const item = items[items.length - 1];
       addLabel({
         id: 'imports-' + id,
@@ -820,14 +874,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
   }
 
-  if (!check && overlays.showFibs && appearance.layers.fib.visible) {
+  if (!check && overlays.showFibs) {
     const st = appearance.layers.fib;
-    for (const fib of currentFibs) {
+    let paintedFibs = 0;
+    for (const fib of appearance.layers.fib.visible ? currentFibs : []) {
       const anchors = fib.anchors;
       if (!anchors.length) continue;
       const start = Math.max(0, timeToX(Math.max(first, Math.min(...anchors.map((a) => a.time))))),
         end = appearance.fibExtend ? width : timeToX(anchors[anchors.length - 1].time);
       if (end <= start || (!appearance.fibExtend && anchors[anchors.length - 1].time < first)) continue;
+      paintedFibs += 1;
       const endpoints = fibLevels(anchors, anchors.length === 3 ? [1] : [0, 1]).filter(
         (x) => !fib.levels.some((l) => l.ratio === x.ratio),
       );
@@ -897,15 +953,25 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         status: fib.status,
       });
     }
-    if (!currentFibs.length) {
+    if (!paintedFibs) {
+      const fibDisabledInLayers = !appearance.layers.fib.visible || !appearance.layers.fib.sources.includes(s.timeframe);
+      const noFibKinds = (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).length === 0;
+      const hasFilteredAnchors = s.structure?.autoFibs?.some((fib) => fib.triggerTime <= last + 1) ?? false;
+      const reason = fibDisabledInLayers
+        ? `Auto Fib · enable Fib layer & ${s.timeframe} source in Layers`
+        : noFibKinds
+          ? 'Auto Fib · select FIB-02 / FIB-03 / FIB-06 in Layers'
+          : hasFilteredAnchors
+            ? (currentFibs.length > 0 && !appearance.fibExtend
+                ? 'Auto Fib · anchors are left of viewport (enable Extend Fibs)'
+                : 'Auto Fib · anchors filtered out or outside visible range')
+            : 'Auto Fib · waiting for confirmed 3·1 roll, MSS, or A–E handoff anchors';
       queue('fib', () => {
         ctx.save();
         ctx.font = '11px ui-monospace, monospace';
         ctx.fillStyle = st.textColor;
         ctx.textAlign = 'left';
-        ctx.fillText((s.structure?.autoFibs?.some(fib => fib.triggerTime <= last + 1) ?? false)
-          ? 'Auto Fib · no current anchors match this view and Fib filters'
-          : 'Auto Fib · waiting for a qualifying structure and anchors', 8, height - 8);
+        ctx.fillText(reason, 8, height - 8);
         ctx.restore();
       });
     }
@@ -933,13 +999,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const up = sig.direction === 'long';
       const statusSuffix = sig.lifecycleState === 'waiting-next-open'
         ? 'WAITING NEXT OPEN'
-        : sig.planStatus
-          ? sig.planStatus.toUpperCase()
-          : '';
+        : sig.planStatus === 'watch'
+          ? 'WATCH · Provisional'
+          : sig.planStatus
+            ? sig.planStatus.toUpperCase()
+            : '';
       addLabel({
         id: sig.id,
         layer: 'signals',
-        text: `[${sig.timeframe}] ${sig.model} ${up ? 'BUY' : 'SELL'}${statusSuffix ? ' · ' + statusSuffix : ''}`,
+        text: `[${sig.timeframe}] ${sig.model} ${up ? 'LONG' : 'SHORT'}${statusSuffix ? ' · ' + statusSuffix : ''}`,
         x: sig.lifecycleState === 'waiting-next-open' ? Math.min(width - 4, timeToX(s.candles.at(-1)!.openTime) + s.slot * 0.5) : timeToX(sig.time),
         y: priceToY(candle ? (up ? candle.low : candle.high) : sig.entryPrice),
         high: !up,
