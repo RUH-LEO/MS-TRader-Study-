@@ -177,7 +177,7 @@ export function StillFrameMarker({
           {renderPins(
             userMarks,
             'Y',
-            'bg-teal text-white ring-2 ring-[#f6f2ea]',
+            'bg-teal text-accent-fg ring-2 ring-[#f6f2ea]',
           )}
 
           {/* Bot & teacher coordinate markers if present post-submit */}

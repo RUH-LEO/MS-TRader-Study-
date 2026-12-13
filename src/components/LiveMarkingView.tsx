@@ -27,6 +27,7 @@ import {
   type FeedConnectionStatus,
   type LiveCandle,
   type LiveChartSettings,
+  type LiveDisplayMode,
   type LiveOverlayVisibility,
   type LiveStudySettings,
   type LiveTimeframe,
@@ -38,7 +39,7 @@ import {
   type TimeframeStructureResult,
   type WhyMarkTarget,
 } from '../types/liveMarking';
-import type { StudyDeskState } from '../types/study';
+import type { StudyDeskState, StudyRule } from '../types/study';
 import {
   clearCachedCandlesForCoin,
   loadCachedCandlesFromIndexedDb,
@@ -62,7 +63,15 @@ import {
   selectFreshStudyPlan,
   selectContextAreas,
   studyPlanContext,
+  type Model6HtfContext,
 } from '../utils/signalsAndOverlays';
+import {
+  DISPLAY_MODE_CONFIGS,
+  applyDisplayModeToAppearance,
+  applyDisplayModeToOverlays,
+  getCoreStructureOverlays,
+  resolveInitialDisplayMode,
+} from '../utils/chartDisplayModes';
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
   evaluateTimeframeStructure,
@@ -85,7 +94,13 @@ import {
 } from './LiveMarkingPanels';
 
 import { ChartStyleEditor, readPanelPreference, savePanelPreference, type Preset } from './ChartStyleEditor';
-import { DEFAULT_APPEARANCE, chartLayers, type ChartAppearance } from './chartAppearance';
+import {
+  DEFAULT_APPEARANCE,
+  MIDNIGHT_NAVY_CANVAS,
+  WARM_PEARL_CANVAS,
+  chartLayers,
+  type ChartAppearance,
+} from './chartAppearance';
 import type { ChartMarkets } from './useChartMarkets';
 import type { ChartPanelBinding } from './ChartWorkspace';
 import { useChartScreen } from './useChartScreen';
@@ -93,6 +108,174 @@ import { useChartScreen } from './useChartScreen';
 export interface LiveMarkingViewProps {
   studyState: StudyDeskState;
   onJumpToRule?: (ruleId: string) => void;
+}
+
+export interface LiveMarkingDockState {
+  panelIndex: number;
+  selectedCoin: string;
+  selectedTimeframe: LiveTimeframe;
+  setSelectedTimeframe: (tf: LiveTimeframe) => void;
+  selectedMark: WhyMarkTarget | null;
+  setSelectedMark: (target: WhyMarkTarget | null) => void;
+  primaryStructure: TimeframeStructureResult | null;
+  primarySignals: StudyTradeSignal[];
+  freshPlan?: StudyTradeSignal;
+  model6Context: Model6HtfContext;
+  continuityByTf: Partial<Record<LiveTimeframe, SeriesContinuityReport>>;
+  currentCapabilities: Record<LiveTimeframe, TimeframeCapability>;
+  structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>;
+  signalsByTf: Partial<Record<LiveTimeframe, StudyTradeSignal[]>>;
+  syncingMatrix: boolean;
+  onSyncAllMatrix: () => void;
+  studySettings: LiveStudySettings;
+  overlays: LiveOverlayVisibility;
+  compact: 'full' | 'slim' | 'chart';
+  maximized: boolean;
+  fullscreen: boolean;
+  codebookRules: readonly StudyRule[];
+}
+
+export function LiveMarkingBottomDock({
+  dock,
+  onJumpToRule,
+}: {
+  dock: LiveMarkingDockState;
+  onJumpToRule?: (ruleId: string) => void;
+}) {
+  if (dock.compact === 'chart' || dock.maximized || dock.fullscreen) {
+    return null;
+  }
+  const {
+    selectedCoin,
+    selectedTimeframe,
+    setSelectedTimeframe,
+    selectedMark,
+    setSelectedMark,
+    primaryStructure,
+    primarySignals,
+    freshPlan,
+    model6Context,
+    continuityByTf,
+    currentCapabilities,
+    structuresByTf,
+    signalsByTf,
+    syncingMatrix,
+    onSyncAllMatrix,
+    studySettings,
+    overlays,
+    codebookRules,
+  } = dock;
+
+  return (
+    <div className="study-shared-dock">
+      <div className="desk-regular grid gap-4 lg:grid-cols-2">
+        <WhyMarkInspectorPanel
+          selectedMark={selectedMark}
+          codebookRules={codebookRules}
+          recentEvents={primaryStructure?.events}
+          studySettings={studySettings}
+          selectedCoin={selectedCoin}
+          onClearSelection={() => setSelectedMark(null)}
+          onSelectEvent={(evt) => setSelectedMark({ kind: 'event', item: evt })}
+          onJumpToRule={onJumpToRule}
+        />
+
+        {overlays.step2CheckMode ? (
+          <div className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-semibold text-ink">
+                Step 2 Check Mode · Parent 1-2-3 &amp; Boxes ({selectedCoin} {selectedTimeframe})
+              </h3>
+              <span className="font-mono text-[11px] font-semibold text-teal">
+                {primaryStructure?.parentDirection?.toUpperCase() ?? 'NEUTRAL'}
+              </span>
+            </div>
+            <div className="rounded border border-ivory-line bg-ivory px-3 py-2 font-mono text-[11px] text-ink-muted">
+              Settings: wickFilter={studySettings.wickFilterEnabled ? `ON (${studySettings.wickMaxMultipleOfBody}x)` : 'OFF'} · bInvalidates={studySettings.bInvalidates ? 'ON' : 'OFF'} · boxInvalidation={studySettings.boxInvalidation ? 'ON' : 'OFF'}
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-ivory-line/60 rounded border border-ivory-line">
+              {(() => {
+                const parentPts = (primaryStructure?.points ?? []).filter(
+                  (p) => p.scope === 'parent' && (p.pointKey === '1' || p.pointKey === '2' || p.pointKey === '3' || p.pointKey === '3?'),
+                );
+                const parentBoxes = (primaryStructure?.boxes ?? []).filter(
+                  (b) => b.scope === 'parent',
+                );
+                if (parentPts.length === 0 && parentBoxes.length === 0) {
+                  return (
+                    <div className="px-3 py-4 text-center text-xs text-ink-muted">
+                      {primaryStructure?.emptyReason ?? 'Waiting for closed parent marks.'}
+                    </div>
+                  );
+                }
+                return (
+                  <>
+                    {parentPts.map((pt) => (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        onClick={() => setSelectedMark({ kind: 'point', item: pt })}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory ${
+                          selectedMark?.item.id === pt.id ? 'bg-teal-soft/50 font-semibold' : ''
+                        }`}
+                      >
+                        <span className="text-ink">
+                          P{pt.label} ({pt.status})
+                        </span>
+                        <span className="text-ink tabular-nums">
+                          {pt.price.toLocaleString('en-US', { maximumFractionDigits: 2 })} · {new Date(pt.extremeTime).toISOString().slice(0, 16).replace('T', ' ')} UTC
+                        </span>
+                      </button>
+                    ))}
+                    {parentBoxes.map((bx) => (
+                      <button
+                        key={bx.id}
+                        type="button"
+                        onClick={() => setSelectedMark({ kind: 'box', item: bx })}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory ${
+                          selectedMark?.item.id === bx.id ? 'bg-teal-soft/50 font-semibold' : ''
+                        }`}
+                      >
+                        <span className="text-ink">
+                          {bx.kind === 'BRK' ? 'Breaker' : 'QML'} {bx.sourcePointLabel} ({bx.status})
+                        </span>
+                        <span className="text-ink tabular-nums">
+                          {bx.bottom.toLocaleString('en-US', { maximumFractionDigits: 2 })}–{bx.top.toLocaleString('en-US', { maximumFractionDigits: 2 })}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        ) : (
+          <StudySignalsPanel
+            primaryTf={selectedTimeframe}
+            model6Context={model6Context}
+            signals={primarySignals}
+            currentPlan={freshPlan ?? null}
+            continuityReport={continuityByTf[selectedTimeframe] ?? null}
+            selectedMarkId={getSelectedMarkId(selectedMark)}
+            onSelectSignal={(sig) => setSelectedMark({ kind: 'signal', item: sig })}
+          />
+        )}
+      </div>
+
+      {!overlays.step2CheckMode && (
+        <CrossTfMatrixPanel
+          selectedTimeframe={selectedTimeframe}
+          capabilities={currentCapabilities}
+          structuresByTf={structuresByTf}
+          signalsByTf={signalsByTf}
+          continuityByTf={continuityByTf}
+          syncingMatrix={syncingMatrix}
+          onSelectTimeframe={setSelectedTimeframe}
+          onSyncAllMatrix={onSyncAllMatrix}
+        />
+      )}
+    </div>
+  );
 }
 
 const DEFAULT_CHART_SETTINGS: LiveChartSettings = {
@@ -124,6 +307,8 @@ const DEFAULT_OVERLAY_VISIBILITY: LiveOverlayVisibility = {
 
 const FALLBACK_CAPABILITIES: Record<LiveTimeframe, TimeframeCapability> =
   buildTimeframeCapabilities(new Set<LiveTimeframe>());
+const EMPTY_CANDLES: LiveCandle[] = [];
+const EMPTY_SIGNALS: StudyTradeSignal[] = [];
 
 function playSubtleChime(tone: 'bull' | 'bear' | 'neutral') {
   try {
@@ -154,14 +339,75 @@ function parseNewsTimestampsInput(input: string): number[] {
     .filter((ms) => Number.isFinite(ms));
 }
 
-export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: LiveMarkingViewProps & {panel:ChartPanelBinding;markets:ChartMarkets}) {
+export function LiveMarkingPanel({
+  studyState,
+  onJumpToRule,
+  panel,
+  markets,
+  onDockChange,
+}: LiveMarkingViewProps & {
+  panel: ChartPanelBinding;
+  markets: ChartMarkets;
+  onDockChange?: (index: number, state: LiveMarkingDockState) => void;
+}) {
   const {panelRef,maximized,setMaximized,fullscreen,toggleFullscreen}=useChartScreen(panel.selected,panel.popped);
   const [compact,setCompact]=useState<'full'|'slim'|'chart'>(()=>readPanelPreference(panel.index,'compact',panel.index === 0 ? 'full' : 'slim'));
   const [compactMenu,setCompactMenu]=useState(false);
   const [showTfStrip,setShowTfStrip]=useState(()=>readPanelPreference(panel.index,'strip',false));
   const [fitRequest,setFitRequest]=useState(0);
   const [toolsRequest,setToolsRequest]=useState(0);
-  const [appearance,setAppearance]=useState<ChartAppearance>(()=>readPanelPreference(panel.index,'appearance',DEFAULT_APPEARANCE));
+  const hasStoredOverlays = (() => {
+    try {
+      return localStorage.getItem('ms-study.chart.v1.' + panel.index + '.overlays') !== null;
+    } catch {
+      return false;
+    }
+  })();
+  const initialMode = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('ms-study.chart.v1.' + panel.index + '.displayMode') || 'null');
+      return resolveInitialDisplayMode(raw, hasStoredOverlays);
+    } catch {
+      return resolveInitialDisplayMode(null, hasStoredOverlays);
+    }
+  })();
+  const hasStoredMode = (() => {
+    try {
+      return localStorage.getItem('ms-study.chart.v1.' + panel.index + '.displayMode') !== null;
+    } catch {
+      return false;
+    }
+  })();
+  const isFreshUserPanel = !hasStoredOverlays && !hasStoredMode;
+  const [displayMode, setDisplayMode] = useState<LiveDisplayMode>(initialMode);
+  const [appearance,setAppearance]=useState<ChartAppearance>(()=>{
+    const isDarkTheme =
+      typeof document === 'undefined' || document.documentElement.classList.contains('dark');
+    const themeCanvas = isDarkTheme ? MIDNIGHT_NAVY_CANVAS : WARM_PEARL_CANVAS;
+    if (isFreshUserPanel) {
+      return { ...applyDisplayModeToAppearance('core-structure', DEFAULT_APPEARANCE), ...themeCanvas };
+    }
+    return readPanelPreference(panel.index,'appearance',{ ...DEFAULT_APPEARANCE, ...themeCanvas });
+  });
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncCanvasTheme = () => {
+      const isDarkTheme = document.documentElement.classList.contains('dark');
+      const target = isDarkTheme ? MIDNIGHT_NAVY_CANVAS : WARM_PEARL_CANVAS;
+      setAppearance((prev) => {
+        const bgLower = prev.background.toLowerCase();
+        const isBuiltIn =
+          bgLower === MIDNIGHT_NAVY_CANVAS.background ||
+          bgLower === WARM_PEARL_CANVAS.background;
+        if (!isBuiltIn || bgLower === target.background) return prev;
+        return { ...prev, ...target };
+      });
+    };
+    syncCanvasTheme();
+    const observer = new MutationObserver(syncCanvasTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
   const {coin:selectedCoin,timeframe:selectedTimeframe,setCoin:setSelectedCoin,setTimeframe:setSelectedTimeframe}=panel;
   const {assets,watchlist,allMids,builderDexNames,discovering,discoveryError,runDiscovery,capabilitiesByCoin}=markets;
   const probingCoin=!capabilitiesByCoin[selectedCoin] && assets.length ? selectedCoin : null;
@@ -188,7 +434,15 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
   const [chartSettings, setChartSettings] = useState<LiveChartSettings>(()=>readPanelPreference(panel.index,'chart',DEFAULT_CHART_SETTINGS));
   const [studySettings, setStudySettings] = useState<LiveStudySettings>(() =>
     readPanelPreference(panel.index,'rules',DEFAULT_LIVE_STUDY_SETTINGS));
-  const [overlays, setOverlays] = useState<LiveOverlayVisibility>(()=>readPanelPreference(panel.index,'overlays',DEFAULT_OVERLAY_VISIBILITY));
+  const [overlays, setOverlays] = useState<LiveOverlayVisibility>(()=>{
+    if (isFreshUserPanel) {
+      return getCoreStructureOverlays(DEFAULT_CROSS_TF_OVERLAY_SOURCES);
+    }
+    return readPanelPreference(panel.index,'overlays',DEFAULT_OVERLAY_VISIBILITY);
+  });
+  const [showProjection, setShowProjection] = useState<boolean>(() =>
+    readPanelPreference(panel.index, 'projection', false),
+  );
   const [newsWindowsInput, setNewsWindowsInput] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
 
@@ -198,19 +452,50 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
   const replayCutoffMs = panel.replay.cutoff;
   const setReplayCutoffMs = (cutoff:number) => panel.setReplay({cutoff});
   useEffect(()=>{
+    savePanelPreference(panel.index,'displayMode',displayMode);
     savePanelPreference(panel.index,'appearance',appearance);
     savePanelPreference(panel.index,'chart',chartSettings);
     savePanelPreference(panel.index,'overlays',overlays);
     savePanelPreference(panel.index,'rules',studySettings);
+    savePanelPreference(panel.index,'projection',showProjection);
     savePanelPreference(panel.index,'compact',compact);
     savePanelPreference(panel.index,'strip',showTfStrip);
-  },[appearance,chartSettings,overlays,studySettings,compact,showTfStrip,panel.index]);
+  },[displayMode,appearance,chartSettings,overlays,studySettings,showProjection,compact,showTfStrip,panel.index]);
+
+  const selectDisplayMode = useCallback((mode: LiveDisplayMode) => {
+    setDisplayMode(mode);
+    setOverlays((prev) => applyDisplayModeToOverlays(mode, prev));
+    setAppearance((prev) => applyDisplayModeToAppearance(mode, prev));
+  }, []);
+
   const applyPreset=(preset:Preset)=>{
-    const parent=preset==='Parent only';
-    const full=preset==='Full study';
-    setOverlays(prev=>({...DEFAULT_OVERLAY_VISIBILITY,step2CheckMode:parent,crossTfSources:prev.crossTfSources,
-      showLocalAE:!parent && preset!=='Clean',showHistoricalBoxes:full,showSignals:full,showCrossTfOverlays:full,showFibs:full}));
-    setAppearance(prev=>({...prev,layers:Object.fromEntries(chartLayers.map(k=>[k,{...prev.layers[k],visible:DEFAULT_APPEARANCE.layers[k].visible}])) as ChartAppearance['layers']}));
+    if (preset === 'Parent only') {
+      setOverlays((prev) => ({
+        ...DEFAULT_OVERLAY_VISIBILITY,
+        step2CheckMode: true,
+        crossTfSources: prev.crossTfSources,
+        showLocalAE: false,
+        showHistoricalBoxes: false,
+        showSignals: false,
+        showCrossTfOverlays: false,
+        showFibs: false,
+      }));
+      setAppearance((prev) => ({
+        ...prev,
+        layers: Object.fromEntries(
+          chartLayers.map((k) => [k, { ...prev.layers[k], visible: DEFAULT_APPEARANCE.layers[k].visible }]),
+        ) as ChartAppearance['layers'],
+      }));
+      return;
+    }
+    const modeMap: Record<Exclude<Preset, 'Parent only'>, LiveDisplayMode> = {
+      'Clean chart': 'clean-chart',
+      'Core structure': 'core-structure',
+      'Teacher marking': 'teacher-marking',
+      'Setup analysis': 'setup-analysis',
+      'Full research': 'full-research',
+    };
+    selectDisplayMode(modeMap[preset]);
   };
   const [selectedMark, setSelectedMark] = useState<WhyMarkTarget | null>(null);
 
@@ -247,7 +532,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     [],
   );
   const primarySeriesKey = seriesKeyFor(selectedCoin, selectedTimeframe, activeTimeBasis);
-  const rawPrimaryCandles = candlesBySeriesKey[primarySeriesKey] ?? [];
+  const rawPrimaryCandles = candlesBySeriesKey[primarySeriesKey] ?? EMPTY_CANDLES;
 
   // Close search dropdown when clicking outside
   useEffect(() => {
@@ -775,7 +1060,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     return out;
   }, [effectiveCandlesByTf, newsWindowsUtc, structuresByTf, studySettings, selectedCoin]);
 
-  const primarySignals = signalsByTf[selectedTimeframe] ?? [];
+  const primarySignals = signalsByTf[selectedTimeframe] ?? EMPTY_SIGNALS;
 
   const lastEffectiveCandle = effectivePrimaryCandles.at(-1);
   const effectiveCutoff = lastEffectiveCandle
@@ -783,15 +1068,35 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
       ? getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime)
       : lastEffectiveCandle.openTime
     : 0;
-  const freshPlan = overlays.showSignals && !overlays.step2CheckMode &&
-    appearance.layers.signals.visible && appearance.layers.signals.sources.includes(selectedTimeframe)
-    ? selectFreshStudyPlan(primarySignals, effectivePrimaryCandles, effectiveCutoff,
-        parentRegimeStart(primaryStructure, effectiveCutoff), primaryStructure?.parentDirection)
-    : undefined;
+  const freshPlan = useMemo(
+    () =>
+      overlays.showSignals &&
+      !overlays.step2CheckMode &&
+      appearance.layers.signals.visible &&
+      appearance.layers.signals.sources.includes(selectedTimeframe)
+        ? selectFreshStudyPlan(
+            primarySignals,
+            effectivePrimaryCandles,
+            effectiveCutoff,
+            parentRegimeStart(primaryStructure, effectiveCutoff),
+            primaryStructure?.parentDirection,
+          )
+        : undefined,
+    [
+      appearance.layers.signals.sources,
+      appearance.layers.signals.visible,
+      effectiveCutoff,
+      effectivePrimaryCandles,
+      overlays.showSignals,
+      overlays.step2CheckMode,
+      primarySignals,
+      primaryStructure,
+      selectedTimeframe,
+    ],
+  );
 
   const contextAreas = selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff);
   const planContext = freshPlan ? studyPlanContext(freshPlan, structuresByTf) : undefined;
-  const [showProjection,setShowProjection] = useState(true);
   const studyRatio = freshPlan
     ? assessStudyPlan(freshPlan.direction, freshPlan.entryPrice, freshPlan.stopLoss, freshPlan.tp1).ratio
     : null;
@@ -947,49 +1252,174 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
     });
   };
 
+  const setTimeframeRef = useRef(setSelectedTimeframe);
+  setTimeframeRef.current = setSelectedTimeframe;
+  const stableSetTimeframe = useCallback((tf: LiveTimeframe) => {
+    setTimeframeRef.current(tf);
+  }, []);
+
+  const syncMatrixRef = useRef(handleSyncAllMatrix);
+  syncMatrixRef.current = handleSyncAllMatrix;
+  const syncMatrixCb = useCallback(() => {
+    void syncMatrixRef.current();
+  }, []);
+
+  const dockState = useMemo<LiveMarkingDockState>(
+    () => ({
+      panelIndex: panel.index,
+      selectedCoin,
+      selectedTimeframe,
+      setSelectedTimeframe: stableSetTimeframe,
+      selectedMark,
+      setSelectedMark,
+      primaryStructure,
+      primarySignals,
+      freshPlan,
+      model6Context,
+      continuityByTf,
+      currentCapabilities,
+      structuresByTf,
+      signalsByTf,
+      syncingMatrix,
+      onSyncAllMatrix: syncMatrixCb,
+      studySettings,
+      overlays,
+      compact,
+      maximized,
+      fullscreen,
+      codebookRules: studyState.rules,
+    }),
+    [
+      panel.index,
+      selectedCoin,
+      selectedTimeframe,
+      stableSetTimeframe,
+      selectedMark,
+      primaryStructure,
+      primarySignals,
+      freshPlan,
+      model6Context,
+      continuityByTf,
+      currentCapabilities,
+      structuresByTf,
+      signalsByTf,
+      syncingMatrix,
+      syncMatrixCb,
+      studySettings,
+      overlays,
+      compact,
+      maximized,
+      fullscreen,
+      studyState.rules,
+    ],
+  );
+
+  useEffect(() => {
+    if (panel.selected && onDockChange) {
+      onDockChange(panel.index, dockState);
+    }
+  }, [panel.index, panel.selected, onDockChange, dockState]);
+
+  const effectiveCompact: 'full' | 'slim' | 'chart' =
+    panel.multiChart && !panel.popped && !maximized && !fullscreen && compact === 'full'
+      ? 'slim'
+      : compact;
+
   return (
-    <div ref={panelRef} className={`desk-chart-panel ${maximized?'is-maximized':''} ${fullscreen?'is-fullscreen':''} view-${compact}`}>
+    <div ref={panelRef} className={`desk-chart-panel ${maximized?'is-maximized':''} ${fullscreen?'is-fullscreen':''} view-${effectiveCompact}`}>
       <nav className="desk-bar pane-bar" aria-label="Chart display controls">
-        {compact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
-        {compact!=='full' && <span className="quote-readout">{(replayActive ? effectivePrimaryCandles.at(-1)?.close : latestCandle?.close)?.toLocaleString() ?? '—'} · {replayActive ? 'Closed' : 'Live price'}{replayActive?' · Replay':''}</span>}
-        {compact!=='chart' && <>
+        {effectiveCompact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
+        {effectiveCompact!=='full' && <span className="quote-readout">{(replayActive ? effectivePrimaryCandles.at(-1)?.close : latestCandle?.close)?.toLocaleString() ?? '—'} · {replayActive ? 'Closed' : 'Live price'}{replayActive?' · Replay':''}</span>}
+        {effectiveCompact!=='chart' && <>
           <button onClick={()=>setMaximized(!maximized)} aria-pressed={maximized} title="Maximize chart (M)">{maximized?'Normal':'Maximize'}</button>
           <button onClick={()=>void toggleFullscreen()} title="Fullscreen (F)">{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
-          <button onClick={()=>{setCompact(compact==='full'?'slim':'chart');setActiveDrawer('none');setCompactMenu(false);}}>{compact==='full'?'Hide controls':'Chart only'}</button>
+          <button onClick={()=>{setCompact(effectiveCompact==='full'?'slim':'chart');setActiveDrawer('none');setCompactMenu(false);}}>{effectiveCompact==='full'?'Hide controls':'Chart only'}</button>
           <button className="pop-chart" onClick={panel.popOut}>{panel.popped?'Dock chart':'Pop out'}</button>
         </>}
-        {compact!=='full' && <><button onClick={()=>{setCompact('full');setCompactMenu(false);}}>Restore controls</button>
-          <button onClick={()=>setCompactMenu(v=>!v)} aria-expanded={compactMenu}>Menu</button></>}
-        {compact==='slim' && <><button onClick={toggleReplayMode}>{replayActive?'Exit replay':'Replay'}</button>
+        {effectiveCompact!=='full' && <>
+          {(!panel.multiChart || compact === 'chart') && (
+            <button onClick={()=>{setCompact(panel.multiChart ? 'slim' : 'full');setCompactMenu(false);}}>Restore controls</button>
+          )}
+          <button onClick={()=>setCompactMenu(v=>!v)} aria-expanded={compactMenu}>Menu</button>
+        </>}
+        {effectiveCompact==='slim' && <><button onClick={toggleReplayMode}>{replayActive?'Exit replay':'Replay'}</button>
           <button onClick={()=>setFitRequest(n=>n+1)}>Fit price</button><button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button></>}
       </nav>
-      <div className="desk-bar" aria-label="Chart study overlays">
+      <div className="desk-bar" aria-label="Chart display mode">
+        <span className="font-semibold text-ink-muted">Mode</span>
+        {DISPLAY_MODE_CONFIGS.map((cfg) => (
+          <button
+            key={cfg.id}
+            type="button"
+            title={cfg.description}
+            aria-pressed={!overlays.step2CheckMode && displayMode === cfg.id}
+            onClick={() => selectDisplayMode(cfg.id)}
+          >
+            {cfg.label}
+          </button>
+        ))}
         <button aria-pressed={!overlays.step2CheckMode && overlays.showFibs}
           onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showFibs:previous.step2CheckMode || !previous.showFibs}))}>Auto Fib</button>
         <button aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
           onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showSignals:previous.step2CheckMode || !previous.showSignals}))}>Entry / SL / TP</button>
-        {!overlays.step2CheckMode && overlays.showSignals && (freshPlan
-          ? <span>
-              {freshPlan.lifecycleState === 'waiting-next-open' ? 'Waiting Next Open' : 'Current · Active'}
-              {' · '}
-              {resolveSignalApprovalStatus(freshPlan) === 'provisional' ? 'Provisional' : resolveSignalApprovalStatus(freshPlan)}
-              {' · '}
-              {freshPlan.model} {freshPlan.direction.toUpperCase()} · {freshPlan.lifecycleReason ?? freshPlan.planReason}
-              {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
-              {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
-              {eligibleStudyPlanLines(freshPlan).length > 0 && ' · '}
-              {eligibleStudyPlanLines(freshPlan).map(level =>
-                `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined,{maximumSignificantDigits:9})}`).join(' · ')}
-            </span>
-          : <span>Waiting for a {selectedTimeframe} model trigger. {contextAreas.map(area =>
-              `[${area.sourceTf}] ${area.kind === 'BRK' ? 'Area 2 breaker' : 'Area 1 QML'} (${area.status}) ${area.bottom.toLocaleString()}–${area.top.toLocaleString()}`).join(' · ')}</span>)}
-        <label title="Simulated scenario (non-binding · hypothetical candles)"><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>10-candle scenario (simulated · non-binding)</label>
-        {planContext && <span title="Context at the setup trigger. MSS and local handoff are separate from L10 CHoCH.">
-          {planContext.biases.map(context => context.tf + ' ' + context.direction).join(' · ')}
-          {selectedTimeframe === '1h' && ' | ' + planContext.confirmations.map(context => context.tf + ' ' + context.status).join(' · ')}
-        </span>}
+        <label title="Visual-only 10-bar hypothetical scenario (off by default · never fed into engine)"><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>Projection (10-bar visual-only)</label>
       </div>
-      {compact!=='full' && compactMenu && <div className="desk-bar">
+      {((!overlays.step2CheckMode && overlays.showSignals) || panel.multiChart) && (
+        <div
+          className="desk-mode-status"
+          title={
+            !overlays.step2CheckMode && overlays.showSignals
+              ? freshPlan
+                ? `${freshPlan.model} ${freshPlan.direction.toUpperCase()} · ${freshPlan.lifecycleReason ?? freshPlan.planReason}`
+                : `Waiting for a ${selectedTimeframe} model trigger.`
+              : DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.description ?? ''
+          }
+        >
+          {!overlays.step2CheckMode && overlays.showSignals ? (
+            <>
+              {freshPlan ? (
+                <>
+                  {freshPlan.lifecycleState === 'waiting-next-open' ? 'Waiting Next Open' : 'Current · Active'}
+                  {' · '}
+                  {resolveSignalApprovalStatus(freshPlan) === 'provisional' ? 'Provisional' : resolveSignalApprovalStatus(freshPlan)}
+                  {' · '}
+                  {freshPlan.model} {freshPlan.direction.toUpperCase()} · {freshPlan.lifecycleReason ?? freshPlan.planReason}
+                  {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
+                  {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
+                  {eligibleStudyPlanLines(freshPlan).length > 0 && ' · '}
+                  {eligibleStudyPlanLines(freshPlan)
+                    .map((level) => `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined, { maximumSignificantDigits: 9 })}`)
+                    .join(' · ')}
+                </>
+              ) : (
+                <>
+                  Waiting for a {selectedTimeframe} model trigger.{' '}
+                  {contextAreas
+                    .map(
+                      (area) =>
+                        `[${area.sourceTf}] ${area.kind === 'BRK' ? 'Area 2 breaker' : 'Area 1 QML'} (${area.status}) ${area.bottom.toLocaleString()}–${area.top.toLocaleString()}`,
+                    )
+                    .join(' · ')}
+                </>
+              )}
+              {planContext && (
+                <>
+                  {' · '}
+                  {planContext.biases.map((context) => `${context.tf} ${context.direction}`).join(' · ')}
+                  {selectedTimeframe === '1h' && ` | ${planContext.confirmations.map((context) => `${context.tf} ${context.status}`).join(' · ')}`}
+                </>
+              )}
+            </>
+          ) : (
+            <span>
+              {DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.label} ·{' '}
+              {DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.description}
+            </span>
+          )}
+        </div>
+      )}
+      {effectiveCompact!=='full' && compactMenu && <div className="desk-bar">
+        <label>Market <select value={selectedCoin} onChange={e=>setSelectedCoin(e.target.value)}>{assets.slice(0,30).map(a=><option key={a.coin} value={a.coin}>{a.displaySymbol}</option>)}</select></label>
         <label>Timeframe <select value={selectedTimeframe} onChange={e=>setSelectedTimeframe(e.target.value as LiveTimeframe)}>{LIVE_TIMEFRAMES.map(tf=><option key={tf}>{tf}</option>)}</select></label>
         <button onClick={()=>setActiveDrawer(d=>d==='layers'?'none':'layers')}>Layers</button>
         <button onClick={()=>setActiveDrawer(d=>d==='study'?'none':'study')}>Study Rules</button>
@@ -997,7 +1427,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         <button onClick={()=>void toggleFullscreen()}>{fullscreen?'Exit fullscreen':'Fullscreen'}</button>
         <label><input type="checkbox" checked={showTfStrip} onChange={e=>setShowTfStrip(e.target.checked)}/>Timeframe strip</label>
       </div>}
-      {compact==='slim' && showTfStrip && <div className="desk-bar">{LIVE_TIMEFRAMES.map(tf=><button key={tf} aria-pressed={selectedTimeframe===tf} onClick={()=>setSelectedTimeframe(tf)}>{tf}</button>)}</div>}
+      {effectiveCompact==='slim' && showTfStrip && <div className="desk-bar">{LIVE_TIMEFRAMES.map(tf=><button key={tf} aria-pressed={selectedTimeframe===tf} onClick={()=>setSelectedTimeframe(tf)}>{tf}</button>)}</div>}
       {/* Non-blocking Live Toast Alerts Stack */}
       {toasts.length > 0 && (
         <div
@@ -1073,7 +1503,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
       </div>
 
       {/* Market, Timeframe, Layers, Study Rules & Replay Control Strip */}
-      <div className={`desk-main-controls rounded-lg border border-ivory-line bg-white p-3.5 space-y-3 ${activeDrawer!=='none'?'has-drawer':''}`}>
+      <div className={`desk-main-controls rounded-lg border border-ivory-line bg-surface p-3.5 space-y-3 ${activeDrawer!=='none'?'has-drawer':''}`}>
         {/* Row 1: Watchlist + Dynamic Search + Stream + Drawers */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -1100,9 +1530,9 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                       title={slot.statusNote}
                       className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                         isActive
-                          ? 'bg-charcoal text-white'
+                          ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
                           : slot.listed
-                            ? 'text-ink hover:bg-white'
+                            ? 'text-ink hover:bg-surface'
                             : 'cursor-not-allowed text-ink-muted/60 bg-ivory-muted/50'
                       }`}
                     >
@@ -1110,7 +1540,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                       {slot.listed && slotPrice !== undefined ? (
                         <span
                           className={`font-mono text-[11px] tabular-nums ${
-                            isActive ? 'text-teal-200' : 'text-ink-muted'
+                            isActive ? 'text-teal' : 'text-ink-muted'
                           }`}
                         >
                           {slotPrice.toLocaleString('en-US', {
@@ -1133,7 +1563,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               <button
                 type="button"
                 onClick={() => setAssetPickerOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-3 py-1.5 text-xs font-semibold text-ink whitespace-nowrap shrink-0 hover:bg-ivory-muted"
+                className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink whitespace-nowrap shrink-0 hover:bg-ivory-muted"
               >
                 <Search className="h-3.5 w-3.5 text-teal" />
                 <span>
@@ -1146,7 +1576,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               </button>
 
               {assetPickerOpen && (
-                <div className="absolute left-0 top-full z-40 mt-1.5 w-80 rounded-lg border border-ivory-line bg-white shadow-lg">
+                <div className="absolute left-0 top-full z-40 mt-1.5 w-80 rounded-lg border border-ivory-line bg-surface shadow-lg">
                   <div className="border-b border-ivory-line p-2">
                     <input
                       type="text"
@@ -1205,7 +1635,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
             <button
               type="button"
               onClick={() => void runDiscovery()}
-              className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink-muted whitespace-nowrap shrink-0 hover:bg-ivory-muted hover:text-ink"
+              className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2.5 py-1.5 text-xs font-medium text-ink-muted whitespace-nowrap shrink-0 hover:bg-ivory-muted hover:text-ink"
               title="Refresh Hyperliquid perp, spot, and builder-dex listings"
             >
               <RefreshCw
@@ -1273,14 +1703,14 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               }
               className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 overlays.step2CheckMode
-                  ? 'border-teal bg-teal text-white'
-                  : 'border-ivory-line bg-white text-ink hover:bg-ivory-muted'
+                  ? 'border-teal bg-teal text-accent-fg'
+                  : 'border-ivory-line bg-surface text-ink hover:bg-ivory-muted'
               }`}
               title="Toggle Step 2 check mode: show ONLY own asset/TF parent 1-2-3 + QML/Breaker"
             >
               <span
                 className={`inline-block h-2 w-2 rounded-full ${
-                  overlays.step2CheckMode ? 'bg-white' : 'bg-slate-400'
+                  overlays.step2CheckMode ? 'bg-accent-fg' : 'bg-slate-400'
                 }`}
                 aria-hidden="true"
               />
@@ -1292,8 +1722,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               onClick={toggleReplayMode}
               className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 replayActive
-                  ? 'border-amber bg-amber text-white'
-                  : 'border-ivory-line bg-white text-ink hover:bg-ivory-muted'
+                  ? 'border-amber bg-amber text-accent-fg'
+                  : 'border-ivory-line bg-surface text-ink hover:bg-ivory-muted'
               }`}
             >
               <History className="h-3.5 w-3.5" />
@@ -1305,8 +1735,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               onClick={() => setActiveDrawer((d) => (d === 'layers' ? 'none' : 'layers'))}
               className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 activeDrawer === 'layers'
-                  ? 'border-charcoal bg-charcoal text-white'
-                  : 'border-ivory-line bg-white text-ink hover:bg-ivory-muted'
+                  ? 'border-active-tab-border bg-active-tab text-active-tab-fg'
+                  : 'border-ivory-line bg-surface text-ink hover:bg-ivory-muted'
               }`}
             >
               <Eye className="h-3.5 w-3.5" />
@@ -1318,8 +1748,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               onClick={() => setActiveDrawer((d) => (d === 'study' ? 'none' : 'study'))}
               className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 activeDrawer === 'study'
-                  ? 'border-charcoal bg-charcoal text-white'
-                  : 'border-ivory-line bg-white text-ink hover:bg-ivory-muted'
+                  ? 'border-active-tab-border bg-active-tab text-active-tab-fg'
+                  : 'border-ivory-line bg-surface text-ink hover:bg-ivory-muted'
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1331,8 +1761,8 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               onClick={() => setActiveDrawer((d) => (d === 'chart' ? 'none' : 'chart'))}
               className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                 activeDrawer === 'chart'
-                  ? 'border-charcoal bg-charcoal text-white'
-                  : 'border-ivory-line bg-white text-ink hover:bg-ivory-muted'
+                  ? 'border-active-tab-border bg-active-tab text-active-tab-fg'
+                  : 'border-ivory-line bg-surface text-ink hover:bg-ivory-muted'
               }`}
             >
               <Bell className="h-3.5 w-3.5" />
@@ -1342,7 +1772,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         </div>
 
         {discoveryError && (
-          <div className="rounded border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+          <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
             Market discovery error: {discoveryError}
           </div>
         )}
@@ -1372,7 +1802,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                     isUnavailable
                       ? 'cursor-not-allowed bg-ivory-muted text-ink-muted/45 line-through'
                       : isSelected
-                        ? 'bg-teal text-white'
+                        ? 'bg-teal text-accent-fg'
                         : 'border border-ivory-line bg-ivory/60 text-ink hover:bg-ivory-muted'
                   }`}
                 >
@@ -1380,7 +1810,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                   {cap.mode === 'aggregated' && cap.sourceTimeframe && (
                     <span
                       className={`text-[10px] font-sans ${
-                        isSelected ? 'text-teal-100' : 'text-amber'
+                        isSelected ? 'text-accent-fg/80' : 'text-amber'
                       }`}
                     >
                       agg {cap.sourceTimeframe}
@@ -1430,7 +1860,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         {replayActive && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber/40 bg-amber-soft px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-amber px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+              <span className="rounded bg-amber px-2 py-0.5 font-mono text-[11px] font-bold text-accent-fg">
                 REPLAY · ZERO LOOKAHEAD
               </span>
               <span className="font-mono text-[11px] font-semibold text-ink tabular-nums">
@@ -1445,7 +1875,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               <button
                 type="button"
                 onClick={() => stepReplayBars(-1)}
-                className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
+                className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
               >
                 <SkipBack className="h-3 w-3" />
                 <span>-1</span>
@@ -1453,7 +1883,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               <button
                 type="button"
                 onClick={() => setReplayPlaying((p) => !p)}
-                className="inline-flex items-center gap-1 rounded bg-charcoal px-2.5 py-1 font-mono text-[11px] font-semibold text-white hover:bg-charcoal/90"
+                className="inline-flex items-center gap-1 rounded border border-active-tab-border bg-active-tab px-2.5 py-1 font-mono text-[11px] font-semibold text-active-tab-fg hover:opacity-90"
               >
                 {replayPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
                 <span>{replayPlaying ? 'Pause' : 'Play'}</span>
@@ -1461,7 +1891,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               <button
                 type="button"
                 onClick={() => stepReplayBars(1)}
-                className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
+                className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
               >
                 <span>+1</span>
                 <SkipForward className="h-3 w-3" />
@@ -1469,7 +1899,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
               <button
                 type="button"
                 onClick={() => stepReplayBars(5)}
-                className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
+                className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
               >
                 <FastForward className="h-3 w-3" />
                 <span>+5</span>
@@ -1493,7 +1923,7 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                   panel.setReplay({active:false});
                   setReplayPlaying(false);
                 }}
-                className="inline-flex items-center gap-1 rounded border border-teal bg-white px-2 py-1 text-[11px] font-semibold text-teal hover:bg-teal-soft"
+                className="inline-flex items-center gap-1 rounded border border-teal bg-surface px-2 py-1 text-[11px] font-semibold text-teal hover:bg-teal-soft"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>Jump to Live</span>
@@ -1579,90 +2009,90 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
                     type="button"
                     disabled={isSameAsPrimary || !overlays.showCrossTfOverlays}
                     onClick={() => toggleCrossTfSource(tf)}
-                    className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
-                      isSameAsPrimary
-                        ? 'bg-ivory-muted text-ink-muted/50 cursor-not-allowed'
-                        : enabled && overlays.showCrossTfOverlays
-                          ? 'bg-teal text-white'
-                          : 'border border-ivory-line bg-ivory text-ink-muted hover:text-ink'
-                    }`}
-                  >
-                    [{tf}]
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Drawer: Open-Question & Study Rule Settings */}
-        {activeDrawer === 'study' && (<div data-desk-drawer>
-          <p className="text-xs">Stop source · entry-timeframe structural invalidation</p>
-          <StudySettingsDrawer
-            settings={studySettings}
-            newsWindowsInput={newsWindowsInput}
-            onUpdateSettings={(patch) =>
-              setStudySettings((prev) => ({ ...prev, ...patch }))
-            }
-            onUpdateNewsWindowsInput={setNewsWindowsInput}
-            onResetDefaults={() => {
-              setStudySettings(DEFAULT_LIVE_STUDY_SETTINGS);
-              setNewsWindowsInput('');
-            }}
-          /></div>
-        )}
-
-        {/* Drawer: Chart Visual & Alert Preferences */}
-        {activeDrawer === 'chart' && (
-          <div className="border-t border-ivory-line pt-3 text-xs space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-ink">
-                Chart Display &amp; Notification Controls
-              </span>
-              <span className="font-mono text-[11px] text-amber">
-                user setting – not a teacher rule
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex items-center gap-1.5">
-                <span className="text-ink-muted">Style:</span>
-                {(['classic', 'hollow', 'bars'] as ChartVisualStyle[]).map((style) => (
-                  <button
-                    key={style}
-                    type="button"
-                    onClick={() =>
-                      setChartSettings((s) => ({ ...s, visualStyle: style }))
-                    }
-                    className={`rounded px-2 py-1 text-xs font-medium capitalize ${
-                      chartSettings.visualStyle === style
-                        ? 'bg-charcoal text-white'
-                        : 'border border-ivory-line bg-ivory text-ink'
-                    }`}
-                  >
-                    {style}
-                  </button>
-                ))}
+                      className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
+                        isSameAsPrimary
+                          ? 'bg-ivory-muted text-ink-muted/50 cursor-not-allowed'
+                          : enabled && overlays.showCrossTfOverlays
+                            ? 'bg-teal text-accent-fg'
+                            : 'border border-ivory-line bg-ivory text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      [{tf}]
+                    </button>
+                  );
+                })}
               </div>
+            </div>
+          )}
 
-              <div className="flex items-center gap-1.5">
-                <span className="text-ink-muted">Text size:</span>
-                {(['XS', 'S', 'M', 'L'] as ChartLabelScale[]).map((scale) => (
-                  <button
-                    key={scale}
-                    type="button"
-                    onClick={() =>
-                      setChartSettings((s) => ({ ...s, labelScale: scale }))
-                    }
-                    className={`rounded px-2 py-1 text-xs font-mono font-semibold ${
-                      chartSettings.labelScale === scale
-                        ? 'bg-charcoal text-white'
-                        : 'border border-ivory-line bg-ivory text-ink'
-                    }`}
-                  >
-                    {scale}
-                  </button>
-                ))}
+          {/* Drawer: Open-Question & Study Rule Settings */}
+          {activeDrawer === 'study' && (<div data-desk-drawer>
+            <p className="text-xs">Stop source · entry-timeframe structural invalidation</p>
+            <StudySettingsDrawer
+              settings={studySettings}
+              newsWindowsInput={newsWindowsInput}
+              onUpdateSettings={(patch) =>
+                setStudySettings((prev) => ({ ...prev, ...patch }))
+              }
+              onUpdateNewsWindowsInput={setNewsWindowsInput}
+              onResetDefaults={() => {
+                setStudySettings(DEFAULT_LIVE_STUDY_SETTINGS);
+                setNewsWindowsInput('');
+              }}
+            /></div>
+          )}
+
+          {/* Drawer: Chart Visual & Alert Preferences */}
+          {activeDrawer === 'chart' && (
+            <div className="border-t border-ivory-line pt-3 text-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-ink">
+                  Chart Display &amp; Notification Controls
+                </span>
+                <span className="font-mono text-[11px] text-amber">
+                  user setting – not a teacher rule
+                </span>
               </div>
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-ink-muted">Style:</span>
+                  {(['classic', 'hollow', 'bars'] as ChartVisualStyle[]).map((style) => (
+                    <button
+                      key={style}
+                      type="button"
+                      onClick={() =>
+                        setChartSettings((s) => ({ ...s, visualStyle: style }))
+                      }
+                      className={`rounded px-2 py-1 text-xs font-medium capitalize ${
+                        chartSettings.visualStyle === style
+                          ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
+                          : 'border border-ivory-line bg-ivory text-ink'
+                      }`}
+                    >
+                      {style}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-ink-muted">Text size:</span>
+                  {(['XS', 'S', 'M', 'L'] as ChartLabelScale[]).map((scale) => (
+                    <button
+                      key={scale}
+                      type="button"
+                      onClick={() =>
+                        setChartSettings((s) => ({ ...s, labelScale: scale }))
+                      }
+                      className={`rounded px-2 py-1 text-xs font-mono font-semibold ${
+                        chartSettings.labelScale === scale
+                          ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
+                          : 'border border-ivory-line bg-ivory text-ink'
+                      }`}
+                    >
+                      {scale}
+                    </button>
+                  ))}
+                </div>
 
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink">
                 <input
@@ -1753,8 +2183,9 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>signalsByTf[tf] ?? []) : []}
         onEmptyDoubleClick={()=>void toggleFullscreen()}
         showProjection={showProjection && overlays.showSignals && !overlays.step2CheckMode}
-        compact={compact} fitRequest={fitRequest} toolsRequest={toolsRequest}
+        compact={effectiveCompact} fitRequest={fitRequest} toolsRequest={toolsRequest}
         crosshairTime={panel.crosshairTime} onCrosshairTime={panel.onCrosshairTime}
+        syncedAnchorTime={panel.syncedAnchorTime} onAnchorTimeChange={panel.onAnchorTimeChange}
         timeframe={selectedTimeframe}
         capability={activeCapability}
         candles={effectivePrimaryCandles}
@@ -1789,112 +2220,10 @@ export function LiveMarkingPanel({ studyState, onJumpToRule, panel, markets }: L
         </div>
       )}
 
-      {/* Below-chart Workspace Grid: Why-This-Mark Inspector (+ Step 2 Check Summary OR Full Study Signals) */}
-      <div className="desk-regular grid gap-4 lg:grid-cols-2">
-        <WhyMarkInspectorPanel
-          selectedMark={selectedMark}
-          codebookRules={studyState.rules}
-          recentEvents={primaryStructure?.events}
-          studySettings={studySettings}
-          selectedCoin={selectedCoin}
-          onClearSelection={() => setSelectedMark(null)}
-          onSelectEvent={(evt) => setSelectedMark({ kind: 'event', item: evt })}
+      {!onDockChange && (
+        <LiveMarkingBottomDock
+          dock={dockState}
           onJumpToRule={onJumpToRule}
-        />
-
-        {overlays.step2CheckMode ? (
-          <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-semibold text-ink">
-                Step 2 Check Mode · Parent 1-2-3 &amp; Boxes ({selectedCoin} {selectedTimeframe})
-              </h3>
-              <span className="font-mono text-[11px] font-semibold text-teal">
-                {primaryStructure?.parentDirection?.toUpperCase() ?? 'NEUTRAL'}
-              </span>
-            </div>
-            <div className="rounded border border-ivory-line bg-ivory px-3 py-2 font-mono text-[11px] text-ink-muted">
-              Settings: wickFilter={studySettings.wickFilterEnabled ? `ON (${studySettings.wickMaxMultipleOfBody}x)` : 'OFF'} · bInvalidates={studySettings.bInvalidates ? 'ON' : 'OFF'} · boxInvalidation={studySettings.boxInvalidation ? 'ON' : 'OFF'}
-            </div>
-            <div className="max-h-60 overflow-y-auto divide-y divide-ivory-line/60 rounded border border-ivory-line">
-              {(() => {
-                const parentPts = (primaryStructure?.points ?? []).filter(
-                  (p) => p.scope === 'parent' && (p.pointKey === '1' || p.pointKey === '2' || p.pointKey === '3' || p.pointKey === '3?'),
-                );
-                const parentBoxes = (primaryStructure?.boxes ?? []).filter(
-                  (b) => b.scope === 'parent',
-                );
-                if (parentPts.length === 0 && parentBoxes.length === 0) {
-                  return (
-                    <div className="px-3 py-4 text-center text-xs text-ink-muted">
-                      {primaryStructure?.emptyReason ?? 'Waiting for closed parent marks.'}
-                    </div>
-                  );
-                }
-                return (
-                  <>
-                    {parentPts.map((pt) => (
-                      <button
-                        key={pt.id}
-                        type="button"
-                        onClick={() => setSelectedMark({ kind: 'point', item: pt })}
-                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory ${
-                          selectedMark?.item.id === pt.id ? 'bg-teal-soft/50 font-semibold' : ''
-                        }`}
-                      >
-                        <span className="text-ink">
-                          P{pt.label} ({pt.status})
-                        </span>
-                        <span className="text-ink tabular-nums">
-                          {pt.price.toLocaleString('en-US', { maximumFractionDigits: 2 })} · {new Date(pt.extremeTime).toISOString().slice(0, 16).replace('T', ' ')} UTC
-                        </span>
-                      </button>
-                    ))}
-                    {parentBoxes.map((bx) => (
-                      <button
-                        key={bx.id}
-                        type="button"
-                        onClick={() => setSelectedMark({ kind: 'box', item: bx })}
-                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory ${
-                          selectedMark?.item.id === bx.id ? 'bg-teal-soft/50 font-semibold' : ''
-                        }`}
-                      >
-                        <span className="text-ink">
-                          {bx.kind === 'BRK' ? 'Breaker' : 'QML'} {bx.sourcePointLabel} ({bx.status})
-                        </span>
-                        <span className="text-ink tabular-nums">
-                          {bx.bottom.toLocaleString('en-US', { maximumFractionDigits: 2 })}–{bx.top.toLocaleString('en-US', { maximumFractionDigits: 2 })}
-                        </span>
-                      </button>
-                    ))}
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-        ) : (
-          <StudySignalsPanel
-            primaryTf={selectedTimeframe}
-            model6Context={model6Context}
-            signals={primarySignals}
-            currentPlan={freshPlan ?? null}
-            continuityReport={continuityByTf[selectedTimeframe] ?? null}
-            selectedMarkId={getSelectedMarkId(selectedMark)}
-            onSelectSignal={(sig) => setSelectedMark({ kind: 'signal', item: sig })}
-          />
-        )}
-      </div>
-
-      {/* Cross-TF Event Matrix (1m - 1M) — hidden in Step 2 check mode */}
-      {!overlays.step2CheckMode && compact==='full' && !maximized && !fullscreen && (
-        <CrossTfMatrixPanel
-          selectedTimeframe={selectedTimeframe}
-          capabilities={currentCapabilities}
-          structuresByTf={structuresByTf}
-          signalsByTf={signalsByTf}
-          continuityByTf={continuityByTf}
-          syncingMatrix={syncingMatrix}
-          onSelectTimeframe={setSelectedTimeframe}
-          onSyncAllMatrix={() => void handleSyncAllMatrix()}
         />
       )}
     </div>

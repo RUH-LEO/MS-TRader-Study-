@@ -248,6 +248,11 @@ export interface MotherCandleBox {
   status: 'active' | 'qualified' | 'cancelled' | 'unresolved';
   resolvedAt?: number;
   resolutionNote?: string;
+  decisionCandleTime?: number;
+  decisionClosePrice?: number;
+  unresolvedSubcase?: 'a' | 'b';
+  unresolvedReadings?: [string, string];
+  formingNote?: string;
   rule: RuleAttribution;
   evidence: CandleEvidence[];
 }
@@ -424,6 +429,13 @@ export interface LiveStudySettings {
   newsFilterEnabled: boolean;
   newsCooldownMinutes: number;
 }
+
+export type LiveDisplayMode =
+  | 'clean-chart'
+  | 'core-structure'
+  | 'teacher-marking'
+  | 'setup-analysis'
+  | 'full-research';
 
 export interface LiveOverlayVisibility {
   step2CheckMode: boolean;

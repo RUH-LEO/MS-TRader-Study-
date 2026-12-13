@@ -249,7 +249,7 @@ export function buildStep3VerificationData(
         offMssConfirmIso: offLastMss.confirmationTime ? new Date(offLastMss.confirmationTime).toISOString() : '',
       },
       legacyReportDivergence:
-        'Prior docs/verification/step3_report.md (2026-12-09 UTC) listed stale pre-fix totals (ON 40/22 points, 12/6/0 BOS/MSS/CHoCH, 2 Failed MSS, 6 Sweeps, Double Returns 6, ending at P1 47,751 -> P2 47,365 -> P3 48,026 with 12-08 10:45 FAILED_MSS 47,365; OFF 39/22, 12/6/0, 1 Failed MSS, 7 Sweeps). Current deterministic output fires the Dec 8 09:30Z (confirmed 09:45Z) bullish MSS+ on ON closes 47,946 & 47,826 > protected 47,806, ending with P1 48,026 (P2/P3 pending, preceding bearish P3 47,365).',
+        'Prior docs/verification/step3_report.md listed stale Step 3 totals (ON 40/21, OFF 38/22, QML/BRK 1/4 ON & 1/5 OFF) before Batch 1 fixed `stepLocalAeTracker` so an opposite-colored candle setting a new extreme (`2026-12-04T15:30Z` green `L 50,718 < 15:15Z L 50,782`, matching Zeela `10 Dec 16:00`) opens an RT-2 mother candle instead of being dropped (+4 local points C/D/2/1 and +1 active QML/BRK pair).',
     },
   };
 }

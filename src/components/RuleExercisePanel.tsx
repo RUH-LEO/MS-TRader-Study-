@@ -119,7 +119,7 @@ export function RuleExercisePanel({
 
   if (lecture.status === 'pending') {
     return (
-      <section className="rounded-lg border border-ivory-line bg-white p-5 lg:w-[400px] lg:shrink-0">
+      <section className="rounded-lg border border-ivory-line bg-surface p-5 lg:w-[400px] lg:shrink-0">
         <StatusLabel status="pending" customText="Pending lecture" />
         <h2 className="mt-2 font-display text-xl font-semibold text-ink">
           {lecture.code} — Lecture {String(lecture.lectureNumber).padStart(2, '0')}
@@ -147,7 +147,7 @@ export function RuleExercisePanel({
     return (
       <section
         aria-label="Quick Review Card"
-        className="flex flex-col justify-between rounded-lg border border-ivory-line bg-white p-5 lg:w-[400px] lg:shrink-0"
+        className="flex flex-col justify-between rounded-lg border border-ivory-line bg-surface p-5 lg:w-[400px] lg:shrink-0"
       >
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ivory-line pb-3">
@@ -194,7 +194,7 @@ export function RuleExercisePanel({
                     activeCard.recordingName,
                   )
                 }
-                className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e8379]"
+                className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
               >
                 <Play className="h-3.5 w-3.5" />
                 <span>Watch example ({activeCard.watchExampleTimestamp})</span>
@@ -236,7 +236,7 @@ export function RuleExercisePanel({
               onClick={() =>
                 nextCard && onSelectCard(nextCard.id, nextCard.timestamp)
               }
-              className="inline-flex items-center gap-1.5 rounded bg-charcoal px-3 py-1.5 text-xs font-semibold text-white hover:bg-charcoal-soft disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded border border-active-tab-border bg-active-tab px-3 py-1.5 text-xs font-semibold text-active-tab-fg hover:opacity-90 disabled:opacity-40"
             >
               <span>Next</span>
               <ArrowRight className="h-3.5 w-3.5" />
@@ -290,7 +290,7 @@ export function RuleExercisePanel({
   return (
     <section
       aria-label="Deep Study Notes and Rules"
-      className="flex flex-col rounded-lg border border-ivory-line bg-white lg:w-[410px] lg:shrink-0"
+      className="flex flex-col rounded-lg border border-ivory-line bg-surface lg:w-[410px] lg:shrink-0"
     >
       {/* Mode & Sub-tab Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ivory-line px-3 py-2.5">
@@ -308,8 +308,8 @@ export function RuleExercisePanel({
               onClick={() => setDeepTab(tab.id)}
               className={`whitespace-nowrap rounded px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                 deepTab === tab.id
-                  ? 'bg-charcoal text-white'
-                  : 'text-ink-muted hover:bg-ivory-muted hover:text-ink'
+                  ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
+                  : 'border border-transparent text-ink-muted hover:bg-ivory-muted hover:text-ink'
               }`}
             >
               {tab.label}
@@ -509,7 +509,7 @@ export function RuleExercisePanel({
                       </ul>
                     </div>
 
-                    <div className="rounded border border-ivory-line bg-white p-3">
+                    <div className="rounded border border-ivory-line bg-surface p-3">
                       <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
                         Working Interpretation
                       </p>
@@ -566,7 +566,7 @@ export function RuleExercisePanel({
                                   `Approved v${selectedRule.version} for JSON codebook export.`,
                                 );
                               }}
-                              className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e8379]"
+                              className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
                             >
                               <ShieldCheck className="h-3.5 w-3.5" />
                               <span>
@@ -696,7 +696,7 @@ export function RuleExercisePanel({
                         value={draftWording}
                         onChange={(e) => setDraftWording(e.target.value)}
                         placeholder="Write the exact wording you trust for your automation codebook..."
-                        className="mt-1 w-full rounded border border-ivory-line bg-white p-2.5 text-xs leading-relaxed text-ink focus:border-teal focus:outline-none"
+                        className="mt-1 w-full rounded border border-ivory-line bg-surface p-2.5 text-xs leading-relaxed text-ink focus:border-teal focus:outline-none"
                       />
                     </div>
 
@@ -712,7 +712,7 @@ export function RuleExercisePanel({
                         rows={2}
                         value={draftPlainMeaning}
                         onChange={(e) => setDraftPlainMeaning(e.target.value)}
-                        className="mt-1 w-full rounded border border-ivory-line bg-white p-2 text-xs text-ink"
+                        className="mt-1 w-full rounded border border-ivory-line bg-surface p-2 text-xs text-ink"
                       />
                     </div>
 
@@ -728,7 +728,7 @@ export function RuleExercisePanel({
                         rows={2}
                         value={draftCondition}
                         onChange={(e) => setDraftCondition(e.target.value)}
-                        className="mt-1 w-full rounded border border-ivory-line bg-white p-2 text-xs text-ink"
+                        className="mt-1 w-full rounded border border-ivory-line bg-surface p-2 text-xs text-ink"
                       />
                     </div>
 
@@ -744,7 +744,7 @@ export function RuleExercisePanel({
                         rows={2}
                         value={draftInvalidation}
                         onChange={(e) => setDraftInvalidation(e.target.value)}
-                        className="mt-1 w-full rounded border border-ivory-line bg-white p-2 text-xs text-ink"
+                        className="mt-1 w-full rounded border border-ivory-line bg-surface p-2 text-xs text-ink"
                       />
                     </div>
 
@@ -759,7 +759,7 @@ export function RuleExercisePanel({
                       <button
                         type="button"
                         onClick={() => handleSave(false)}
-                        className="inline-flex items-center gap-1.5 rounded border border-charcoal bg-white px-3 py-1.5 font-semibold text-ink hover:bg-ivory-muted"
+                        className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-surface px-3 py-1.5 font-semibold text-ink hover:bg-ivory-muted"
                       >
                         <Save className="h-3.5 w-3.5" />
                         <span>
@@ -774,7 +774,7 @@ export function RuleExercisePanel({
                           draftStatus === 'unresolved' || !draftWording.trim()
                         }
                         onClick={() => handleSave(true)}
-                        className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-1.5 font-semibold text-white hover:bg-[#1e8379] disabled:opacity-40"
+                        className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-1.5 font-semibold text-accent-fg hover:opacity-90 disabled:opacity-40"
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
                         <span>Approve for Codebook</span>
@@ -849,7 +849,7 @@ export function RuleExercisePanel({
                           m.recordingName ?? activeCard.recordingName,
                         )
                       }
-                      className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2 py-1 text-xs text-ink hover:border-teal hover:text-teal"
+                      className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 text-xs text-ink hover:border-teal hover:text-teal"
                     >
                       <span className="font-mono font-semibold text-teal tabular-nums">
                         {m.timestamp}
@@ -872,7 +872,7 @@ export function RuleExercisePanel({
                       activeCard.recordingName,
                     )
                   }
-                  className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e8379]"
+                  className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
                 >
                   <Play className="h-3.5 w-3.5" />
                   <span>Jump to {activeCard.watchExampleTimestamp}</span>
@@ -963,14 +963,14 @@ export function RuleExercisePanel({
                     return (
                       <div key={`${line.partLabel ?? ''}-${line.timestamp}-${i}`}>
                         {showPartHeader && (
-                          <div className="mt-2 mb-1 rounded border border-teal/30 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-teal first:mt-0">
+                          <div className="mt-2 mb-1 rounded border border-teal/30 bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-teal first:mt-0">
                             {line.partLabel}
                           </div>
                         )}
                         <button
                           type="button"
                           onClick={() => onWatchExample(line.timestamp, line.recordingName)}
-                          className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-white/80"
+                          className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-surface/80"
                         >
                           <span className="shrink-0 font-mono text-[11px] font-semibold text-teal tabular-nums">
                             {line.timestamp}

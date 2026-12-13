@@ -44,7 +44,7 @@ export function GlossarySearchView({
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       {/* Search Bar */}
-      <section className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6">
+      <section className="rounded-lg border border-ivory-line bg-surface p-5 sm:p-6">
         <h1 className="font-display text-2xl font-semibold text-ink">
           Search Imported Lectures &amp; Domain Glossary
         </h1>
@@ -124,7 +124,7 @@ export function GlossarySearchView({
                     <button
                       type="button"
                       onClick={() => onOpenSearchResult(item)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded border border-ivory-line bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-ivory-muted"
+                      className="inline-flex shrink-0 items-center gap-1 rounded border border-ivory-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-ivory-muted"
                     >
                       <span>Open</span>
                       <ArrowRight className="h-3 w-3" />
@@ -138,7 +138,7 @@ export function GlossarySearchView({
       </section>
 
       {/* Course Glossary */}
-      <section className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6">
+      <section className="rounded-lg border border-ivory-line bg-surface p-5 sm:p-6">
         <div className="flex items-center gap-2 border-b border-ivory-line pb-3">
           <BookOpen className="h-4 w-4 text-teal" />
           <h2 className="font-display text-xl font-semibold text-ink">

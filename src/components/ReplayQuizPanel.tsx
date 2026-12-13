@@ -81,8 +81,8 @@ export function ReplayQuizPanel({
                     ? 'border-teal bg-teal-soft/70 text-ink'
                     : 'border-amber bg-amber-soft text-ink'
                   : isSelected
-                    ? 'border-charcoal bg-white text-ink'
-                    : 'border-ivory-line bg-white/70 text-ink hover:bg-white'
+                    ? 'border-teal bg-surface text-ink'
+                    : 'border-ivory-line bg-surface/75 text-ink hover:bg-surface'
               }`}
             >
               <input
@@ -109,7 +109,7 @@ export function ReplayQuizPanel({
             type="button"
             disabled={!selectedId}
             onClick={handleSubmit}
-            className="inline-flex items-center gap-1.5 rounded bg-charcoal px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-charcoal-soft disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded border border-active-tab-border bg-active-tab px-4 py-2 text-xs font-semibold text-active-tab-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Eye className="h-3.5 w-3.5" />
             <span>Submit & reveal teacher’s explanation</span>
@@ -141,7 +141,7 @@ export function ReplayQuizPanel({
             <button
               type="button"
               onClick={() => onPlayRevealClip(quiz.revealTimestamp)}
-              className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1e8379]"
+              className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
             >
               <Play className="h-3.5 w-3.5" />
               <span>Play teacher’s explanation ({quiz.revealTimestamp})</span>
@@ -153,7 +153,7 @@ export function ReplayQuizPanel({
                 setSubmittedOptionId(null);
                 onResetQuiz();
               }}
-              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-3 py-2 text-xs font-medium text-ink hover:bg-ivory-muted"
+              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-ivory-muted"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Try again</span>

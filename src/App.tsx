@@ -12,7 +12,9 @@ import {
   Home,
   Layers,
   MessageSquare,
+  Moon,
   Search,
+  Sun,
 } from 'lucide-react';
 import { AskCourseView } from './components/AskCourseView';
 import { ChartLightbox } from './components/ChartLightbox';
@@ -108,8 +110,27 @@ import {
 } from './utils/studyLogic';
 
 const STORAGE_KEY = 'ms-trader-study-desk-v1';
+const THEME_STORAGE_KEY = 'ms-study.theme.v1';
 
 export default function App() {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota issues gracefully
+    }
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
   const [state, setState] = useState<StudyDeskState>(() => {
     const seed = createInitialStudyDeskState();
     try {
@@ -1724,8 +1745,8 @@ export default function App() {
                     onClick={() => setView(navItem.id)}
                     className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       active
-                        ? 'bg-charcoal text-white'
-                        : 'text-ink-muted hover:bg-ivory-muted hover:text-ink'
+                        ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
+                        : 'border border-transparent text-ink-muted hover:bg-ivory-muted hover:text-ink'
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1736,14 +1757,28 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              aria-label={theme === 'dark' ? 'Switch to Warm Pearl light theme' : 'Switch to Midnight Navy dark theme'}
+              title={theme === 'dark' ? 'Switch to Warm Pearl light theme' : 'Switch to Midnight Navy dark theme'}
+              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink whitespace-nowrap shrink-0 hover:bg-ivory-muted"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-3.5 w-3.5 text-amber" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5 text-teal" aria-hidden="true" />
+              )}
+              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
                 setImportDefaultTarget('lecture');
                 setImportOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-3 py-1.5 text-xs font-semibold text-ink whitespace-nowrap shrink-0 hover:bg-ivory-muted"
+              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink whitespace-nowrap shrink-0 hover:bg-ivory-muted"
             >
               <FolderInput className="h-3.5 w-3.5 text-teal" />
               <span>Import lecture folder</span>
@@ -1751,7 +1786,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setExportOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#1e8379]"
+              className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-accent-fg whitespace-nowrap shrink-0 hover:opacity-90"
             >
               <Download className="h-3.5 w-3.5" />
               <span>Export course pack ({stats.approvedRuleCount})</span>
@@ -1786,7 +1821,7 @@ export default function App() {
               onClick={() => setView(navItem.id)}
               className={`shrink-0 whitespace-nowrap rounded px-2.5 py-1 text-xs font-semibold ${
                 currentView === navItem.id
-                  ? 'bg-charcoal text-white'
+                  ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
                   : 'text-ink-muted hover:bg-ivory-muted'
               }`}
             >
@@ -1867,7 +1902,7 @@ export default function App() {
                           setDeepLinkOrigin(null);
                           setView(dest);
                         }}
-                        className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1 font-semibold text-white whitespace-nowrap hover:bg-[#1e8379]"
+                        className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1 font-semibold text-accent-fg whitespace-nowrap hover:opacity-90"
                       >
                         <ArrowLeft className="h-3.5 w-3.5" />
                         <span>Return to {deepLinkOrigin.fromLabel}</span>
@@ -1875,7 +1910,7 @@ export default function App() {
                     ) : deepLinkOrigin.returnUrl ? (
                       <a
                         href={deepLinkOrigin.returnUrl}
-                        className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1 font-semibold text-white whitespace-nowrap hover:bg-[#1e8379]"
+                        className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1 font-semibold text-accent-fg whitespace-nowrap hover:opacity-90"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                         <span>Return to Trady</span>
@@ -1884,7 +1919,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setDeepLinkOrigin(null)}
-                        className="rounded border border-ivory-line bg-white px-2.5 py-1 font-semibold text-ink hover:bg-ivory-muted"
+                        className="rounded border border-ivory-line bg-surface px-2.5 py-1 font-semibold text-ink hover:bg-ivory-muted"
                       >
                         Dismiss
                       </button>
@@ -1921,7 +1956,7 @@ export default function App() {
                         },
                       }));
                     }}
-                    className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1 font-semibold text-white whitespace-nowrap hover:bg-[#1e8379]"
+                    className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1 font-semibold text-accent-fg whitespace-nowrap hover:opacity-90"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     <span>Return to question</span>

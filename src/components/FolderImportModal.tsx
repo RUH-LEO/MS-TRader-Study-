@@ -159,7 +159,7 @@ export function FolderImportModal({
       aria-modal="true"
       aria-label="Import Lecture Folder or Reference Set"
     >
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-ivory-line bg-white shadow-xl">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-ivory-line bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-ivory-line px-5 py-4">
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.06em] text-teal">
@@ -257,8 +257,8 @@ export function FolderImportModal({
                     onClick={() => void handleChangeTargetMode(opt.id)}
                     className={`rounded border px-3 py-1.5 text-xs font-semibold transition-colors ${
                       targetMode === opt.id
-                        ? 'border-teal bg-teal text-white'
-                        : 'border-ivory-line bg-white text-ink hover:border-teal'
+                        ? 'border-teal bg-teal text-accent-fg'
+                        : 'border-ivory-line bg-surface text-ink hover:border-teal'
                     }`}
                   >
                     {opt.label}
@@ -279,7 +279,7 @@ export function FolderImportModal({
                   id="import-target-lecture"
                   value={targetLecture}
                   onChange={(e) => setTargetLecture(Number(e.target.value))}
-                  className="mt-1.5 w-full rounded border border-ivory-line bg-white px-3 py-2 text-sm text-ink focus:border-teal focus:outline-none"
+                  className="mt-1.5 w-full rounded border border-ivory-line bg-surface px-3 py-2 text-sm text-ink focus:border-teal focus:outline-none"
                 >
                   {Array.from({ length: 18 }, (_, i) => i + 1).map((num) => (
                     <option key={num} value={num}>
@@ -364,7 +364,7 @@ export function FolderImportModal({
                     return (
                       <div
                         key={key}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-ivory-line bg-white px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-ivory-line bg-surface px-3 py-2"
                       >
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-mono text-[11px] font-semibold text-ink">
@@ -410,7 +410,7 @@ export function FolderImportModal({
               </div>
 
               {!isReferenceTarget && (
-                <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded border border-ivory-line bg-white p-3 text-ink sm:grid-cols-2">
+                <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded border border-ivory-line bg-surface p-3 text-ink sm:grid-cols-2">
                   <div className="flex justify-between gap-2">
                     <dt className="text-ink-muted">Primary Transcript:</dt>
                     <dd className="truncate font-mono font-medium">
@@ -446,14 +446,14 @@ export function FolderImportModal({
                 {classified.fileAudit.map((entry, idx) => (
                   <li
                     key={`${entry.relativePath}-${idx}`}
-                    className="flex items-start gap-2 rounded border border-ivory-line bg-white px-2.5 py-2"
+                    className="flex items-start gap-2 rounded border border-ivory-line bg-surface px-2.5 py-2"
                   >
                     {entry.disposition === 'recognized' ? (
                       <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" />
                     ) : entry.disposition === 'skipped' ? (
                       <MinusCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber" />
                     ) : (
-                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -466,7 +466,7 @@ export function FolderImportModal({
                               ? 'text-teal'
                               : entry.disposition === 'skipped'
                                 ? 'text-amber'
-                                : 'text-red-700'
+                                : 'text-rose-700 dark:text-rose-400'
                           }`}
                         >
                           {entry.disposition} · {entry.assignedRole}
@@ -495,7 +495,7 @@ export function FolderImportModal({
             type="button"
             disabled={!classified || importing}
             onClick={() => void handleApply()}
-            className="rounded bg-teal px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e8379] disabled:opacity-40"
+            className="rounded bg-teal px-4 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-40"
           >
             {importing
               ? 'Saving to local device...'

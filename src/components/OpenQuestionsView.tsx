@@ -23,7 +23,7 @@ export function OpenQuestionsView({
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <div className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6">
+      <div className="rounded-lg border border-ivory-line bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <StatusLabel
@@ -49,7 +49,7 @@ export function OpenQuestionsView({
           return (
             <article
               key={q.id}
-              className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6"
+              className="rounded-lg border border-ivory-line bg-surface p-5 sm:p-6"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ivory-line pb-3">
                 <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-ink-muted tabular-nums">
@@ -94,7 +94,7 @@ export function OpenQuestionsView({
                     {[q.comparison.left, q.comparison.right].map((side, idx) => (
                       <div
                         key={idx}
-                        className="flex flex-col justify-between rounded border border-ivory-line bg-white p-3.5"
+                        className="flex flex-col justify-between rounded border border-ivory-line bg-surface p-3.5"
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
@@ -183,7 +183,7 @@ export function OpenQuestionsView({
                     onClick={() =>
                       onResolveQuestion(q.id, currentDraft, approveLinked)
                     }
-                    className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1e8379] disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-accent-fg hover:opacity-90 disabled:opacity-40"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>

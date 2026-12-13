@@ -31,7 +31,7 @@ const names: Record<ChartLayer, string> = {
   tp2: 'TP2',
   mother: 'Mother candle',
 };
-type Preset = 'Clean' | 'Structure' | 'Full study' | 'Parent only';
+type Preset = 'Clean chart' | 'Core structure' | 'Teacher marking' | 'Setup analysis' | 'Full research' | 'Parent only';
 export type { Preset };
 
 function mergeSaved<T>(defaults: T, stored: unknown): T {
@@ -106,11 +106,42 @@ export function ChartStyleEditor({
     <section className="style-editor">
       <div className="desk-bar">
         <strong>Overlay presets</strong>
-        {(['Clean', 'Structure', 'Full study', 'Parent only'] as Preset[]).map((p) => (
-          <button key={p} onClick={() => onPreset(p)}>
+        {(['Clean chart', 'Core structure', 'Teacher marking', 'Setup analysis', 'Full research', 'Parent only'] as Preset[]).map((p) => (
+          <button key={p} type="button" onClick={() => onPreset(p)}>
             {p}
           </button>
         ))}
+        <span className="ml-2 font-semibold">Canvas</span>
+        <button
+          type="button"
+          aria-pressed={value.background.toLowerCase() === '#0c131d'}
+          onClick={() =>
+            onChange({
+              ...value,
+              background: '#0c131d',
+              grid: '#172233',
+              candleUp: '#2dd4bf',
+              candleDown: '#fb7185',
+            })
+          }
+        >
+          Midnight Navy
+        </button>
+        <button
+          type="button"
+          aria-pressed={value.background.toLowerCase() === '#faf7f2'}
+          onClick={() =>
+            onChange({
+              ...value,
+              background: '#faf7f2',
+              grid: '#e5ded0',
+              candleUp: '#176961',
+              candleDown: '#c2414b',
+            })
+          }
+        >
+          Warm Pearl
+        </button>
       </div>
       <div className="desk-bar">
         <label>

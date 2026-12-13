@@ -1,11 +1,15 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-display: "Fraunces", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  /* Warm Pearl Light Mode defaults */
   --color-ivory: #faf7f2;
+  --color-surface: #ffffff;
   --color-ivory-muted: #f2ece1;
   --color-ivory-line: #dfd7c8;
   --color-charcoal: #1c2024;
@@ -17,6 +21,36 @@
   --color-teal-soft: #e6f2f0;
   --color-amber: #a85f0a;
   --color-amber-soft: #fdf2e3;
+  --color-accent-fg: #ffffff;
+  --color-active-tab: #1c2024;
+  --color-active-tab-fg: #ffffff;
+  --color-active-tab-border: #1c2024;
+}
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+  /* Deep Midnight Navy Dark Mode */
+  --color-ivory: #0b111a;
+  --color-surface: #111926;
+  --color-ivory-muted: #182233;
+  --color-ivory-line: #233044;
+  --color-charcoal: #111926;
+  --color-charcoal-deep: #090e16;
+  --color-charcoal-soft: #1e2d42;
+  --color-ink: #eef2f7;
+  --color-ink-muted: #98a6b8;
+  --color-teal: #2dd4bf;
+  --color-teal-soft: #102b2a;
+  --color-amber: #d6b273;
+  --color-amber-soft: #261f14;
+  --color-accent-fg: #071318;
+  --color-active-tab: #1c2c40;
+  --color-active-tab-fg: #f3f7fc;
+  --color-active-tab-border: #385170;
 }
 
 @layer base {
@@ -26,6 +60,7 @@
     color: var(--color-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
+    transition: background-color 150ms ease, color 150ms ease;
   }
 
   .tabular-nums {

@@ -336,7 +336,7 @@ export function MediaStage({
               onClick={() =>
                 handleOpenWatchExample(watchTs, activeCard?.recordingName)
               }
-              className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#1e8379]"
+              className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-accent-fg whitespace-nowrap shrink-0 transition-opacity hover:opacity-90"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Watch example ({watchTs})</span>
@@ -799,7 +799,7 @@ export function MediaStage({
                                     card.recordingName,
                                   );
                                 }}
-                                className="inline-flex items-center gap-1 rounded bg-teal px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1e8379]"
+                                className="inline-flex items-center gap-1 rounded bg-teal px-2.5 py-1 text-[11px] font-semibold text-accent-fg hover:opacity-90"
                               >
                                 <Play className="h-3 w-3" />
                                 <span>

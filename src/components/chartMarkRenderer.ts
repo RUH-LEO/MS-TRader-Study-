@@ -242,20 +242,74 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     ctx.stroke();
     ctx.restore();
   };
-  const borderBox = (layer: ChartLayer, l: number, r: number, top: number, bottom: number) => {
+  const borderBox = (
+    layer: ChartLayer,
+    l: number,
+    r: number,
+    top: number,
+    bottom: number,
+    direction?: 'bullish' | 'bearish',
+  ) => {
     const st = appearance.layers[layer],
       y1 = priceToY(top),
       y2 = priceToY(bottom);
     if (r < l || y2 < 0 || y1 > height) return;
+    const boxW = Math.max(1, r - l);
+    const boxH = Math.max(1, y2 - y1);
+    const strokeCol =
+      layer === 'breaker' && direction
+        ? direction === 'bullish'
+          ? st.upColor
+          : st.downColor
+        : st.color;
+    const topCol =
+      layer === 'breaker' && direction ? strokeCol : st.topColor;
+    const botCol =
+      layer === 'breaker' && direction ? strokeCol : st.bottomColor;
+
+    if (layer === 'fvg') {
+      const ch = Math.min(6, boxW * 0.25, boxH * 0.25);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(l + ch, y1);
+      ctx.lineTo(r - ch, y1);
+      ctx.lineTo(r, y1 + ch);
+      ctx.lineTo(r, y2 - ch);
+      ctx.lineTo(r - ch, y2);
+      ctx.lineTo(l + ch, y2);
+      ctx.lineTo(l, y2 - ch);
+      ctx.lineTo(l, y1 + ch);
+      ctx.closePath();
+      ctx.fillStyle = st.fill;
+      ctx.globalAlpha = st.fillOpacity;
+      ctx.fill();
+      // Subtle diagonal hatching so FVGs stay visually distinct from QML/Breaker zones
+      ctx.clip();
+      ctx.strokeStyle = strokeCol;
+      ctx.globalAlpha = Math.min(0.32, st.fillOpacity * 2.2);
+      ctx.lineWidth = 0.85;
+      const step = 10;
+      ctx.beginPath();
+      for (let d = -boxH; d < boxW + boxH; d += step) {
+        ctx.moveTo(l + d, y2);
+        ctx.lineTo(l + d + boxH, y1);
+      }
+      ctx.stroke();
+      ctx.restore();
+      line(l + ch, y1, r - ch, y1, topCol, st.width, st.topDash);
+      line(l + ch, y2, r - ch, y2, botCol, st.width, st.bottomDash);
+      return;
+    }
+
     ctx.save();
-    ctx.fillStyle = st.fill;
+    ctx.fillStyle = layer === 'breaker' && direction ? strokeCol : st.fill;
     ctx.globalAlpha = st.fillOpacity;
-    ctx.fillRect(l, y1, r - l, Math.max(1, y2 - y1));
+    ctx.fillRect(l, y1, boxW, boxH);
     ctx.restore();
-    line(l, y1, r, y1, st.topColor, st.width, st.topDash);
-    line(l, y2, r, y2, st.bottomColor, st.width, st.bottomDash);
-    line(l, y1, l, y2, st.color, st.width, st.dash);
-    line(r, y1, r, y2, st.color, st.width, st.dash);
+    line(l, y1, r, y1, topCol, st.width, st.topDash);
+    line(l, y2, r, y2, botCol, st.width, st.bottomDash);
+    line(l, y1, l, y2, strokeCol, st.width, st.dash);
+    line(r, y1, r, y2, strokeCol, st.width, st.dash);
   };
   const addLabel = (label: Label) => {
     if (label.y < 0 || label.y > height || label.x < 0 || label.x > width) return;
@@ -264,10 +318,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   const intersects = (a: Rect, b: Rect) =>
     a.x1 < b.x2 + 2 && a.x2 + 2 > b.x1 && a.y1 < b.y2 + 2 && a.y2 + 2 > b.y1;
   const candleClearance = s.candles.map((c, i) => ({
-    x1: (i + 0.5) * s.slot - s.candleWidth / 2,
-    x2: (i + 0.5) * s.slot + s.candleWidth / 2,
-    y1: priceToY(c.high),
-    y2: priceToY(c.low),
+    x1: (i + 0.5) * s.slot - s.candleWidth / 2 - 2,
+    x2: (i + 0.5) * s.slot + s.candleWidth / 2 + 2,
+    y1: priceToY(c.high) - 3,
+    y2: priceToY(c.low) + 3,
   }));
   function paintLabel(l: Label) {
     const st = appearance.layers[l.layer],
@@ -395,7 +449,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const x2 = appearance.zoneBars && b.sourceCandleTime >= first ? Math.min(end, x1 + s.slot * appearance.zoneBars) : end;
     const y1 = priceToY(b.top),
       y2 = priceToY(b.bottom);
-    queue(key, () => borderBox(key, x1, x2, b.top, b.bottom));
+    queue(key, () => borderBox(key, x1, x2, b.top, b.bottom, b.direction));
     const target: WhyMarkTarget = { kind: 'box', item: b };
     hits.push({ id: b.id, x1, x2, y1, y2, priority: 1, target });
     const star = fibConfluence(
@@ -465,23 +519,133 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
   }
   for (const mc of s.structure?.motherCandles ?? []) {
-    if (mc.status !== 'qualified' || check || !overlays.showMotherCandles || !plane('mother') || !visibleTime(mc.openTime)) continue;
-    const x = timeToX(mc.openTime);
-    const top = mc.direction === 'bullish' ? mc.openPrice : mc.highPrice;
-    const bottom = mc.direction === 'bullish' ? mc.lowPrice : mc.openPrice;
+    if (mc.status === 'cancelled' || check || !overlays.showMotherCandles || !plane('mother')) continue;
+    const isRedMother = mc.direction === 'bullish';
+    const farPrice = isRedMother ? mc.lowPrice : mc.highPrice;
+    const tipPrice = isRedMother ? mc.highPrice : mc.lowPrice;
+    const bandTop = Math.max(mc.openPrice, farPrice);
+    const bandBottom = Math.min(mc.openPrice, farPrice);
     const resolutionBar = mc.evidence.at(-1);
-    const right = mc.resolvedAt == null || !resolutionBar || resolutionBar.openTime > last
-      ? width
-      : Math.min(width, timeToX(resolutionBar.openTime) + s.slot / 2);
-    queue('mother', () => borderBox('mother', x, Math.max(x + 1, right), top, bottom));
+    const endOpenTime = mc.decisionCandleTime ?? resolutionBar?.openTime ?? s.candles[s.candles.length - 1].openTime;
+    if (mc.openTime > last || endOpenTime < first) continue;
+
+    const motherX = timeToX(mc.openTime);
+    const xLeft = mc.openTime < first ? 0 : motherX;
+    const rightRaw =
+      mc.status === 'active' || endOpenTime > last
+        ? Math.min(width, mc.status === 'active' ? timeToX(s.candles[s.candles.length - 1].openTime) + s.slot * 0.45 : width)
+        : Math.min(width, timeToX(endOpenTime) + s.slot * 0.35);
+    const xRight = Math.max(xLeft + 2, rightRaw);
+
+    const yOpen = priceToY(mc.openPrice);
+    const yFar = priceToY(farPrice);
+    const yTip = priceToY(tipPrice);
+    const yBandTop = Math.min(yOpen, yFar);
+    const yBandH = Math.max(1, Math.abs(yFar - yOpen));
+    const selected = s.selectedId === mc.id;
+
+    const strokeColor =
+      mc.status === 'qualified'
+        ? '#cbd5e1'
+        : mc.status === 'unresolved'
+          ? '#f59e0b'
+          : '#94a3b8';
+    const tipColor =
+      mc.status === 'qualified'
+        ? '#f59e0b'
+        : mc.status === 'unresolved'
+          ? '#fb923c'
+          : '#a78bfa';
+    const bandDash: LinePattern =
+      mc.status === 'qualified' ? 'solid' : mc.status === 'unresolved' ? 'dashed' : 'dotted';
+    const fillAlpha = mc.status === 'qualified' ? 0.1 : mc.status === 'unresolved' ? 0.11 : 0.07;
+
+    queue('mother', () => {
+      // 1. Shaded open <-> far band
+      ctx.save();
+      ctx.fillStyle = strokeColor;
+      ctx.globalAlpha = fillAlpha;
+      ctx.fillRect(xLeft, yBandTop, xRight - xLeft, yBandH);
+      ctx.restore();
+
+      line(xLeft, yOpen, xRight, yOpen, strokeColor, selected ? 1.8 : 1.15, bandDash);
+      line(xLeft, yFar, xRight, yFar, strokeColor, selected ? 1.8 : 1.15, bandDash);
+
+      // 2. Separate dashed near wick tip line
+      line(xLeft, yTip, xRight, yTip, tipColor, selected ? 1.6 : 1.1, 'dashed');
+
+      // 3. Rounded outline on the original mother candle only when its timestamp is visible
+      if (visibleTime(mc.openTime)) {
+        const yHigh = priceToY(mc.highPrice) - 2;
+        const yLow = priceToY(mc.lowPrice) + 2;
+        const boxW = Math.max(s.candleWidth + 6, Math.min(s.slot * 0.88, s.candleWidth + 10));
+        ctx.save();
+        ctx.strokeStyle = selected ? '#ffffff' : strokeColor;
+        ctx.lineWidth = selected ? 2 : 1.4;
+        ctx.setLineDash(mc.status === 'active' ? [3, 2] : []);
+        ctx.beginPath();
+        ctx.roundRect(motherX - boxW / 2, yHigh, boxW, Math.max(6, yLow - yHigh), 3);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 4. Decision candle close dot
+      if (mc.decisionCandleTime != null && mc.decisionClosePrice != null && visibleTime(mc.decisionCandleTime)) {
+        const dx = timeToX(mc.decisionCandleTime);
+        const dy = priceToY(mc.decisionClosePrice);
+        ctx.save();
+        ctx.fillStyle = strokeColor;
+        ctx.strokeStyle = '#0f1318';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(dx, dy, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+
+    const target: WhyMarkTarget = { kind: 'mother', item: mc };
+    hits.push({
+      id: mc.id,
+      x1: xLeft,
+      x2: xRight,
+      y1: Math.min(yOpen, yFar, yTip) - 3,
+      y2: Math.max(yOpen, yFar, yTip) + 3,
+      priority: 2,
+      target,
+    });
+    if (visibleTime(mc.openTime)) {
+      const boxW = Math.max(s.candleWidth + 6, Math.min(s.slot * 0.88, s.candleWidth + 10));
+      hits.push({
+        id: mc.id + '-outline',
+        x1: motherX - boxW / 2,
+        x2: motherX + boxW / 2,
+        y1: priceToY(mc.highPrice) - 3,
+        y2: priceToY(mc.lowPrice) + 3,
+        priority: 3,
+        target,
+      });
+    }
+
+    const mcBadgeText =
+      mc.status === 'qualified'
+        ? 'MC · QUAL'
+        : mc.status === 'unresolved'
+          ? `MC · UNRES${mc.unresolvedSubcase ? ` (${mc.unresolvedSubcase})` : ''}`
+          : mc.formingNote?.startsWith('Conditional')
+            ? 'MC · COND'
+            : 'MC · PEND';
     addLabel({
       id: mc.id,
       layer: 'mother',
-      text: 'MC',
-      x,
-      y: priceToY(top),
-      target: { kind: 'mother', item: mc },
-      status: mc.status,
+      text: mcBadgeText,
+      x: visibleTime(mc.openTime) ? motherX : xLeft + 6,
+      y: priceToY(isRedMother ? bandTop : bandBottom),
+      high: isRedMother,
+      color: strokeColor,
+      target,
+      status: mc.status === 'active' ? 'developing' : mc.status,
     });
   }
   for (const e of s.structure?.events ?? []) {
@@ -905,7 +1069,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         { bar: 0, price: candle.close },
         { bar: 4, price: touchTarget },
         { bar: 10, price: reactTarget },
-      ], 'Hypothetical · 10 candles · trigger pending');
+      ], 'Hypothetical Projection (visual-only · trigger pending)');
     }
   }
   if (s.projection && !check && overlays.showSignals) {
@@ -919,7 +1083,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (entryAhead) points.push({bar:3,price:plan.entryPrice});
     points.push({bar:Number.isFinite(plan.tp2) ? 7 : 10,price:plan.tp1});
     if (Number.isFinite(plan.tp2)) points.push({bar:10,price:target});
-    if (Number.isFinite(target)) drawScenario(x, points, 'Hypothetical · 10 candles', plan.stopLoss);
+    if (Number.isFinite(target)) drawScenario(x, points, 'Hypothetical Projection (visual-only · 10 bars)', plan.stopLoss);
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();

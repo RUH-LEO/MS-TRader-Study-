@@ -68,33 +68,56 @@ export interface ChartAppearance {
   grid: string;
 }
 
+export const MIDNIGHT_NAVY_CANVAS = {
+  background: '#0c131d',
+  grid: '#172233',
+  candleUp: '#2dd4bf',
+  candleDown: '#fb7185',
+} as const;
+
+export const WARM_PEARL_CANVAS = {
+  background: '#faf7f2',
+  grid: '#e5ded0',
+  candleUp: '#176961',
+  candleDown: '#c2414b',
+} as const;
+
 const palette: Record<ChartLayer, string> = {
-  parent: '#4dd4be',
+  parent: '#2dd4bf',
   local: '#c49af9',
   imports: '#6cc5db',
   bos: '#38bdf8',
-  mss: '#55d6a1',
-  choch: '#ffc16a',
-  sweep: '#f4be57',
-  qml: '#49c6d6',
-  breaker: '#e9b65a',
+  mss: '#34d399',
+  choch: '#f59e0b',
+  sweep: '#e879f9',
+  qml: '#a78bfa',
+  breaker: '#34d399',
   historical: '#8996a9',
-  fib: '#94bce9',
-  swingParent: '#15bd97',
+  fib: '#93c5fd',
+  swingParent: '#14b8a6',
   swingLocal: '#7fa7ec',
-  signals: '#caeadd',
-  entry: '#76c9f1',
-  sl: '#fa758c',
-  tp1: '#55dca7',
-  tp2: '#9ac1ff',
-  fvg: '#8faeff',
-  doubleReturn: '#e5a165',
-  mother: '#caa6ff',
+  signals: '#cbd5e1',
+  entry: '#7dd3fc',
+  sl: '#fb7185',
+  tp1: '#2dd4bf',
+  tp2: '#93c5fd',
+  fvg: '#60a5fa',
+  doubleReturn: '#38bdf8',
+  mother: '#cbd5e1',
 };
+
+const defaultDash = (key: ChartLayer): LinePattern => {
+  if (key === 'mss' || key === 'entry') return 'solid';
+  if (key === 'sweep' || key === 'tp1' || key === 'tp2') return 'dotted';
+  return 'dashed';
+};
+
 export const DEFAULT_APPEARANCE: ChartAppearance = {
   layers: Object.fromEntries(
     chartLayers.map((key) => {
       const color = palette[key];
+      const dash = defaultDash(key);
+      const isBreaker = key === 'breaker';
       return [
         key,
         {
@@ -102,22 +125,22 @@ export const DEFAULT_APPEARANCE: ChartAppearance = {
           color,
           textColor: color,
           textSize: 11,
-          badgeColor: '#182331',
+          badgeColor: '#131d2b',
           badgeMode: 'fixed',
-          badgeOpacity: key === 'historical' ? 0.6 : 0.88,
-          width: 1,
-          dash: 'dashed',
-          front: !['qml', 'breaker', 'historical', 'mother', 'fib', 'imports'].includes(key),
+          badgeOpacity: key === 'historical' ? 0.56 : 0.9,
+          width: key === 'mss' ? 1.5 : 1.15,
+          dash,
+          front: !['qml', 'breaker', 'historical', 'mother', 'fib', 'imports', 'fvg', 'doubleReturn'].includes(key),
           fill: color,
-          fillOpacity: key === 'historical' ? 0.06 : 0.12,
+          fillOpacity: key === 'historical' ? 0.05 : key === 'fvg' ? 0.09 : 0.11,
           topColor: color,
           bottomColor: color,
-          topDash: 'solid',
-          bottomDash: 'solid',
-          upColor: key === 'swingLocal' ? '#85a8ff' : '#48dfac',
-          downColor: key === 'swingLocal' ? '#f5bc65' : '#ff818f',
-          highColor: '#a35564',
-          lowColor: '#267b72',
+          topDash: isBreaker ? 'dashed' : 'solid',
+          bottomDash: isBreaker ? 'dashed' : 'solid',
+          upColor: key === 'breaker' ? '#34d399' : key === 'swingLocal' ? '#85a8ff' : '#34d399',
+          downColor: key === 'breaker' ? '#fb7185' : key === 'swingLocal' ? '#f5bc65' : '#fb7185',
+          highColor: '#b94a5f',
+          lowColor: '#1f7a70',
           sources: [...LIVE_TIMEFRAMES],
         } satisfies LayerAppearance,
       ];
@@ -131,11 +154,11 @@ export const DEFAULT_APPEARANCE: ChartAppearance = {
   fibBands: true,
   fibShallowBand: true,
   fibDeepBand: true,
-  fibShallowColor: '#42b8d6',
-  fibDeepColor: '#daa34b',
+  fibShallowColor: '#38bdf8',
+  fibDeepColor: '#d6b273',
   fibExtend: true,
-  candleUp: '#22b59b',
-  candleDown: '#e05863',
-  background: '#0f1318',
-  grid: '#1a2029',
+  candleUp: MIDNIGHT_NAVY_CANVAS.candleUp,
+  candleDown: MIDNIGHT_NAVY_CANVAS.candleDown,
+  background: MIDNIGHT_NAVY_CANVAS.background,
+  grid: MIDNIGHT_NAVY_CANVAS.grid,
 };

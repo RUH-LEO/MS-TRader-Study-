@@ -121,7 +121,7 @@ export function AskCourseView({
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       {/* Header & Active Chart Context */}
-      <section className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6">
+      <section className="rounded-lg border border-ivory-line bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-3xl">
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
@@ -220,7 +220,7 @@ export function AskCourseView({
               <button
                 type="button"
                 onClick={onOpenImport}
-                className="rounded border border-ivory-line bg-white px-2.5 py-1 text-xs font-semibold text-teal hover:bg-ivory-muted"
+                className="rounded border border-ivory-line bg-surface px-2.5 py-1 text-xs font-semibold text-teal hover:bg-ivory-muted"
               >
                 Import missing lecture folder
               </button>
@@ -230,7 +230,7 @@ export function AskCourseView({
               {coverage.lectures.map((item) => (
                 <div
                   key={item.lectureNumber}
-                  className="rounded border border-ivory-line bg-white px-3 py-2 text-xs"
+                  className="rounded border border-ivory-line bg-surface px-3 py-2 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold text-ink tabular-nums">
@@ -303,7 +303,7 @@ export function AskCourseView({
 
           {sourceAuditExpanded && (
             <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div className="rounded border border-ivory-line bg-white p-2.5">
+              <div className="rounded border border-ivory-line bg-surface p-2.5">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-teal">
                   Supplied to Answer ({liveSourceAudit.suppliedTextSources.length})
                 </p>
@@ -326,7 +326,7 @@ export function AskCourseView({
                 )}
               </div>
 
-              <div className="rounded border border-ivory-line bg-white p-2.5">
+              <div className="rounded border border-ivory-line bg-surface p-2.5">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-ink">
                   Browser-Only Media ({liveSourceAudit.browserOnlyMedia.length})
                 </p>
@@ -347,7 +347,7 @@ export function AskCourseView({
                 )}
               </div>
 
-              <div className="rounded border border-ivory-line bg-white p-2.5">
+              <div className="rounded border border-ivory-line bg-surface p-2.5">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-amber">
                   Missing / Attach Hint ({liveSourceAudit.missingSources.length})
                 </p>
@@ -394,12 +394,12 @@ export function AskCourseView({
                 }
               }}
               placeholder="Ask in your own words (e.g., 'Why wait here?', 'Where does point 2 start?', 'M1 sweeb inside H1 toward H4 supply...')"
-              className="min-w-0 flex-1 rounded border border-ivory-line bg-ivory px-3 py-2 text-sm text-ink placeholder:text-ink-muted/75 focus:border-teal focus:bg-white focus:outline-none"
+              className="min-w-0 flex-1 rounded border border-ivory-line bg-ivory px-3 py-2 text-sm text-ink placeholder:text-ink-muted/75 focus:border-teal focus:bg-surface focus:outline-none"
             />
             <button
               type="submit"
               disabled={!questionInput.trim() || isSubmitting}
-              className="inline-flex items-center justify-center gap-2 rounded bg-teal px-5 py-2.5 text-sm font-semibold text-white whitespace-nowrap shrink-0 transition-colors hover:bg-[#1e8379] disabled:opacity-45 sm:self-end"
+              className="inline-flex items-center justify-center gap-2 rounded bg-teal px-5 py-2.5 text-sm font-semibold text-accent-fg whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 disabled:opacity-45 sm:self-end"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
               <span>{isSubmitting ? 'Searching course...' : 'Ask the Course'}</span>
@@ -427,7 +427,7 @@ export function AskCourseView({
 
       {/* Conversation History (Newest First for instant visibility without burying below scroll) */}
       {turns.length === 0 ? (
-        <section className="rounded-lg border border-ivory-line bg-white p-8 text-center">
+        <section className="rounded-lg border border-ivory-line bg-surface p-8 text-center">
           <Sparkles className="mx-auto h-6 w-6 text-teal" aria-hidden="true" />
           <h2 className="mt-2 font-display text-lg font-semibold text-ink">
             No questions asked yet
@@ -443,7 +443,7 @@ export function AskCourseView({
               key={turn.id}
               id={`tutor-turn-${turn.id}`}
               aria-label={`Answer to ${turn.question}`}
-              className={`rounded-lg border bg-white p-5 sm:p-6 ${
+              className={`rounded-lg border bg-surface p-5 sm:p-6 ${
                 focusedTurnId === turn.id ? 'border-teal ring-1 ring-teal/30' : 'border-ivory-line'
               }`}
             >
@@ -683,7 +683,7 @@ export function AskCourseView({
                             {cit.evidenceSourceKind && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-ink border border-ivory-line">
+                                <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-ink border border-ivory-line">
                                   {evidenceLayerLabel(cit.evidenceSourceKind)}
                                 </span>
                               </>
@@ -715,7 +715,7 @@ export function AskCourseView({
                           <button
                             type="button"
                             onClick={() => onOpenVideoCitation(cit, turn.id)}
-                            className="inline-flex items-center gap-1.5 rounded bg-teal px-2.5 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap hover:bg-[#1e8379]"
+                            className="inline-flex items-center gap-1.5 rounded bg-teal px-2.5 py-1.5 text-[11px] font-semibold text-accent-fg whitespace-nowrap hover:opacity-90"
                           >
                             <Play className="h-3 w-3" aria-hidden="true" />
                             <span>
@@ -729,7 +729,7 @@ export function AskCourseView({
                             <button
                               type="button"
                               onClick={() => onOpenFigureCitation(cit, turn.id)}
-                              className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink whitespace-nowrap hover:border-teal hover:text-teal"
+                              className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink whitespace-nowrap hover:border-teal hover:text-teal"
                             >
                               <ImageIcon className="h-3 w-3" aria-hidden="true" />
                               <span>{cit.figureName ?? 'Open figure'}</span>
@@ -740,7 +740,7 @@ export function AskCourseView({
                             <button
                               type="button"
                               onClick={() => onOpenFigureCitation(cit, turn.id)}
-                              className="inline-flex items-center gap-1 rounded border border-ivory-line bg-white px-2.5 py-1.5 text-[11px] font-semibold text-ink whitespace-nowrap hover:border-teal hover:text-teal"
+                              className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-ink whitespace-nowrap hover:border-teal hover:text-teal"
                             >
                               <FileText className="h-3 w-3" aria-hidden="true" />
                               <span>{cit.pdfName ?? 'Open PDF'}</span>

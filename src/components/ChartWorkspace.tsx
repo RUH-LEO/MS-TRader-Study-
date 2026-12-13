@@ -2,15 +2,21 @@ import './chartWorkspace.css';
 import { useChartMarkets } from './useChartMarkets';
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { initialPanelSelections, type ReplayPosition } from '../utils/chartPanelSelections';
+import { applyTeachingLayout, initialPanelSelections, type ReplayPosition } from '../utils/chartPanelSelections';
 import { type LiveTimeframe } from '../types/liveMarking';
-import { LiveMarkingPanel, type LiveMarkingViewProps } from './LiveMarkingView';
+import {
+  LiveMarkingBottomDock,
+  LiveMarkingPanel,
+  type LiveMarkingDockState,
+  type LiveMarkingViewProps,
+} from './LiveMarkingView';
 
-type Sync = { symbol: boolean; replay: boolean; crosshair: boolean };
+type Sync = { symbol: boolean; time: boolean; replay: boolean; crosshair: boolean };
 
 export interface ChartPanelBinding {
   index: number;
   selected: boolean;
+  multiChart?: boolean;
   linkedReplay: boolean;
   coin: string;
   timeframe: LiveTimeframe;
@@ -20,6 +26,8 @@ export interface ChartPanelBinding {
   setReplay: (value: Partial<ReplayPosition>) => void;
   crosshairTime?: number | null;
   onCrosshairTime?: (value: number | null) => void;
+  syncedAnchorTime?: number | null;
+  onAnchorTimeChange?: (value: number | null) => void;
   popOut: () => void;
   popped: boolean;
 }
@@ -120,10 +128,18 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
   });
   const markets = useChartMarkets(panels.slice(0, count).map((p) => p.coin));
   const [active, setActive] = useState(0);
-  const [sync, setSync] = useState<Sync>({ symbol: false, replay: false, crosshair: false });
+  const [sync, setSync] = useState<Sync>({ symbol: false, time: false, replay: false, crosshair: false });
   const [cursor, setCursor] = useState<{ index: number; time: number | null }>({ index: -1, time: null });
+  const [anchorSync, setAnchorSync] = useState<{ index: number; time: number | null }>({ index: -1, time: null });
+  const [activeDock, setActiveDock] = useState<LiveMarkingDockState | null>(null);
   const setCursorFor = useCallback((index: number, time: number | null) => {
     setCursor((last) => (last.index === index && last.time === time ? last : { index, time }));
+  }, []);
+  const setAnchorFor = useCallback((index: number, time: number | null) => {
+    setAnchorSync((last) => (last.index === index && last.time === time ? last : { index, time }));
+  }, []);
+  const handleDockChange = useCallback((index: number, nextDock: LiveMarkingDockState) => {
+    setActiveDock((prev) => (prev && prev.panelIndex === index && prev === nextDock ? prev : nextDock));
   }, []);
   const selectCount = (n: 1 | 2 | 4) => {
     if (n > count && (sync.symbol || sync.replay))
@@ -140,6 +156,11 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
       );
     setActive((i) => Math.min(i, n - 1));
     setCount(n);
+  };
+  const activateTeachingPreset = () => {
+    setPanels((old) => applyTeachingLayout(old, old[active]?.coin ?? 'BTC'));
+    setActive(0);
+    setCount(4);
   };
   useEffect(() => {
     try {
@@ -169,21 +190,36 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
     if (enabled && k === 'replay')
       setPanels((old) => old.map((p, i) => (i < count ? { ...p, replay: old[active].replay } : p)));
     if (k === 'crosshair') setCursor({ index: -1, time: null });
+    if (k === 'time') setAnchorSync({ index: -1, time: null });
     setSync({ ...sync, [k]: enabled });
   };
+  const isTeachingPresetActive =
+    count === 4 &&
+    panels[0]?.tf === '4h' &&
+    panels[1]?.tf === '1h' &&
+    panels[2]?.tf === '15m' &&
+    panels[3]?.tf === '5m';
   return (
     <div className="study-workspace">
       <nav className="desk-bar layout-bar" aria-label="Chart workspace">
         <strong>Chart layout</strong>
         {([1, 2, 4] as const).map((n) => (
-          <button key={n} aria-pressed={count === n} onClick={() => selectCount(n)}>
+          <button key={n} type="button" aria-pressed={count === n} onClick={() => selectCount(n)}>
             {n} {n === 1 ? 'chart' : 'charts'}
           </button>
         ))}
+        <button
+          type="button"
+          aria-pressed={isTeachingPresetActive}
+          onClick={activateTeachingPreset}
+          title="Load 4-panel multi-timeframe teaching layout: 4h, 1h, 15m, 5m"
+        >
+          H4 / H1 / 15m / 5m
+        </button>
         {count > 1 && (
           <>
             <span className="desktop-sync">Link panels</span>
-            {(['symbol', 'crosshair', 'replay'] as const).map((k) => (
+            {(['symbol', 'time', 'crosshair', 'replay'] as const).map((k) => (
               <label key={k}>
                 <input type="checkbox" checked={sync[k]} onChange={() => toggleSync(k)} />
                 {k}
@@ -213,9 +249,11 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
               <LiveMarkingPanel
                 {...props}
                 markets={markets}
+                onDockChange={handleDockChange}
                 panel={{
                   index: i,
                   selected: i === active,
+                  multiChart: count > 1,
                   linkedReplay: sync.replay && count > 1,
                   coin: p.coin,
                   timeframe: p.tf,
@@ -225,6 +263,8 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
                   setReplay: (value) => selectReplay(i, value),
                   crosshairTime: sync.crosshair && cursor.index !== i ? cursor.time : undefined,
                   onCrosshairTime: sync.crosshair ? (time) => setCursorFor(i, time) : undefined,
+                  syncedAnchorTime: sync.time && anchorSync.index !== i ? anchorSync.time : undefined,
+                  onAnchorTimeChange: sync.time ? (time) => setAnchorFor(i, time) : undefined,
                   popOut,
                   popped,
                 }}
@@ -233,6 +273,7 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
           </PaneHost>
         ))}
       </div>
+      {activeDock && <LiveMarkingBottomDock dock={activeDock} onJumpToRule={props.onJumpToRule} />}
     </div>
   );
 }

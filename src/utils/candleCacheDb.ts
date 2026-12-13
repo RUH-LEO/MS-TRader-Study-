@@ -59,8 +59,17 @@ export async function loadCachedCandlesFromIndexedDb(
       const tx = db.transaction(CANDLE_STORE_NAME, 'readonly');
       const store = tx.objectStore(CANDLE_STORE_NAME);
       const req = store.get(candleCacheSeriesKey(coin, timeframe, timeBasis, feed));
-      req.onsuccess = () =>
-        resolve((req.result as CachedCandleSeriesRecord | undefined) ?? null);
+      req.onsuccess = () => {
+        const rec = (req.result as CachedCandleSeriesRecord | undefined) ?? null;
+        if (!rec) {
+          resolve(null);
+          return;
+        }
+        resolve({
+          ...rec,
+          candles: rec.candles.filter((c) => c.isClosed && !c.isPartial),
+        });
+      };
       req.onerror = () => resolve(null);
     });
     return rec;

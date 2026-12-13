@@ -203,6 +203,56 @@ export type MotherStepStatus = 'active' | 'qualified' | 'cancelled' | 'unresolve
 export interface MotherCandleEvaluation {
   status: MotherStepStatus;
   note: string;
+  subcase?: 'a' | 'b';
+  readings?: [string, string];
+}
+
+function buildUnresolvedReadings(
+  mother: LiveCandle,
+  x: LiveCandle,
+  direction: StructureDirection,
+): { subcase: 'a' | 'b'; readings: [string, string] } {
+  const om = mother.open;
+  if (direction === 'bullish') {
+    const t = mother.high;
+    const f = mother.low;
+    if (x.close > om && x.close <= t) {
+      return {
+        subcase: 'b',
+        readings: [
+          `Open reading: close ${x.close} landed between open ${om} and near tip ${t} (would invalidate)`,
+          `Tip reading: close ${x.close} <= near tip ${t} (stays pending until close > ${t})`,
+        ],
+      };
+    }
+    const farSuffix = x.close < f ? `; close ${x.close} < far ${f} so (a) wins` : '';
+    return {
+      subcase: 'a',
+      readings: [
+        `Open reading: wick high ${x.high} > open ${om} & close ${x.close} <= ${om}${farSuffix}`,
+        `Tip reading: close ${x.close} <= near tip ${t} (cannot auto-confirm or auto-cancel)`,
+      ],
+    };
+  }
+  const t = mother.low;
+  const f = mother.high;
+  if (x.close >= t && x.close < om) {
+    return {
+      subcase: 'b',
+      readings: [
+        `Open reading: close ${x.close} landed between near tip ${t} and open ${om} (would invalidate)`,
+        `Tip reading: close ${x.close} >= near tip ${t} (stays pending until close < ${t})`,
+      ],
+    };
+  }
+  const farSuffix = x.close > f ? `; close ${x.close} > far ${f} so (a) wins` : '';
+  return {
+    subcase: 'a',
+    readings: [
+      `Open reading: wick low ${x.low} < open ${om} & close ${x.close} >= ${om}${farSuffix}`,
+      `Tip reading: close ${x.close} >= near tip ${t} (cannot auto-confirm or auto-cancel)`,
+    ],
+  };
 }
 
 /**
@@ -240,16 +290,18 @@ export function evaluateMotherCandleStep(
   if (direction === 'bullish') {
     const t = mother.high;
     const f = mother.low;
-    // 1. (b) Om < close <= T (note strict > Om; if OQ-01 cancel boundary is open and not unresolved precedence? §3 specifies exact order!)
+    // 1. (b) Om < close <= T
     if (cmpAbove(x.close, om, eq) && x.close <= t) {
       if (settings.bInvalidates) {
         return { status: 'cancelled', note: 'mother invalid ((b) invalidates ON)' };
       }
-      return { status: 'unresolved', note: 'L03 case unresolved' };
+      const desc = buildUnresolvedReadings(mother, x, direction);
+      return { status: 'unresolved', note: 'L03 case unresolved', subcase: desc.subcase, readings: desc.readings };
     }
     // 2. (a) high > Om and close <= Om
     if (cmpAbove(x.high, om, eq) && x.close <= om) {
-      return { status: 'unresolved', note: 'L03 case unresolved' };
+      const desc = buildUnresolvedReadings(mother, x, direction);
+      return { status: 'unresolved', note: 'L03 case unresolved', subcase: desc.subcase, readings: desc.readings };
     }
     // 3. close > T
     if (cmpAbove(x.close, t, eq)) {
@@ -269,10 +321,12 @@ export function evaluateMotherCandleStep(
     if (settings.bInvalidates) {
       return { status: 'cancelled', note: 'mother invalid ((b) invalidates ON)' };
     }
-    return { status: 'unresolved', note: 'L03 case unresolved' };
+    const desc = buildUnresolvedReadings(mother, x, direction);
+    return { status: 'unresolved', note: 'L03 case unresolved', subcase: desc.subcase, readings: desc.readings };
   }
   if (cmpBelow(x.low, om, eq) && x.close >= om) {
-    return { status: 'unresolved', note: 'L03 case unresolved' };
+    const desc = buildUnresolvedReadings(mother, x, direction);
+    return { status: 'unresolved', note: 'L03 case unresolved', subcase: desc.subcase, readings: desc.readings };
   }
   if (cmpBelow(x.close, t, eq)) {
     return { status: 'cancelled', note: 'mother invalid' };
@@ -376,10 +430,14 @@ function stepRetracementTracker(
             status: 'qualified',
             resolvedAt: getCloseBoundaryTime(curr),
             resolutionNote: stepRes.note,
-            rule: makeRule('L03-R05', 'Lecture 03 (19:43 / 22:05)', 'Close beyond Mother Candle low confirms retracement.', 'draft', codebookRules),
+            decisionCandleTime: curr.openTime,
+            decisionClosePrice: curr.close,
+            rule: makeRule('L03-R05', 'Lecture 03 (19:43 / 22:05)', 'Close beyond Mother Candle far low confirms retracement.', 'draft', codebookRules),
             evidence: [toEvidence('Mother Candle', mc), toEvidence('Mother Low Break Close', curr)],
           };
-          motherBoxesOut.push(mBox);
+          if (!motherBoxesOut.some((existing) => existing.id === mBox.id)) {
+            motherBoxesOut.push(mBox);
+          }
           tracker.motherIdx = null;
           tracker.motherStatus = 'active';
           return {
@@ -392,7 +450,7 @@ function stepRetracementTracker(
         }
         if (stepRes.status === 'unresolved') {
           if (tracker.motherStatus !== 'unresolved') {
-            motherBoxesOut.push({
+            const uBox: MotherCandleBox = {
               id: `${idPrefix}-MC-${mc.openTime}`,
               sourceTf: tf,
               direction: 'bullish',
@@ -406,13 +464,20 @@ function stepRetracementTracker(
               status: 'unresolved',
               resolvedAt: getCloseBoundaryTime(curr),
               resolutionNote: 'L03 case unresolved',
-              rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'L03 case unresolved — manual review required, no automatic confirm/cancel.', 'unresolved', codebookRules, 'Unresolved'),
+              decisionCandleTime: curr.openTime,
+              decisionClosePrice: curr.close,
+              unresolvedSubcase: stepRes.subcase,
+              unresolvedReadings: stepRes.readings,
+              rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'L03 case unresolved — neither automatically confirms nor cancels under Decision 4 [App wording — not a lecture rule].', 'unresolved', codebookRules, 'Unresolved'),
               evidence: [toEvidence('Mother Candle', mc), toEvidence('Unresolved Trigger Candle', curr)],
-            });
+            };
+            if (!motherBoxesOut.some((existing) => existing.id === uBox.id)) {
+              motherBoxesOut.push(uBox);
+            }
           }
           tracker.motherStatus = 'unresolved';
         } else if (stepRes.status === 'cancelled') {
-          motherBoxesOut.push({
+          const cBox: MotherCandleBox = {
             id: `${idPrefix}-MC-${mc.openTime}`,
             sourceTf: tf,
             direction: 'bullish',
@@ -426,9 +491,14 @@ function stepRetracementTracker(
             status: 'cancelled',
             resolvedAt: getCloseBoundaryTime(curr),
             resolutionNote: stepRes.note,
-            rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'Close beyond Mother Candle opposite boundary cancelled candidate.', 'draft', codebookRules),
+            decisionCandleTime: curr.openTime,
+            decisionClosePrice: curr.close,
+            rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'Close beyond Mother Candle near wick tip invalidated candidate.', 'draft', codebookRules),
             evidence: [toEvidence('Mother Candle', mc), toEvidence('Cancel Close', curr)],
-          });
+          };
+          if (!motherBoxesOut.some((existing) => existing.id === cBox.id)) {
+            motherBoxesOut.push(cBox);
+          }
           tracker.motherIdx = null;
           tracker.motherStatus = 'active';
         }
@@ -491,10 +561,14 @@ function stepRetracementTracker(
             status: 'qualified',
             resolvedAt: getCloseBoundaryTime(curr),
             resolutionNote: stepRes.note,
-            rule: makeRule('L03-R05', 'Lecture 03 (19:43 / 22:05)', 'Close beyond Mother Candle high confirms retracement.', 'draft', codebookRules),
+            decisionCandleTime: curr.openTime,
+            decisionClosePrice: curr.close,
+            rule: makeRule('L03-R05', 'Lecture 03 (19:43 / 22:05)', 'Close beyond Mother Candle far high confirms retracement.', 'draft', codebookRules),
             evidence: [toEvidence('Mother Candle', mc), toEvidence('Mother High Break Close', curr)],
           };
-          motherBoxesOut.push(mBox);
+          if (!motherBoxesOut.some((existing) => existing.id === mBox.id)) {
+            motherBoxesOut.push(mBox);
+          }
           tracker.motherIdx = null;
           tracker.motherStatus = 'active';
           return {
@@ -507,7 +581,7 @@ function stepRetracementTracker(
         }
         if (stepRes.status === 'unresolved') {
           if (tracker.motherStatus !== 'unresolved') {
-            motherBoxesOut.push({
+            const uBox: MotherCandleBox = {
               id: `${idPrefix}-MC-${mc.openTime}`,
               sourceTf: tf,
               direction: 'bearish',
@@ -521,13 +595,20 @@ function stepRetracementTracker(
               status: 'unresolved',
               resolvedAt: getCloseBoundaryTime(curr),
               resolutionNote: 'L03 case unresolved',
-              rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'L03 case unresolved — manual review required, no automatic confirm/cancel.', 'unresolved', codebookRules, 'Unresolved'),
+              decisionCandleTime: curr.openTime,
+              decisionClosePrice: curr.close,
+              unresolvedSubcase: stepRes.subcase,
+              unresolvedReadings: stepRes.readings,
+              rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'L03 case unresolved — neither automatically confirms nor cancels under Decision 4 [App wording — not a lecture rule].', 'unresolved', codebookRules, 'Unresolved'),
               evidence: [toEvidence('Mother Candle', mc), toEvidence('Unresolved Trigger Candle', curr)],
-            });
+            };
+            if (!motherBoxesOut.some((existing) => existing.id === uBox.id)) {
+              motherBoxesOut.push(uBox);
+            }
           }
           tracker.motherStatus = 'unresolved';
         } else if (stepRes.status === 'cancelled') {
-          motherBoxesOut.push({
+          const cBox: MotherCandleBox = {
             id: `${idPrefix}-MC-${mc.openTime}`,
             sourceTf: tf,
             direction: 'bearish',
@@ -541,9 +622,14 @@ function stepRetracementTracker(
             status: 'cancelled',
             resolvedAt: getCloseBoundaryTime(curr),
             resolutionNote: stepRes.note,
-            rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'Close beyond Mother Candle opposite boundary cancelled candidate.', 'draft', codebookRules),
+            decisionCandleTime: curr.openTime,
+            decisionClosePrice: curr.close,
+            rule: makeRule('L03-R05', 'Lecture 03 (22:28)', 'Close beyond Mother Candle near wick tip invalidated candidate.', 'draft', codebookRules),
             evidence: [toEvidence('Mother Candle', mc), toEvidence('Cancel Close', curr)],
-          });
+          };
+          if (!motherBoxesOut.some((existing) => existing.id === cBox.id)) {
+            motherBoxesOut.push(cBox);
+          }
           tracker.motherIdx = null;
           tracker.motherStatus = 'active';
         }
@@ -890,20 +976,33 @@ export function evaluateTimeframeStructure(
     const lt = localTracker;
     const isBearLocal = lt.direction === 'bearish';
 
-    // Update extreme candidate in local impulse direction using effective prices
+    // Update extreme candidate in local impulse direction using effective prices.
+    // Same-color impulse extension resets anchorExtremeIdx & mother state; if an opposite-colored
+    // candle sets the new extreme while no mother is active, allow it to open the RT-2 mother itself
+    // without wiping any already active/unresolved mother.
     if (isBearLocal) {
       if (getEffectiveLow(curr, settings) <= getEffectiveLow(closedCandles[lt.bestExtremeIdx], settings)) {
         lt.bestExtremeIdx = i;
-        lt.rtTracker.anchorExtremeIdx = i;
-        lt.rtTracker.motherIdx = null;
-        lt.rtTracker.motherStatus = 'active';
+        if (isBearish(curr)) {
+          lt.rtTracker.anchorExtremeIdx = i;
+          lt.rtTracker.motherIdx = null;
+          lt.rtTracker.motherStatus = 'active';
+        } else if (lt.rtTracker.motherIdx === null) {
+          lt.rtTracker.anchorExtremeIdx = Math.max(0, i - 1);
+          lt.rtTracker.motherStatus = 'active';
+        }
       }
     } else {
       if (getEffectiveHigh(curr, settings) >= getEffectiveHigh(closedCandles[lt.bestExtremeIdx], settings)) {
         lt.bestExtremeIdx = i;
-        lt.rtTracker.anchorExtremeIdx = i;
-        lt.rtTracker.motherIdx = null;
-        lt.rtTracker.motherStatus = 'active';
+        if (isBullish(curr)) {
+          lt.rtTracker.anchorExtremeIdx = i;
+          lt.rtTracker.motherIdx = null;
+          lt.rtTracker.motherStatus = 'active';
+        } else if (lt.rtTracker.motherIdx === null) {
+          lt.rtTracker.anchorExtremeIdx = Math.max(0, i - 1);
+          lt.rtTracker.motherStatus = 'active';
+        }
       }
     }
 
@@ -2574,6 +2673,84 @@ export function evaluateTimeframeStructure(
         evidence: [toEvidence('Developing E? Candle', eCand)],
       });
     }
+  }
+
+  // Emit in-flight pending ('active') mother candles (and read-only forming note if formingCandle exists).
+  // Forming candles never confirm, cancel, or flip unresolved mothers.
+  const activeTrackers: RetracementTracker[] = [];
+  if (phase === 'BOOTSTRAP') {
+    if (bootBullArmed && postMssExpectedDir !== 'bearish') activeTrackers.push(bootBullRt);
+    if (bootBearArmed && postMssExpectedDir !== 'bullish') activeTrackers.push(bootBearRt);
+  } else if (phase === 'SEEK_P2') {
+    if (altP1Idx === null) activeTrackers.push(direction === 'bullish' ? bootBearRt : bootBullRt);
+  } else if (phase === 'SEEK_P3') {
+    activeTrackers.push(activeRt);
+  }
+  if (localTracker) {
+    if (localTracker.phase === 'SEEK_A' || localTracker.phase === 'SEEK_C' || localTracker.phase === 'SEEK_E') {
+      activeTrackers.push(localTracker.rtTracker);
+    } else if (localTracker.phase === 'SEEK_D' && localTracker.dRetracement) {
+      activeTrackers.push(localTracker.dRetracement);
+    }
+  }
+  for (const tracker of activeTrackers) {
+    if (tracker.motherIdx === null) continue;
+    const mc = closedCandles[tracker.motherIdx];
+    if (!mc) continue;
+    const id = `${idPrefix}-MC-${mc.openTime}`;
+    const existing = motherCandles.find((m) => m.id === id);
+    if (existing) {
+      if (existing.status === 'unresolved' && formingCandle) {
+        existing.formingNote =
+          'L03 case unresolved — forming candle cannot flip or auto-confirm/cancel [App wording — not a lecture rule].';
+      }
+      continue;
+    }
+    if ((tracker.motherStatus ?? 'active') !== 'active') continue;
+    const cancelPrice =
+      tracker.direction === 'bullish'
+        ? (settings.motherCancelBoundary === 'open' ? mc.open : mc.high)
+        : (settings.motherCancelBoundary === 'open' ? mc.open : mc.low);
+    const qualifyPrice = tracker.direction === 'bullish' ? mc.low : mc.high;
+    const lastClosed = closedCandles[closedCandles.length - 1];
+    let formingNote: string | undefined;
+    if (formingCandle) {
+      const preview = evaluateMotherCandleStep(mc, formingCandle, tracker.direction, 'active', settings);
+      formingNote =
+        preview.status === 'qualified'
+          ? 'Conditional on unclosed forming bar (pending close past far line; forming candle never confirms) [App wording — not a lecture rule].'
+          : preview.status === 'cancelled'
+            ? 'Conditional on unclosed forming bar (trading past near tip; forming candle never cancels) [App wording — not a lecture rule].'
+            : preview.status === 'unresolved'
+              ? 'Conditional on unclosed forming bar (probing open/tip; forming candle never flips unresolved) [App wording — not a lecture rule].'
+              : 'Forming bar pending inside mother range [App wording — not a lecture rule].';
+    }
+    motherCandles.push({
+      id,
+      sourceTf: timeframe,
+      direction: tracker.direction,
+      openTime: mc.openTime,
+      candleIdx: tracker.motherIdx,
+      openPrice: mc.open,
+      highPrice: mc.high,
+      lowPrice: mc.low,
+      cancelBoundaryPrice: cancelPrice,
+      qualifyBoundaryPrice: qualifyPrice,
+      status: 'active',
+      resolutionNote: 'pending',
+      formingNote,
+      rule: makeRule(
+        'L03-R05',
+        'Lecture 03 (19:43 / 22:05)',
+        'Mother candle pending — waiting for a closed decision candle beyond far line or near wick tip [App wording — not a lecture rule].',
+        'draft',
+        codebookRules,
+      ),
+      evidence: [
+        toEvidence('Mother Candle', mc),
+        ...(lastClosed && lastClosed.openTime > mc.openTime ? [toEvidence('Latest Closed Bar (Pending)', lastClosed)] : []),
+      ],
+    });
   }
 
   // Final counts & non-silent empty reason

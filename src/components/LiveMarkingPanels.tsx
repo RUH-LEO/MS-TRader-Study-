@@ -28,6 +28,10 @@ import {
   resolveSignalApprovalStatus,
   type Model6HtfContext,
 } from '../utils/signalsAndOverlays';
+import {
+  classifyMarkForInspector,
+  type InspectorEvidenceBadge,
+} from '../utils/chartDisplayModes';
 
 function formatPrice(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
@@ -73,7 +77,7 @@ export function WhyMarkInspectorPanel({
   if (!selectedMark) {
     const lastFive = [...recentEvents].slice(-5).reverse();
     return (
-      <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+      <div className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Info className="h-4 w-4 text-teal" aria-hidden="true" />
@@ -124,6 +128,17 @@ export function WhyMarkInspectorPanel({
   const rule = selectedMark.item.rule;
   const evidence = selectedMark.item.evidence;
   const matchedCodebookRule = codebookRules.find((r) => r.id === rule.ruleId);
+  const classified = classifyMarkForInspector(selectedMark, codebookRules, {
+    selectedCoin,
+    studySettings,
+  });
+
+  const evidenceBadgeTone: Record<InspectorEvidenceBadge, string> = {
+    CONFIRMED: 'border-teal/40 bg-teal-soft text-teal',
+    DRAFT: 'border-amber/40 bg-amber-soft text-amber',
+    UNRESOLVED: 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300',
+    ILLUSTRATION: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  };
 
   const approvalLabel = rule.kind === 'study-setting'
     ? 'Study setting'
@@ -139,7 +154,7 @@ export function WhyMarkInspectorPanel({
 
   const formatEvidenceCandleLine = (ev: typeof evidence[number] | undefined): string | null => {
     if (!ev) return null;
-    return `${formatUtc(ev.openTime)} (${ev.openTime}) · O ${formatPrice(ev.open)} H ${formatPrice(ev.high)} L ${formatPrice(ev.low)} C ${formatPrice(ev.close)}`;
+    return `${formatUtc(ev.openTime)} · O ${formatPrice(ev.open)} H ${formatPrice(ev.high)} L ${formatPrice(ev.low)} C ${formatPrice(ev.close)}`;
   };
 
   let title = '';
@@ -250,18 +265,24 @@ export function WhyMarkInspectorPanel({
     ];
   } else if (selectedMark.kind === 'mother') {
     const m = selectedMark.item;
+    const isRedMother = m.direction === 'bullish';
     sourceTf = m.sourceTf;
     scopeLabel = 'rt-2';
-    statusLabel = m.status;
-    title = `Mother Candle (${m.direction.toUpperCase()}) · ${m.status.toUpperCase()}`;
+    statusLabel = m.status === 'unresolved' ? `L03 case unresolved${m.unresolvedSubcase ? ` (${m.unresolvedSubcase})` : ''}` : m.status;
+    title = `Mother Candle (${isRedMother ? 'Red after rise' : 'Green after fall'}) · ${m.status === 'unresolved' ? 'L03 case unresolved' : m.status.toUpperCase()}`;
     detailRows = [
-      { label: 'Open / High / Low', value: `${formatPrice(m.openPrice)} / ${formatPrice(m.highPrice)} / ${formatPrice(m.lowPrice)}` },
-      { label: 'Box bottom / top', value: m.direction === 'bullish'
-        ? `${formatPrice(m.lowPrice)} wick / ${formatPrice(m.openPrice)} body`
-        : `${formatPrice(m.openPrice)} body / ${formatPrice(m.highPrice)} wick` },
-      { label: 'Qualify Boundary', value: formatPrice(m.qualifyBoundaryPrice) },
-      { label: 'Cancel Boundary', value: formatPrice(m.cancelBoundaryPrice) },
-      { label: 'Mother Time', value: formatUtc(m.openTime) },
+      { label: 'Source Timeframe', value: `${m.sourceTf} · ${isRedMother ? 'Bullish impulse pullback' : 'Bearish impulse pullback'}` },
+      { label: 'Mother Candle (UTC)', value: `${formatUtc(m.openTime)} · O ${formatPrice(m.openPrice)} / H ${formatPrice(m.highPrice)} / L ${formatPrice(m.lowPrice)}` },
+      { label: 'Band (Open → Far)', value: `${formatPrice(m.openPrice)} → ${formatPrice(m.qualifyBoundaryPrice)}` },
+      { label: 'Near Wick Tip', value: formatPrice(isRedMother ? m.highPrice : m.lowPrice) },
+      { label: 'Decision Candle (UTC)', value: m.decisionCandleTime != null ? `${formatUtc(m.decisionCandleTime)} · Close ${formatPrice(m.decisionClosePrice ?? 0)}` : 'Pending closed decision candle' },
+      { label: 'Qualify / Cancel Rule', value: `${m.rule.ruleId} · ${m.status === 'unresolved' ? 'L03 case unresolved (frozen)' : m.resolutionNote ?? m.status}` },
+      ...(m.unresolvedReadings ? [
+        { label: 'Open Reading', value: m.unresolvedReadings[0] },
+        { label: 'Tip Reading', value: m.unresolvedReadings[1] },
+      ] : []),
+      ...(m.formingNote ? [{ label: 'Forming Bar Note', value: m.formingNote }] : []),
+      { label: 'Wording Provenance', value: 'MC / dashed tip line / L03-R05 labels: [App wording — not a lecture rule]' },
     ];
   } else {
     const s = selectedMark.item;
@@ -292,12 +313,17 @@ export function WhyMarkInspectorPanel({
   }
 
   return (
-    <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+    <div className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-            <span className="rounded bg-charcoal px-1.5 py-0.5 font-semibold text-white">
+            <span className="rounded border border-active-tab-border bg-active-tab px-1.5 py-0.5 font-semibold text-active-tab-fg">
               {sourceTf} · scope={scopeLabel}
+            </span>
+            <span
+              className={`rounded border px-1.5 py-0.5 font-semibold ${evidenceBadgeTone[classified.evidenceBadge]}`}
+            >
+              {classified.evidenceBadge}
             </span>
             <span className="font-semibold text-teal">{rule.ruleId}</span>
             <span className="text-ink-muted">{rule.lecture}</span>
@@ -328,6 +354,44 @@ export function WhyMarkInspectorPanel({
       <p className="rounded border border-ivory-line bg-ivory/70 px-3 py-2 text-xs leading-relaxed text-ink">
         {rule.summary}
       </p>
+
+      {/* §5 Grounded Why-This-Mark Structure */}
+      <div className="grid grid-cols-1 gap-1.5 rounded-md border border-ivory-line/80 bg-ivory/40 p-2.5 text-xs sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <span className="font-semibold text-ink-muted">Meaning &amp; Trigger: </span>
+          <span className="text-ink">{classified.meaning} {classified.triggerReason}</span>
+        </div>
+        <div>
+          <span className="font-semibold text-ink-muted">Origin: </span>
+          <span className="font-mono text-[11px] text-ink">{classified.originDescription}</span>
+        </div>
+        <div>
+          <span className="font-semibold text-ink-muted">Exact Bounds: </span>
+          <span className="font-mono text-[11px] text-ink tabular-nums">{classified.exactBounds}</span>
+        </div>
+        <div>
+          <span className="font-semibold text-ink-muted">Formation / Confirmation: </span>
+          <span className="font-mono text-[11px] text-ink tabular-nums">
+            {classified.formationUtc ?? '—'} → {classified.confirmationUtc ?? 'Pending'}
+          </span>
+        </div>
+        <div>
+          <span className="font-semibold text-ink-muted">Grounded Lecture Ref: </span>
+          <span className="font-mono text-[11px] text-ink">
+            {classified.groundedLectureRef ?? 'Unverified / app setting (timestamp omitted)'}
+          </span>
+        </div>
+        <div className="sm:col-span-2">
+          <span className="font-semibold text-ink-muted">Validity / Invalidation: </span>
+          <span className="text-ink">{classified.validityStatus} — {classified.invalidationCondition}</span>
+        </div>
+        {classified.incompleteConditions.length > 0 && (
+          <div className="sm:col-span-2 rounded border border-amber/35 bg-amber-soft/60 px-2.5 py-1.5 text-[11px] text-ink">
+            <span className="font-semibold text-amber">Open / Incomplete Conditions: </span>
+            {classified.incompleteConditions.join(' · ')}
+          </div>
+        )}
+      </div>
 
       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
         {detailRows.map((row) => (
@@ -377,7 +441,7 @@ export function WhyMarkInspectorPanel({
           <button
             type="button"
             onClick={() => onJumpToRule(matchedCodebookRule.id)}
-            className="inline-flex items-center gap-1.5 rounded border border-teal/40 bg-teal-soft px-2.5 py-1 text-xs font-semibold text-teal hover:bg-teal hover:text-white transition-colors"
+            className="inline-flex items-center gap-1.5 rounded border border-teal/40 bg-teal-soft px-2.5 py-1 text-xs font-semibold text-teal hover:bg-teal hover:text-accent-fg transition-colors"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             <span>Open {matchedCodebookRule.id} in Study Desk</span>
@@ -410,7 +474,7 @@ export function StudySignalsPanel({
   const recentSignals = [...signals].reverse();
 
   return (
-    <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+    <div className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles className="h-4 w-4 text-teal" aria-hidden="true" />
@@ -434,7 +498,7 @@ export function StudySignalsPanel({
               model6Context.direction === 'bullish'
                 ? 'text-teal'
                 : model6Context.direction === 'bearish'
-                  ? 'text-rose-700'
+                  ? 'text-rose-700 dark:text-rose-400'
                   : 'text-ink-muted'
             }`}
           >
@@ -479,17 +543,17 @@ export function StudySignalsPanel({
                 onClick={() => onSelectSignal(sig)}
                 className={`w-full rounded-md border p-2.5 text-left transition-colors ${
                   isSelected
-                    ? 'border-charcoal bg-ivory'
+                    ? 'border-teal bg-ivory'
                     : isCurrent
                       ? 'border-teal/50 bg-teal-soft/20 hover:bg-ivory/60'
-                      : 'border-ivory-line bg-white hover:bg-ivory/60'
+                      : 'border-ivory-line bg-surface hover:bg-ivory/60'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       className={`font-mono text-xs font-bold ${
-                        !isCurrent ? 'text-ink-muted' : isLong ? 'text-teal' : 'text-rose-700'
+                        !isCurrent ? 'text-ink-muted' : isLong ? 'text-teal' : 'text-rose-700 dark:text-rose-400'
                       }`}
                     >
                       {sig.model} {sig.planStatus === 'invalid' ? 'INVALID PLAN' : sig.planStatus === 'watch' ? 'WATCH' : isLong ? 'LONG' : 'SHORT'}
@@ -505,8 +569,16 @@ export function StudySignalsPanel({
                     >
                       {lifecycleLabel}
                     </span>
-                    <span className="rounded bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                      {approval}
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        approval === 'provisional'
+                          ? 'border border-amber/35 bg-amber-soft text-amber'
+                          : approval === 'approved'
+                            ? 'border border-teal/35 bg-teal-soft text-teal'
+                            : 'bg-ivory text-ink-muted'
+                      }`}
+                    >
+                      {approval === 'provisional' ? 'Provisional · Draft' : approval}
                     </span>
                     <span className="text-xs font-semibold text-ink">
                       {sig.modelTitle}
@@ -532,7 +604,7 @@ export function StudySignalsPanel({
                   </div>
                   <div>
                     <span className="text-ink-muted">SL </span>
-                    <span className="font-semibold text-rose-700">
+                    <span className="font-semibold text-rose-700 dark:text-rose-400">
                       {formatPrice(sig.stopLoss)}
                     </span>
                   </div>
@@ -588,7 +660,7 @@ export function CrossTfMatrixPanel({
   onSyncAllMatrix,
 }: CrossTfMatrixPanelProps) {
   return (
-    <div className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+    <div className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Layers className="h-4 w-4 text-teal" aria-hidden="true" />
@@ -674,7 +746,7 @@ export function CrossTfMatrixPanel({
                           res.parentDirection === 'bullish'
                             ? 'font-semibold text-teal'
                             : res.parentDirection === 'bearish'
-                              ? 'font-semibold text-rose-700'
+                              ? 'font-semibold text-rose-700 dark:text-rose-400'
                               : 'text-ink-muted'
                         }
                       >
@@ -797,8 +869,8 @@ export function StudySettingsDrawer({
             }
             className="w-full rounded border border-ivory-line bg-ivory px-2 py-1 text-xs text-ink"
           >
-            <option value="open">Close beyond Mother Open (Codebook draft)</option>
-            <option value="extreme-wick">Close beyond Mother Extreme Wick</option>
+            <option value="open">Optional open cancel (Decision 4 keeps unresolved)</option>
+            <option value="extreme-wick">Close beyond Mother Near Wick Tip</option>
           </select>
         </label>
 

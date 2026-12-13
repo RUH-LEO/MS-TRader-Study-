@@ -29,7 +29,7 @@ export function LectureRail({
     >
       {/* Active Lecture Topic Jump List */}
       {activeLecture && activeLecture.topicCards.length > 0 && (
-        <div className="rounded-lg border border-ivory-line bg-white/80 p-3">
+        <div className="rounded-lg border border-ivory-line bg-surface p-3">
           <div className="flex items-center justify-between border-b border-ivory-line pb-2">
             <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
               {activeLecture.code} Topics
@@ -55,7 +55,7 @@ export function LectureRail({
                     onClick={() => onSelectCard(card.id, card.timestamp)}
                     className={`flex w-full items-start justify-between gap-2 rounded px-2.5 py-2 text-left text-xs transition-colors ${
                       selected
-                        ? 'bg-charcoal text-white'
+                        ? 'border border-active-tab-border bg-active-tab text-active-tab-fg'
                         : 'text-ink hover:bg-ivory-muted'
                     }`}
                   >
@@ -106,7 +106,7 @@ export function LectureRail({
       )}
 
       {/* 18-Lecture Course Rail */}
-      <div className="rounded-lg border border-ivory-line bg-white/70 p-3">
+      <div className="rounded-lg border border-ivory-line bg-surface p-3">
         <div className="flex items-center justify-between border-b border-ivory-line pb-2">
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
             18-Lecture Course

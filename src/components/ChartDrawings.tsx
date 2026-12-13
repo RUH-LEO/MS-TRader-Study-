@@ -7,8 +7,8 @@ import { ManualDrawingShape } from './ManualDrawingShape';
 
 type Mode = DrawingTool | 'cursor' | 'edit' | 'eraser';
 interface Props extends DrawingAxes { symbol: string; timeframe: LiveTimeframe; plotWidth: number; toolsRequest?: number; replayTime?: number }
-const button = 'rounded border border-slate-600 bg-slate-800 px-2 py-1 text-slate-100 hover:border-teal-400 disabled:opacity-40';
-const current = 'rounded border border-teal-400 bg-teal-900 px-2 py-1 text-teal-100';
+const button = 'rounded border border-ivory-line bg-surface/95 px-2 py-1 text-ink hover:border-teal disabled:opacity-40';
+const current = 'rounded border border-teal bg-teal px-2 py-1 font-semibold text-accent-fg';
 const hints: Partial<Record<Mode, readonly string[]>> = {
   extension: ['Wave A start', 'Wave A end', 'Wave B return'], retracement: ['Impulse origin', 'Impulse extreme'],
   long: ['Entry', 'Stop below entry', 'Target above entry'], short: ['Entry', 'Stop above entry', 'Target below entry'],
@@ -211,16 +211,16 @@ export function ChartDrawings(props: Props) {
         onGrab={(e, index) => grab(e, d, index)} />)}
       {draft && <ManualDrawingShape drawing={draft} axes={props} plotWidth={plotWidth} pending />}
     </svg>
-    <div data-chart-input="" className="absolute left-2 top-2 z-20 max-w-[calc(100%-1rem)] text-[11px] text-slate-100"
+    <div data-chart-input="" className="absolute left-2 top-2 z-20 max-w-[calc(100%-1rem)] text-[11px] text-ink"
       onDoubleClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}
       onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); stop(); } }}>
       <div className="flex items-center gap-1">
         <button type="button" className={panel || mode !== 'cursor' ? current : button} data-study-drawing-toggle="" aria-expanded={panel}
           aria-label="Drawing tools" onClick={() => setPanel(!panel)}>Draw</button>
-        {mode !== 'cursor' && <><span className="rounded bg-slate-950/90 px-2 py-1">{instruction}</span>
+        {mode !== 'cursor' && <><span className="rounded border border-ivory-line bg-surface/95 px-2 py-1 text-ink">{instruction}</span>
           <button type="button" className={button} onClick={stop}>Done</button></>}
       </div>
-      {panel && <section aria-label="Manual drawing settings" className="mt-1 grid max-h-[min(60vh,320px)] w-64 max-w-full gap-2 overflow-auto rounded border border-slate-600 bg-[#13202c] p-2 shadow-lg">
+      {panel && <section aria-label="Manual drawing settings" className="mt-1 grid max-h-[min(60vh,320px)] w-64 max-w-full gap-2 overflow-auto rounded border border-ivory-line bg-surface p-2 text-ink shadow-lg">
         <div className="grid grid-cols-2 gap-1">
           {Object.entries(DRAWING_TOOLS).map(([key, data]) => <button key={key} type="button" disabled={!ready || !candles.length}
             className={mode === key ? current : button} onClick={() => choose(key as DrawingTool)}>{data[0]}</button>)}
@@ -240,7 +240,7 @@ export function ChartDrawings(props: Props) {
         <div className="flex flex-wrap items-center gap-2">
           <label>Color <input type="color" value={selected?.color ?? color} disabled={selected?.locked}
             onChange={e => { setColor(e.target.value); applySelection({ color: e.target.value }); }} /></label>
-          <label>Width <select className="bg-slate-800" value={selected?.width ?? width} disabled={selected?.locked}
+          <label>Width <select className="rounded border border-ivory-line bg-ivory px-1 text-ink" value={selected?.width ?? width} disabled={selected?.locked}
             onChange={e => { const value = Number(e.target.value); setWidth(value); applySelection({ width: value }); }}>
             {[1,2,3,4,5].map(w => <option key={w}>{w}</option>)}</select></label>
           <label><input type="checkbox" checked={selected?.dashed ?? dashed} disabled={selected?.locked}
@@ -248,7 +248,7 @@ export function ChartDrawings(props: Props) {
         </div>
         {(mode === 'note' || selected?.tool === 'note') && <label>Note
           <input type="text" maxLength={300} value={note} disabled={selected?.locked} onChange={e => setNote(e.target.value)}
-            className="w-full rounded bg-slate-800 p-1" placeholder="Enter text" />
+            className="w-full rounded border border-ivory-line bg-ivory p-1 text-ink" placeholder="Enter text" />
           <button type="button" disabled={!note.trim() || selected?.locked} className={button} onClick={() => {
             if (selected?.tool === 'note') applySelection({ text: note.trim() }); setPanel(false);
           }}>{selected?.tool === 'note' ? 'Save note' : 'Place note on chart'}</button>
@@ -266,7 +266,7 @@ export function ChartDrawings(props: Props) {
           }}>{confirmClear ? 'Confirm clear visible unlocked' : 'Clear all…'}</button>
         </div>
       </section>}
-      {status && <p role="status" className="mt-1 max-w-64 rounded bg-slate-950 px-2 py-1 text-amber-200">{status}</p>}
+      {status && <p role="status" className="mt-1 max-w-64 rounded border border-amber/35 bg-amber-soft px-2 py-1 text-amber">{status}</p>}
     </div>
   </>;
 }

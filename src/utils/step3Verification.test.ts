@@ -362,15 +362,15 @@ test('Step 3 (X-7, X-8): Frozen BTC 15m SHA-256 integrity, wick filter compariso
 
   // Wick filter ON, CHoCH unselected
   assert.equal(onUnselected.result.counts.confirmedParentPoints, 40);
-  assert.equal(onUnselected.result.counts.confirmedLocalPoints, 21);
+  assert.equal(onUnselected.result.counts.confirmedLocalPoints, 25);
   assert.equal(onUnselected.result.counts.bos, 12);
   assert.equal(onUnselected.result.counts.mss, 7);
   assert.equal(onUnselected.result.counts.choch, 0);
   assert.equal(onUnselected.result.counts.failedMss, 1);
   assert.equal(onUnselected.result.counts.sweeps, 8);
   assert.equal(onUnselected.doubleReturnsCount, 7);
-  assert.equal(onUnselected.result.counts.activeQml, 1);
-  assert.equal(onUnselected.result.counts.activeBreaker, 4);
+  assert.equal(onUnselected.result.counts.activeQml, 2);
+  assert.equal(onUnselected.result.counts.activeBreaker, 5);
   assert.equal(onUnselected.result.counts.historicalBoxes, 23);
   assert.equal(onUnselected.result.parentDirection, 'bullish');
   assert.equal(onUnselected.latestParentSequence.p1, 48026);
@@ -384,15 +384,15 @@ test('Step 3 (X-7, X-8): Frozen BTC 15m SHA-256 integrity, wick filter compariso
 
   // Wick filter OFF, CHoCH unselected
   assert.equal(offUnselected.result.counts.confirmedParentPoints, 38);
-  assert.equal(offUnselected.result.counts.confirmedLocalPoints, 22);
+  assert.equal(offUnselected.result.counts.confirmedLocalPoints, 26);
   assert.equal(offUnselected.result.counts.bos, 12);
   assert.equal(offUnselected.result.counts.mss, 6);
   assert.equal(offUnselected.result.counts.choch, 0);
   assert.equal(offUnselected.result.counts.failedMss, 1);
   assert.equal(offUnselected.result.counts.sweeps, 7);
   assert.equal(offUnselected.doubleReturnsCount, 6);
-  assert.equal(offUnselected.result.counts.activeQml, 1);
-  assert.equal(offUnselected.result.counts.activeBreaker, 5);
+  assert.equal(offUnselected.result.counts.activeQml, 2);
+  assert.equal(offUnselected.result.counts.activeBreaker, 6);
   assert.equal(offUnselected.result.counts.historicalBoxes, 22);
   assert.equal(offUnselected.latestParentSequence.p1, 47751);
   assert.equal(offUnselected.latestParentSequence.p2, 47276);
@@ -420,10 +420,10 @@ test('Step 3 (X-7, X-8): Frozen BTC 15m SHA-256 integrity, wick filter compariso
   assert.equal(bundle.firstDivergence.dec8Cascade.onSecondClose, 47826);
   assert.equal(bundle.firstDivergence.dec8Cascade.onProtectedP2, 47806);
 
-  // Shared report generator must match committed docs/verification/step3_report.md byte-for-byte
+  // Shared report generator must match committed docs/verification/step3_report.md (normalized for CRLF/LF)
   const reportPath = resolve(process.cwd(), 'docs', 'verification', 'step3_report.md');
-  const expectedReport = generateStep3ReportMarkdown(bundle);
-  assert.equal(readFileSync(reportPath, 'utf8'), expectedReport);
+  const expectedReport = generateStep3ReportMarkdown(bundle).replace(/\r\n/g, '\n');
+  assert.equal(readFileSync(reportPath, 'utf8').replace(/\r\n/g, '\n'), expectedReport);
 
   // Empty selection renders last confirmed events list (never empty!)
   const emptyHtml = renderToStaticMarkup(

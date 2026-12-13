@@ -148,6 +148,8 @@ export function aggregateCandlesUtc(
     let trades = 0;
     let hasInteriorGap = false;
     let anyOpenConstituent = false;
+    let anyPartialConstituent = false;
+    let anyGapConstituent = false;
 
     for (let idx = 0; idx < items.length; idx += 1) {
       const c = items[idx];
@@ -155,8 +157,14 @@ export function aggregateCandlesUtc(
       if (c.low < low) low = c.low;
       volume += c.volume;
       trades += c.trades;
-      if (!c.isClosed || c.isPartial) {
+      if (!c.isClosed) {
         anyOpenConstituent = true;
+      }
+      if (c.isPartial) {
+        anyPartialConstituent = true;
+      }
+      if (c.hasGap) {
+        anyGapConstituent = true;
       }
       if (idx > 0) {
         const prev = items[idx - 1];
@@ -167,12 +175,16 @@ export function aggregateCandlesUtc(
     }
 
     const closeTime = bucket.endExclusive - 1;
-    const missingHead =
-      first.openTime > bucket.start &&
-      (bucketIdx > 0 || (targetTf !== '1M' && targetTf !== '1w'));
+    const missingHead = first.openTime > bucket.start;
     const missingTail = last.closeTime + 1 < bucket.endExclusive;
-    const hasGap = hasInteriorGap || missingHead || Boolean(first.hasGap);
-    const isPartial = hasInteriorGap || missingHead || missingTail;
+    const prevBucketGap = bucketIdx > 0 && out[bucketIdx - 1].closeTime + 1 < bucket.start;
+    const hasGap = hasInteriorGap || missingHead || anyGapConstituent || prevBucketGap;
+    const isPartial =
+      hasInteriorGap ||
+      missingHead ||
+      missingTail ||
+      anyPartialConstituent ||
+      anyOpenConstituent;
     const bucketCompleteByClock = nowMs >= bucket.endExclusive;
     const closed = bucketCompleteByClock && !anyOpenConstituent && !isPartial;
 

@@ -40,9 +40,19 @@ export function sliceCandlesForReplay(
   const out: LiveCandle[] = [];
   for (const c of candles) {
     if (c.closeTime <= replayCutoffMs) {
-      out.push({ ...c, isClosed: true });
+      const closed = Boolean(c.isClosed && !c.isPartial);
+      out.push({ ...c, isClosed: closed });
     } else if (allowFormingAtCutoff && c.openTime <= replayCutoffMs) {
-      out.push({ ...c, isClosed: false });
+      out.push({
+        ...c,
+        high: c.open,
+        low: c.open,
+        close: c.open,
+        volume: 0,
+        trades: 0,
+        isClosed: false,
+        isPartial: true,
+      });
     }
   }
   return out;
@@ -301,7 +311,9 @@ export function evaluateSignalLifecycle(
   cutoff: number,
 ): SignalLifecycleEvaluation {
   const isNextOpen = signal.entryTiming === 'next-open';
-  const entryBarOpened = candles.some((c) => c.openTime === signal.time && c.openTime <= cutoff);
+  const entryBarOpened = candles.some(
+    (c) => c.openTime === signal.time && c.openTime <= cutoff && !(c.isPartial && c.hasGap),
+  );
   const long = signal.direction === 'long';
 
   // Trigger closed, awaiting the next bar's actual open (never invent a fill price)
@@ -347,9 +359,9 @@ export function evaluateSignalLifecycle(
     };
   }
 
-  // Evaluate entry bar itself (openTime === signal.time) and subsequent closed bars up to cutoff
+  // Evaluate entry bar itself (openTime === signal.time) and subsequent closed complete bars up to cutoff
   const relevantBars = candles
-    .filter((c) => c.isClosed && c.closeTime <= cutoff && c.openTime >= signal.time)
+    .filter((c) => c.isClosed && !c.isPartial && c.closeTime <= cutoff && c.openTime >= signal.time)
     .sort((a, b) => a.openTime - b.openTime);
 
   for (const bar of relevantBars) {
@@ -524,7 +536,7 @@ export function studyPlanContext(plan: StudyTradeSignal, structures: Partial<Rec
     const structure = structures[tf];
     if (!structure) return 'data pending';
     const cutoffStart = plan.triggerCandleTime ?? plan.time;
-    const event = structure.events.filter(event => event.time >= cutoffStart && event.time < cutoff &&
+    const event = structure.events.filter(event => event.time >= cutoffStart && (event.confirmationTime ?? event.time) <= cutoff &&
       event.direction === direction && (event.kind === 'HANDOFF' || event.kind === 'MSS')).at(-1);
     return event ? (event.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS') : 'confirmation pending';
   };
@@ -578,8 +590,14 @@ export function evaluateSbtStudySignals(params: {
   instrument?: string;
   newsWindowsUtc?: readonly number[];
 }): StudyTradeSignal[] {
-  const { primaryTf, candles, structuresByTf, settings, instrument = '', newsWindowsUtc = [] } = params;
+  const { primaryTf, candles: rawCandles, structuresByTf, settings, instrument = '', newsWindowsUtc = [] } = params;
   const primary = structuresByTf[primaryTf];
+  const closedOnly = rawCandles.filter((c) => c.isClosed && !c.isPartial);
+  const trailingForming =
+    rawCandles.length > 0 && !rawCandles[rawCandles.length - 1].isClosed
+      ? rawCandles[rawCandles.length - 1]
+      : null;
+  const candles = trailingForming ? [...closedOnly, trailingForming] : closedOnly;
   if (!primary || candles.length < 3) return [];
   const timeBasis: TimeBasis = primary.timeBasis ?? candles[0]?.timeBasis ?? 'provider-native';
   const lastSeriesBar = candles[candles.length - 1];
@@ -593,12 +611,17 @@ export function evaluateSbtStudySignals(params: {
     notes: string, sweep = false, forcedTiming?: 'touch' | 'next-open',
   ) => {
     const triggerBar = candles[trigger];
-    if (!triggerBar?.isClosed) return;
-    const bar = candles[entryIdx];
+    if (!triggerBar?.isClosed || triggerBar.isPartial) return;
+    const rawNextBar = candles[entryIdx];
+    const bar =
+      rawNextBar && !(rawNextBar.isPartial && rawNextBar.hasGap)
+        ? rawNextBar
+        : undefined;
     const barOpenTime = bar?.openTime ?? (triggerBar.closeTime + 1);
     const confirmationTime = triggerBar.closeTime + 1;
     const nextOpen = forcedTiming ? forcedTiming === 'next-open' : entryIdx > trigger;
-    const referencePriceForH4 = Number.isFinite(entry) ? entry : triggerBar.close;
+    const resolvedEntry = bar ? entry : NaN;
+    const referencePriceForH4 = Number.isFinite(resolvedEntry) ? resolvedEntry : triggerBar.close;
 
     const h4 = structuresByTf['4h'];
     const contextDirection = direction === 'long' ? 'bullish' : 'bearish';
@@ -619,11 +642,11 @@ export function evaluateSbtStudySignals(params: {
       evidence = [...evidence, {...contextTarget, role:targetLabel}];
     }
     const stop = stopAnchor;
-    const geometry = assessStudyPlan(direction, entry, stop, target);
+    const geometry = assessStudyPlan(direction, resolvedEntry, stop, target);
     let reason = geometry.reason;
     if (geometry.status !== 'invalid') {
       const pending = [];
-      if (!Number.isFinite(entry)) pending.push('Waiting Next Open · no fill price yet');
+      if (!Number.isFinite(resolvedEntry)) pending.push('Waiting Next Open · no fill price yet');
       if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
       if (!Number.isFinite(target)) pending.push(targetLabel);
       if (pending.length) reason = pending.join(' · ');
@@ -650,7 +673,7 @@ export function evaluateSbtStudySignals(params: {
       timeframe: primaryTf, timeBasis, htfContextTf: '4h', time: barOpenTime, candleIdx: entryIdx,
       triggerCandleTime: triggerBar.openTime, triggerConfirmedAt: confirmationTime,
       entryTiming: nextOpen ? 'next-open' : 'touch',
-      entryPrice: entry, entryZone: [area.bottom, area.top], stopLoss: stop, tp1: target, tp1Label: targetLabel,
+      entryPrice: resolvedEntry, entryZone: [area.bottom, area.top], stopLoss: stop, tp1: target, tp1Label: targetLabel,
       tp2: laterTarget?.level.price ?? NaN,
       tp2Label: laterTarget
         ? `Later target · [${primaryTf}] FIB-06 ${laterTarget.level.ratio} · ${laterTarget.fib.id} overlaps ${laterTarget.zone.id}`
@@ -757,7 +780,8 @@ export function evaluateSbtStudySignals(params: {
         box.kind === 'BRK' ? 'Model 4 · OB and FVG at Area 2' : 'Model 5 · OB and FVG at Area 1',
         {bottom:Math.max(box.bottom, orderBlock.low), top:Math.min(box.top, orderBlock.high)}, 'L12 10:33–19:55');
       if (box.kind !== 'QML') continue;
-      const next = candles[i + 1];
+      const rawNext = candles[i + 1];
+      const next = rawNext && !(rawNext.isPartial && rawNext.hasGap) ? rawNext : undefined;
       const nextEntry = next ? next.open : NaN;
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
@@ -795,7 +819,8 @@ export function evaluateSbtStudySignals(params: {
     if (!source) continue;
     let touched = false;
     for (let i = Math.max(1,formation.confirmIdx+1); i < candles.length && i < opposingMssIdx; i++) {
-      const prev = candles[i-1], c = candles[i], next = candles[i+1];
+      const prev = candles[i-1], c = candles[i], rawNext = candles[i+1];
+      const next = rawNext && !(rawNext.isPartial && rawNext.hasGap) ? rawNext : undefined;
       if (!c.isClosed) break;
       const wick = isLong ? c.low < level : c.high > level;
       const beyond = (price:number) => isLong ? price < level : price > level;

@@ -550,7 +550,7 @@ export function SideBySideComparison({
               type="button"
               disabled={currentStep.stepNumber >= maxStep}
               onClick={() => setActiveStep((s) => Math.min(maxStep, s + 1))}
-              className="inline-flex items-center gap-0.5 rounded bg-teal px-2.5 py-1 text-[11px] font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#1e8379] disabled:opacity-40"
+              className="inline-flex items-center gap-0.5 rounded bg-teal px-2.5 py-1 text-[11px] font-semibold text-accent-fg whitespace-nowrap shrink-0 hover:bg-teal/90 disabled:opacity-40"
             >
               <span>Next candle</span>
               <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />

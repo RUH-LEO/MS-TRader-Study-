@@ -14,7 +14,7 @@
 .desk-action {
   border: 1px solid var(--color-ivory-line);
   border-radius: 4px;
-  background: white;
+  background: var(--color-surface);
   padding: 0.28rem 0.52rem;
   color: var(--color-ink);
   cursor: pointer;
@@ -22,11 +22,13 @@
 .desk-bar :is(button, select):hover,
 .desk-action:hover {
   border-color: var(--color-teal);
+  background: var(--color-ivory-muted);
 }
 .desk-bar button[aria-pressed='true'] {
   background: var(--color-teal);
-  color: white;
+  color: var(--color-accent-fg);
   border-color: var(--color-teal);
+  font-weight: 600;
 }
 .desk-bar label,
 .style-fields label {
@@ -44,7 +46,7 @@
 .study-layout {
   display: grid;
   gap: 0.75rem;
-  align-items: start;
+  align-items: stretch;
 }
 .study-layout:is(.cols-2, .cols-4) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -55,12 +57,35 @@
   min-width: 0;
 }
 .study-layout:not(.cols-1) .study-pane {
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--color-ivory-line);
   border-radius: 8px;
-  padding: 0.4rem;
+  padding: 0.45rem;
+  background: var(--color-ivory);
+}
+.study-layout:not(.cols-1) .study-pane .study-dock {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+.study-layout:not(.cols-1) .study-pane .study-dock > div,
+.study-layout:not(.cols-1) .study-pane .desk-chart-panel {
+  flex: 1;
+  height: 100%;
+  gap: 0.4rem;
+}
+.study-layout:not(.cols-1) .study-pane .study-chart {
+  margin-top: auto;
 }
 .study-layout:not(.cols-1) .study-pane.active {
   border-color: var(--color-teal);
+}
+.study-shared-dock {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
 }
 .desk-chart-panel {
   display: flex;
@@ -68,8 +93,16 @@
   gap: 0.6rem;
   background: var(--color-ivory);
 }
+.desk-mode-status {
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--color-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .pane-bar {
-  background: white;
+  background: var(--color-surface);
   border: 1px solid var(--color-ivory-line);
   border-radius: 6px;
   padding: 0.4rem 0.55rem;
@@ -154,8 +187,11 @@
   min-height: 170px;
   height: auto;
 }
+.study-layout:not(.cols-1) .desk-chart-panel:not(.is-maximized, .is-fullscreen) .study-chart {
+  margin-top: auto;
+}
 .study-layout:not(.cols-1) .desk-chart-panel:not(.is-maximized, .is-fullscreen) .study-chart-viewport {
-  height: clamp(280px, 44vh, 540px);
+  height: clamp(290px, 42vh, 480px);
 }
 .panel-switch {
   margin-left: auto;

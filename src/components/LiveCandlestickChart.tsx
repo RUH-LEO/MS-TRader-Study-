@@ -36,6 +36,8 @@ interface LiveCandlestickChartProps {
   onEmptyDoubleClick?: () => void;
   crosshairTime?: number | null;
   onCrosshairTime?: (time: number | null) => void;
+  syncedAnchorTime?: number | null;
+  onAnchorTimeChange?: (time: number | null) => void;
   importedPlans?: StudyTradeSignal[];
   importedFibs?: AutoFib[];
   compact?: 'full' | 'slim' | 'chart';
@@ -129,6 +131,8 @@ export function LiveCandlestickChart({
   onEmptyDoubleClick,
   crosshairTime,
   onCrosshairTime,
+  syncedAnchorTime,
+  onAnchorTimeChange,
   importedPlans = EMPTY_PLANS,
   importedFibs = EMPTY_FIBS,
   compact = 'full',
@@ -244,10 +248,11 @@ export function LiveCandlestickChart({
     return () => ro.disconnect();
   }, []);
 
+  const effectiveAnchorTime = syncedAnchorTime !== undefined ? syncedAnchorTime : anchorTime;
   const total = candles.length;
   const clampedVisible = Math.max(18, Math.min(360, visibleBars));
-  const endIdx = anchorTime === null ? total
-    : clamp(barAtOrBefore(candles, anchorTime) + 1, Math.min(total, 5), total);
+  const endIdx = effectiveAnchorTime === null ? total
+    : clamp(barAtOrBefore(candles, effectiveAnchorTime) + 1, Math.min(total, 5), total);
   const viewportEnd = endIdx + futureBars;
   const sliceBounds = useMemo(
     () => ({ startIdx: Math.max(0, viewportEnd - clampedVisible), endIdx }),
@@ -256,8 +261,14 @@ export function LiveCandlestickChart({
   function pinEnd(end: number) {
     const rightEdge = clamp(end, Math.min(5, total), total + clampedVisible - 5);
     setFutureBars(Math.max(0, rightEdge - total));
-    if (rightEdge === total) setAnchorTime(null);
-    else if (total) setAnchorTime(candles[Math.min(total, rightEdge) - 1].openTime);
+    if (rightEdge === total) {
+      setAnchorTime(null);
+      onAnchorTimeChange?.(null);
+    } else if (total) {
+      const nextTime = candles[Math.min(total, rightEdge) - 1].openTime;
+      setAnchorTime(nextTime);
+      onAnchorTimeChange?.(nextTime);
+    }
   }
 
   const visibleCandles = useMemo(
@@ -376,6 +387,10 @@ export function LiveCandlestickChart({
     const priceToY = (p: number) => plotHeight - ((p - priceRange.min) / span) * plotHeight;
     const yToPrice = (y: number) => priceRange.min + ((plotHeight - y) / plotHeight) * span;
 
+    const lightCanvas = appearance.background.toLowerCase() === '#faf7f2';
+    const axisTextInk = lightCanvas ? '#555c63' : '#8b95a5';
+    const axisBorderInk = lightCanvas ? '#d5cbb9' : '#252f3d';
+
     // Grid & right scale
     ctx.font = `500 ${fontPx}px "JetBrains Mono", ui-monospace, monospace`;
     ctx.lineWidth = 1;
@@ -391,14 +406,14 @@ export function LiveCandlestickChart({
 
       const priceVal = priceRange.max - ratio * span;
       if (i > 0 && i < gridRows) {
-        ctx.fillStyle = '#8b95a5';
+        ctx.fillStyle = axisTextInk;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(formatPriceSmart(priceVal), plotWidth + 8, y);
       }
     }
 
-    ctx.strokeStyle = '#252f3d';
+    ctx.strokeStyle = axisBorderInk;
     ctx.beginPath();
     ctx.moveTo(plotWidth + 0.5, 0);
     ctx.lineTo(plotWidth + 0.5, plotHeight);
@@ -434,7 +449,7 @@ export function LiveCandlestickChart({
       ctx.stroke();
 
       const label = formatAxisTime(visibleCandles[i].openTime, timeframe, settings.showUtcTimestamps);
-      ctx.fillStyle = '#8b95a5';
+      ctx.fillStyle = axisTextInk;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, cx, plotHeight + bottomAxisHeight / 2);
@@ -845,6 +860,30 @@ export function LiveCandlestickChart({
           `${dz.rule.ruleId} · ${dz.bigCandleApplied ? 'close → wick' : 'open → wick'}`,
         ],
       });
+    } else if (hit?.target?.kind === 'mother') {
+      const mc = hit.target.item;
+      const isRedMother = mc.direction === 'bullish';
+      const tipPrice = isRedMother ? mc.highPrice : mc.lowPrice;
+      const statusText =
+        mc.status === 'unresolved'
+          ? `L03 case unresolved${mc.unresolvedSubcase ? ` (${mc.unresolvedSubcase})` : ''}`
+          : mc.status === 'active'
+            ? (mc.formingNote?.startsWith('Conditional') ? 'Conditional on forming bar' : 'Pending closed decision')
+            : mc.status.toUpperCase();
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `${mc.sourceTf} · Mother Candle (${isRedMother ? 'Red after rise' : 'Green after fall'}) · ${statusText}`,
+          `Mother UTC: ${formatFullTimestamp(mc.openTime, settings.showUtcTimestamps)} · O ${formatPriceSmart(mc.openPrice)} H ${formatPriceSmart(mc.highPrice)} L ${formatPriceSmart(mc.lowPrice)}`,
+          `Band Open→Far: ${formatPriceSmart(mc.openPrice)} → ${formatPriceSmart(mc.qualifyBoundaryPrice)} · Near Tip: ${formatPriceSmart(tipPrice)}`,
+          ...(mc.decisionCandleTime != null && mc.decisionClosePrice != null
+            ? [`Decision UTC: ${formatFullTimestamp(mc.decisionCandleTime, settings.showUtcTimestamps)} · Close ${formatPriceSmart(mc.decisionClosePrice)}`]
+            : []),
+          ...(mc.status === 'unresolved' && mc.unresolvedReadings ? mc.unresolvedReadings : []),
+          ...(mc.formingNote ? [mc.formingNote] : ['[App wording — not a lecture rule]']),
+        ],
+      });
     } else setHoveredBoxInfo(null);
   };
   const finishPointer = (e: ReactPointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
@@ -872,6 +911,7 @@ export function LiveCandlestickChart({
   const fitTime = () => {
     setVisibleBars(120);
     setAnchorTime(null);
+    onAnchorTimeChange?.(null);
     setFutureBars(0);
     fitPrice();
   };
@@ -905,18 +945,31 @@ export function LiveCandlestickChart({
       ? ((readoutCandle.close - readoutCandle.open) / readoutCandle.open) * 100
       : 0;
 
+  const isLightCanvas = appearance.background.toLowerCase() === '#faf7f2';
+  const chromeBtnClass = isLightCanvas
+    ? 'border-[#d6cdbc] bg-white text-slate-800 hover:bg-[#efeae0]'
+    : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700';
+
   return (
-    <div className="study-chart overflow-hidden rounded-lg border border-ivory-line bg-[#0f1318] text-slate-200">
+    <div
+      className={`study-chart overflow-hidden rounded-lg border border-ivory-line ${
+        isLightCanvas ? 'bg-[#faf7f2] text-slate-800' : 'bg-[#0f1318] text-slate-200'
+      }`}
+    >
       {/* Top chart readout & zoom toolbar */}
       <div
         hidden={compact === 'chart'}
         style={compact === 'chart' ? { display: 'none' } : undefined}
-        className="study-chart-header flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#131820] px-3 py-2 text-xs"
+        className={`study-chart-header flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs ${
+          isLightCanvas
+            ? 'border-[#e5ded0] bg-[#f3efe6] text-slate-700'
+            : 'border-slate-800 bg-[#131820]'
+        }`}
       >
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">
-          <span className="font-semibold text-white">{coinLabel}</span>
+          <span className={`font-semibold ${isLightCanvas ? 'text-slate-900' : 'text-white'}`}>{coinLabel}</span>
           <span className="text-slate-500">·</span>
-          <span className="text-teal-300">{timeframe}</span>
+          <span className={isLightCanvas ? 'font-semibold text-teal' : 'text-teal-300'}>{timeframe}</span>
           {replayActive && (
             <>
               <span className="text-slate-500">·</span>
@@ -990,7 +1043,7 @@ export function LiveCandlestickChart({
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
-            className="rounded border border-slate-700 px-2 py-1"
+            className={`rounded border px-2 py-1 ${chromeBtnClass}`}
             title="Double-click the price axis to lock or unlock"
             aria-pressed={scaleLocked}
             onClick={toggleLock}
@@ -998,11 +1051,11 @@ export function LiveCandlestickChart({
             Scale · {scaleLocked ? 'Locked' : manualRange ? 'Manual' : 'Auto'}
           </button>
 
-          <button type="button" className="rounded border border-slate-700 px-2 py-1" onClick={fitPrice}>
+          <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`} onClick={fitPrice}>
             Fit Price
           </button>
           {!overlays.step2CheckMode && (overlays.showSignals || overlays.showFibs) && (
-            <button type="button" className="rounded border border-slate-700 px-2 py-1" onClick={fitStudyLevels}>
+            <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`} onClick={fitStudyLevels}>
               Fit study levels
             </button>
           )}
@@ -1010,7 +1063,7 @@ export function LiveCandlestickChart({
             type="button"
             onClick={onRequestOlderHistory}
             disabled={!hasMoreHistory || loadingOlder || capability.mode === 'unavailable' || replayActive}
-            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 hover:bg-slate-700 disabled:opacity-40"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 disabled:opacity-40 ${chromeBtnClass}`}
             title="Fetch older historical candles"
           >
             <ChevronLeft className="h-3 w-3" />
@@ -1019,7 +1072,7 @@ export function LiveCandlestickChart({
           <button
             type="button"
             onClick={() => setVisibleBars((v) => Math.max(18, Math.round(v * 0.78)))}
-            className="rounded border border-slate-700 bg-slate-800/80 p-1 text-slate-200 hover:bg-slate-700"
+            className={`rounded border p-1 ${chromeBtnClass}`}
             title="Zoom in"
             aria-label="Zoom in"
           >
@@ -1028,7 +1081,7 @@ export function LiveCandlestickChart({
           <button
             type="button"
             onClick={() => setVisibleBars((v) => Math.min(360, Math.round(v * 1.25)))}
-            className="rounded border border-slate-700 bg-slate-800/80 p-1 text-slate-200 hover:bg-slate-700"
+            className={`rounded border p-1 ${chromeBtnClass}`}
             title="Zoom out"
             aria-label="Zoom out"
           >
@@ -1037,17 +1090,21 @@ export function LiveCandlestickChart({
           <button
             type="button"
             onClick={fitTime}
-            className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 hover:bg-slate-700"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 ${chromeBtnClass}`}
             title="Reset zoom and jump to latest candle"
           >
             <Maximize2 className="h-3 w-3" />
             <span>Fit</span>
           </button>
-          {anchorTime !== null && (
+          {effectiveAnchorTime !== null && (
             <button
               type="button"
-              onClick={() => {setAnchorTime(null);setFutureBars(0);}}
-              className="inline-flex items-center gap-1 rounded bg-teal px-2 py-1 text-[11px] font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#1e8379]"
+              onClick={() => {
+                setAnchorTime(null);
+                onAnchorTimeChange?.(null);
+                setFutureBars(0);
+              }}
+              className="inline-flex items-center gap-1 rounded bg-teal px-2 py-1 text-[11px] font-semibold text-accent-fg whitespace-nowrap shrink-0 hover:bg-teal/90"
             >
               <span>{replayActive ? 'Follow Replay' : 'Go Live'}</span>
               <ChevronRight className="h-3 w-3" />
@@ -1088,7 +1145,11 @@ export function LiveCandlestickChart({
               link.href = exportCanvas.toDataURL('image/png');
               link.click();
             }}
-            className="inline-flex items-center gap-1 rounded border border-teal/60 bg-teal/15 px-2 py-1 text-[11px] font-semibold text-teal-300 whitespace-nowrap shrink-0 hover:bg-teal/25"
+            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+              isLightCanvas
+                ? 'border-teal bg-teal text-accent-fg hover:opacity-90'
+                : 'border-teal/60 bg-teal/15 text-teal-300 hover:bg-teal/25'
+            }`}
             title="Export chart screenshot as PNG"
           >
             <Download className="h-3 w-3" />
@@ -1156,24 +1217,42 @@ export function LiveCandlestickChart({
         )}
 
         {/* Box Hover Details Tooltip */}
-        {hoveredBoxInfo && (
-          <div
-            style={{
-              left: Math.min(size.width - 310, Math.max(12, hoveredBoxInfo.x + 14)),
-              top: Math.max(12, Math.min(size.height - 110, hoveredBoxInfo.y - 20)),
-            }}
-            className="pointer-events-none absolute z-20 w-72 rounded border border-slate-600 bg-[#131820]/95 px-2.5 py-2 text-[11px] font-mono text-slate-100 shadow-lg"
-          >
-            {hoveredBoxInfo.lines.map((ln, idx) => (
-              <div key={idx} className={idx === 0 ? 'font-semibold text-cyan-300' : 'text-slate-300'}>
-                {ln}
+        {hoveredBoxInfo && (() => {
+          const rect = containerRef.current?.getBoundingClientRect();
+          const viewH = containerRef.current?.ownerDocument.defaultView?.innerHeight ?? size.height;
+          const visibleTopMin = rect ? Math.max(8, 8 - rect.top) : 8;
+          const visibleBottomMax = rect
+            ? Math.min(size.height - 10, viewH - rect.top - 10)
+            : size.height - 10;
+          const estHeight = 195;
+          const preferAbove =
+            hoveredBoxInfo.y > size.height * 0.45 ||
+            hoveredBoxInfo.y + estHeight > visibleBottomMax;
+          const rawTop = preferAbove ? hoveredBoxInfo.y - estHeight : hoveredBoxInfo.y - 16;
+          const clampedTop = Math.max(
+            visibleTopMin,
+            Math.min(rawTop, Math.max(visibleTopMin, visibleBottomMax - estHeight)),
+          );
+          return (
+            <div
+              data-testid="chart-hover-tooltip"
+              style={{
+                left: Math.min(Math.max(12, size.width - 404), Math.max(12, hoveredBoxInfo.x + 14)),
+                top: clampedTop,
+              }}
+              className="pointer-events-none absolute z-20 w-[390px] max-w-[calc(100vw-24px)] rounded border border-slate-600 bg-[#131820]/95 px-2.5 py-1.5 text-[10.5px] leading-snug font-mono text-slate-100 shadow-lg"
+            >
+              {hoveredBoxInfo.lines.map((ln, idx) => (
+                <div key={idx} className={idx === 0 ? 'font-semibold text-cyan-300' : 'text-slate-300'}>
+                  {ln}
+                </div>
+              ))}
+              <div className="mt-1 text-[10px] text-amber-300">
+                Click mark to open &quot;Why this mark?&quot;
               </div>
-            ))}
-            <div className="mt-1 text-[10px] text-amber-300">
-              Click mark to open &quot;Why this mark?&quot;
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {loading && candles.length === 0 && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0f1318]/85 px-4 text-center">
@@ -1206,7 +1285,7 @@ export function LiveCandlestickChart({
             <button
               type="button"
               onClick={onRetryLoad}
-              className="mt-3 inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e8379]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-teal/90"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               <span>Retry feed</span>
@@ -1218,7 +1297,11 @@ export function LiveCandlestickChart({
       {/* Quiet Footer */}
       <div
         style={compact === 'full' ? undefined : { display: 'none' }}
-        className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-[#131820] px-3 py-1.5 text-[11px] font-mono text-slate-400 tabular-nums"
+        className={`flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-[11px] font-mono tabular-nums ${
+          isLightCanvas
+            ? 'border-[#e5ded0] bg-[#f3efe6] text-slate-600'
+            : 'border-slate-800 bg-[#131820] text-slate-400'
+        }`}
       >
         <span>
           Click any 1-2-3, A-E, QML/BRK, BOS/MSS, or M1-M8 mark to inspect &quot;Why this mark?&quot; · Drag

@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
+import { buildHypotheticalScenarioBars } from '../components/chartMarkRenderer';
+import {
+  applyDisplayModeToAppearance,
+  applyDisplayModeToOverlays,
+  classifyMarkForInspector,
+  DISPLAY_MODE_CONFIGS,
+  getCoreStructureOverlays,
+  resolveInitialDisplayMode,
+} from './chartDisplayModes';
+import { evaluateSbtStudySignals } from './signalsAndOverlays';
+import { DEFAULT_LIVE_STUDY_SETTINGS, evaluateTimeframeStructure } from './structureEngine';
+import type {
+  LiveCandle,
+  LiveOverlayVisibility,
+  MotherCandleBox,
+  StructurePointMark,
+  StudyTradeSignal,
+} from '../types/liveMarking';
+import type { StudyRule } from '../types/study';
+
+const SAMPLE_RULE: StudyRule = {
+  id: 'L03-R01',
+  lectureNumber: 3,
+  timestamp: '04:12',
+  timestampVerified: true,
+  title: '2-Candle RT',
+  plainMeaning: 'Two closed candles confirm retracement.',
+  observableCondition: 'Two closed candles close past the mother candle far wick.',
+  invalidation: 'Invalidated by close past near wick tip.',
+  evidenceStatus: 'teacher-stated',
+  reviewState: 'approved',
+  version: 1,
+  teacherStatement: 'Two closed candles confirm the retracement.',
+  teacherStatementSource: 'verified-quote',
+  aiInterpretation: 'Wait for candle close past far line.',
+  approvedWording: 'Two closed candles confirm retracement.',
+  approvedForCodebook: true,
+};
+
+test('New users default to core-structure mode with projection off and clean minimal layers', () => {
+  assert.equal(resolveInitialDisplayMode(null, false), 'core-structure');
+  assert.equal(resolveInitialDisplayMode(undefined, false), 'core-structure');
+
+  const coreOverlays = getCoreStructureOverlays(['1h', '4h']);
+  assert.equal(coreOverlays.step2CheckMode, false);
+  assert.equal(coreOverlays.showParent123, true);
+  assert.equal(coreOverlays.showQmlBoxes, true);
+  assert.equal(coreOverlays.showBreakerBoxes, true);
+  assert.equal(coreOverlays.showBos, true);
+  assert.equal(coreOverlays.showMss, true);
+  assert.equal(coreOverlays.showMotherCandles, false);
+  assert.equal(coreOverlays.showHistoricalBoxes, false);
+  assert.equal(coreOverlays.showSignals, false);
+  assert.equal(coreOverlays.showFibs, false);
+
+  const coreAppearance = applyDisplayModeToAppearance('core-structure', DEFAULT_APPEARANCE);
+  assert.equal(coreAppearance.layers.fvg.visible, false);
+  assert.equal(coreAppearance.layers.doubleReturn.visible, false);
+  assert.equal(coreAppearance.layers.parent.visible, true);
+});
+
+test('Returning users with legacy saved overlays keep full-research mode and do not lose explicit display mode', () => {
+  assert.equal(resolveInitialDisplayMode(null, true), 'full-research');
+  assert.equal(resolveInitialDisplayMode('teacher-marking', true), 'teacher-marking');
+  assert.equal(resolveInitialDisplayMode('clean-chart', false), 'clean-chart');
+});
+
+test('All 5 display modes configure overlays & appearance deterministically while preserving crossTfSources', () => {
+  const base: LiveOverlayVisibility = {
+    ...getCoreStructureOverlays(['1h', '4h', '1d']),
+    step2CheckMode: true,
+  };
+  assert.equal(DISPLAY_MODE_CONFIGS.length, 5);
+
+  const clean = applyDisplayModeToOverlays('clean-chart', base);
+  assert.equal(clean.showParent123, false);
+  assert.equal(clean.showSignals, false);
+  assert.deepEqual(clean.crossTfSources, ['1h', '4h', '1d']);
+
+  const teacher = applyDisplayModeToOverlays('teacher-marking', base);
+  assert.equal(teacher.showMotherCandles, true);
+  assert.equal(teacher.showLocalAE, true);
+  assert.equal(teacher.showCrossTfOverlays, true);
+  assert.equal(teacher.showSignals, false);
+
+  const setup = applyDisplayModeToOverlays('setup-analysis', base);
+  assert.equal(setup.showSignals, true);
+  assert.equal(setup.showFibs, true);
+  assert.equal(setup.showHistoricalBoxes, false);
+
+  const research = applyDisplayModeToOverlays('full-research', base);
+  assert.equal(research.showHistoricalBoxes, true);
+  assert.equal(research.showMotherCandles, true);
+  assert.equal(research.showSignals, true);
+  assert.equal(research.showFibs, true);
+});
+
+test('classifyMarkForInspector separates CONFIRMED, DRAFT, and UNRESOLVED and omits fabricated timestamps', () => {
+  const confirmedPoint: StructurePointMark = {
+    id: 'pt-1',
+    scope: 'parent',
+    sourceTf: '15m',
+    direction: 'bullish',
+    sequenceId: 1,
+    pointKey: '1',
+    label: '1',
+    price: 50000,
+    extremeTime: 1_700_000_000_000,
+    extremeIdx: 4,
+    confirmTime: 1_700_001_800_000,
+    confirmIdx: 6,
+    status: 'confirmed',
+    rule: {
+      ruleId: 'L03-R01',
+      lecture: 'L03',
+      summary: 'Closed 2-candle confirmation',
+      kind: 'teacher-rule',
+      grade: 'TQ',
+    },
+    evidence: [],
+  };
+  const classifiedPoint = classifyMarkForInspector({ kind: 'point', item: confirmedPoint }, [SAMPLE_RULE]);
+  assert.equal(classifiedPoint.evidenceBadge, 'CONFIRMED');
+  assert.equal(classifiedPoint.groundedLectureRef, 'L03-R01 · Lecture 03 (04:12)');
+
+  const unresolvedMother: MotherCandleBox = {
+    id: 'mc-1',
+    sourceTf: '1h',
+    direction: 'bullish',
+    openTime: 1_700_000_000_000,
+    candleIdx: 8,
+    openPrice: 50896,
+    highPrice: 51100,
+    lowPrice: 49025,
+    cancelBoundaryPrice: 50896,
+    qualifyBoundaryPrice: 49025,
+    status: 'unresolved',
+    unresolvedSubcase: 'a',
+    unresolvedReadings: ['Open reading', 'Tip reading'],
+    rule: {
+      ruleId: 'L03-R05-UNRESOLVED',
+      lecture: 'L03',
+      summary: 'Unresolved subcase a',
+      kind: 'unresolved',
+    },
+    evidence: [],
+  };
+  const classifiedMother = classifyMarkForInspector({ kind: 'mother', item: unresolvedMother }, [SAMPLE_RULE]);
+  assert.equal(classifiedMother.evidenceBadge, 'UNRESOLVED');
+  assert.equal(classifiedMother.groundedLectureRef, null);
+  assert.equal(classifiedMother.incompleteConditions.length, 2);
+
+  const provisionalSignal: StudyTradeSignal = {
+    id: 'sig-m2',
+    model: 'M2',
+    modelTitle: 'Model 2',
+    direction: 'long',
+    timeframe: '1h',
+    htfContextTf: '4h',
+    time: 1_700_000_000_000,
+    candleIdx: 12,
+    entryPrice: 48846,
+    entryZone: [48800, 48900],
+    stopLoss: 48062,
+    tp1: 50896,
+    tp1Label: 'H1 QML',
+    tp2: Number.NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: 2.61,
+    approvalStatus: 'provisional',
+    newsCaution: false,
+    rule: {
+      ruleId: 'M2-PROVISIONAL',
+      lecture: 'Model 2',
+      summary: 'Provisional M2 setup',
+      kind: 'draft',
+    },
+    evidence: [],
+    notes: 'Study draft',
+  };
+  const classifiedSig = classifyMarkForInspector({ kind: 'signal', item: provisionalSignal }, [SAMPLE_RULE]);
+  assert.equal(classifiedSig.evidenceBadge, 'DRAFT');
+  assert.equal(classifiedSig.groundedLectureRef, null);
+  assert.ok(classifiedSig.incompleteConditions.some((c) => c.includes('Provisional')));
+  assert.ok(classifiedSig.incompleteConditions.some((c) => c.includes('TP2 pending')));
+});
+
+test('Hypothetical projection bars remain strictly isolated from structureEngine and signal evaluation', () => {
+  const closedCandles: LiveCandle[] = Array.from({ length: 12 }, (_, idx) => ({
+    openTime: 1_700_000_000_000 + idx * 900_000,
+    closeTime: 1_700_000_899_999 + idx * 900_000,
+    open: 100 + idx,
+    high: 103 + idx,
+    low: 99 + idx,
+    close: 102 + idx,
+    volume: 500,
+    trades: 10,
+    isClosed: true,
+  }));
+
+  const structBefore = evaluateTimeframeStructure(closedCandles, '15m', DEFAULT_LIVE_STUDY_SETTINGS, []);
+  const sigBefore = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    instrument: 'BTC',
+    candles: closedCandles,
+    structuresByTf: { '15m': structBefore },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+
+  const hypoBars = buildHypotheticalScenarioBars(
+    [
+      { bar: 0, price: 113 },
+      { bar: 5, price: 118 },
+      { bar: 10, price: 124 },
+    ],
+    4,
+  );
+  assert.equal(hypoBars.length, 10);
+  // Confirm every hypothetical bar has distinct OHLC candle geometry (not a flat line)
+  assert.ok(hypoBars.every((b) => b.high > b.low && Math.abs(b.close - b.open) > 0));
+
+  // Real structure and signal counts remain identical before/after generating visual projection bars
+  const structAfter = evaluateTimeframeStructure(closedCandles, '15m', DEFAULT_LIVE_STUDY_SETTINGS, []);
+  const sigAfter = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    instrument: 'BTC',
+    candles: closedCandles,
+    structuresByTf: { '15m': structAfter },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  assert.deepEqual(structBefore.counts, structAfter.counts);
+  assert.deepEqual(sigBefore, sigAfter);
+});

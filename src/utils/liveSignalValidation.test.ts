@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
-import { renderChartMarks } from '../components/chartMarkRenderer';
+import { buildHypotheticalScenarioBars, renderChartMarks } from '../components/chartMarkRenderer';
 import type { LiveOverlayVisibility, LiveTimeframe, StudySignalLifecycleState, StudyTradeSignal } from '../types/liveMarking';
 import { parseHyperliquidCandle, type HyperliquidRawCandle } from './hyperliquidClient';
 import {
@@ -11,6 +12,8 @@ import {
   buildCrossTfOverlays,
   eligibleStudyPlanLines,
   evaluateSignalLifecycle,
+  isSignalCurrentLifecycleState,
+  resolveSignalApprovalStatus,
   selectContextAreas,
   selectFreshStudyPlan,
 } from './signalsAndOverlays';
@@ -598,9 +601,18 @@ test('lifecycle handles waiting-next-open at closed trigger, ambiguous intrabar 
   assert.equal(evaluateSignalLifecycle({ ...waitingPlan, entryPrice: spentBar.open }, [b0, spentBar], spentBar.closeTime).state, 'spent');
 });
 
-test('11-TF MS-BTC-11TF-FROZEN recomputes lifecycle states cleanly, preserves stable zone IDs, and keeps far-edge contacts non-historical', () => {
-  const frozenPath = resolve('public/assets/aistudio/MS-BTC-11TF-FROZEN_8e9bb273.json');
-  const frozen = JSON.parse(readFileSync(frozenPath, 'utf8')) as {
+test('11-TF MS-BTC-11TF-FROZEN recomputes lifecycle states cleanly, preserves stable zone IDs, and keeps far-edge contacts non-historical', (t) => {
+  const frozenPath =
+    process.env.MS_FROZEN_FIXTURE_PATH ||
+    resolve(process.cwd(), 'fixtures', 'private', 'MS-BTC-11TF-FROZEN_8e9bb273.json');
+  if (!existsSync(frozenPath)) {
+    t.skip(`UNAVAILABLE: private 11-TF frozen fixture not found at ${frozenPath}`);
+    return;
+  }
+  const frozenRaw = readFileSync(frozenPath);
+  const sha = createHash('sha256').update(frozenRaw).digest('hex');
+  assert.equal(sha, '8e9bb27365399277e774b25f3c5ac56d3f81894181a370bec8634d94f48b3cbd');
+  const frozen = JSON.parse(frozenRaw.toString('utf8')) as {
     cutoffUTC: string;
     series: Record<LiveTimeframe, HyperliquidRawCandle[]>;
   };
@@ -757,22 +769,157 @@ test('11-TF MS-BTC-11TF-FROZEN recomputes lifecycle states cleanly, preserves st
   assert.equal(boxesWithMeta, totalBoxes, 'Every box across 11 TFs must attach feed, instrument, and timeBasis');
   assert.ok(farEdgeTestedNonHist >= 10, 'Expected far-edge tested boxes preserved as non-historical');
   assert.ok(preservedOnTrim / Math.max(1, totalTrimEligible) >= 0.9, 'Zone IDs must stay stable under bar-0 trim backfill');
-
-  // Verify step2_btc15m_window.json retains >= 26/28 zone IDs when bar 0 is trimmed
-  const step2Candles = JSON.parse(readFileSync(resolve('fixtures/step2_btc15m_window.json'), 'utf8')) as LiveCandle[];
-  const s2Full = evaluateTimeframeStructure(step2Candles, '15m', DEFAULT_LIVE_STUDY_SETTINGS, undefined, {
-    feed: 'hyperliquid',
-    instrument: 'BTC',
-    timeBasis: 'provider-native',
-  });
-  const s2Trimmed = evaluateTimeframeStructure(step2Candles.slice(1), '15m', DEFAULT_LIVE_STUDY_SETTINGS, undefined, {
-    feed: 'hyperliquid',
-    instrument: 'BTC',
-    timeBasis: 'provider-native',
-  });
-  const s2TrimIds = new Set(s2Trimmed.boxes.map((b) => b.id));
-  const s2Preserved = s2Full.boxes.filter((b) => s2TrimIds.has(b.id)).length;
-  console.log('Step2 15m trim stability:', { fullBoxes: s2Full.boxes.length, preserved: s2Preserved });
-  assert.ok(s2Full.boxes.length >= 26 && s2Preserved >= 26, `Expected >=26 preserved boxes on bar-0 trim, got ${s2Preserved}/${s2Full.boxes.length}`);
 });
+
+test('Batch 1 §5: step2_btc15m bar-0 trim explains 2 bootstrap unmatched zones, preserves all 28 surviving IDs, touch=tested without retiring, drawing never fills', () => {
+  const step2Candles = JSON.parse(readFileSync(resolve('fixtures/step2_btc15m_window.json'), 'utf8')) as LiveCandle[];
+  const meta = { feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'provider-native' as const };
+  const s2Full = evaluateTimeframeStructure(step2Candles, '15m', DEFAULT_LIVE_STUDY_SETTINGS, undefined, meta);
+  const s2Trimmed = evaluateTimeframeStructure(step2Candles.slice(1), '15m', DEFAULT_LIVE_STUDY_SETTINGS, undefined, meta);
+  const s2TrimIds = new Set(s2Trimmed.boxes.map((b) => b.id));
+  const unmatched = s2Full.boxes.filter((b) => !s2TrimIds.has(b.id));
+  const preserved = s2Full.boxes.filter((b) => s2TrimIds.has(b.id));
+
+  assert.equal(s2Full.boxes.length, 30);
+  assert.equal(s2Trimmed.boxes.length, 30);
+  assert.equal(preserved.length, 28);
+  assert.equal(unmatched.length, 2);
+  // Both unmatched zones belong to the bar-0-anchored bootstrap 1-2-3 (bar 0 QML at 11:45Z + bar 2 BRK at 12:15Z)
+  assert.deepEqual(
+    unmatched.map((b) => ({ kind: b.kind, scope: b.scope, sourceCandleTime: b.sourceCandleTime, feed: b.feed, instrument: b.instrument, timeBasis: b.timeBasis, sourceTf: b.sourceTf })),
+    [
+      { kind: 'QML', scope: 'parent', sourceCandleTime: step2Candles[0].openTime, feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'provider-native', sourceTf: '15m' },
+      { kind: 'BRK', scope: 'parent', sourceCandleTime: step2Candles[2].openTime, feed: 'hyperliquid', instrument: 'BTC', timeBasis: 'provider-native', sourceTf: '15m' },
+    ],
+  );
+  // Every surviving zone retains identical identity & metadata
+  for (const fullBox of preserved) {
+    const match = s2Trimmed.boxes.find((b) => b.id === fullBox.id)!;
+    assert.equal(match.sourceCandleTime, fullBox.sourceCandleTime);
+    assert.equal(match.feed, fullBox.feed);
+    assert.equal(match.instrument, fullBox.instrument);
+    assert.equal(match.timeBasis, fullBox.timeBasis);
+    assert.equal(match.sourceTf, fullBox.sourceTf);
+    assert.equal(match.kind, fullBox.kind);
+    assert.equal(match.scope, fullBox.scope);
+  }
+
+  // Zone touch (including far-edge wick poke with inside close) -> 'tested' without retiring; historical requires configured invalidation close
+  const fixtureTail = JSON.parse(readFileSync(resolve('fixtures/step2_fixtureA_tail.json'), 'utf8')) as LiveCandle[];
+  const touchSettings = { ...DEFAULT_LIVE_STUDY_SETTINGS, wickFilterEnabled: false };
+  const touchOnly = evaluateTimeframeStructure(fixtureTail.slice(0, 22), '15m', touchSettings);
+  const qmlAfterTouch = touchOnly.boxes.find((b) => b.kind === 'QML' && b.scope === 'parent');
+  assert.equal(qmlAfterTouch?.status, 'tested');
+  assert.equal(qmlAfterTouch?.invalidatedAt, undefined);
+  const afterCloseBreak = evaluateTimeframeStructure(fixtureTail.slice(0, 23), '15m', touchSettings);
+  const qmlAfterInvalidation = afterCloseBreak.boxes.find((b) => b.id === qmlAfterTouch?.id);
+  assert.equal(qmlAfterInvalidation?.status, 'historical');
+  assert.ok(qmlAfterInvalidation?.invalidatedAt != null);
+  // Touching a manual drawing shape/coordinates cannot emit a signal or fill
+  const sigsWithoutDrawing = evaluateSbtStudySignals({
+    primaryTf: '15m',
+    candles: fixtureTail.slice(0, 22),
+    structuresByTf: { '15m': touchOnly },
+    settings: touchSettings,
+  });
+  assert.equal(sigsWithoutDrawing.some((s) => s.notes.toLowerCase().includes('drawing')), false);
+});
+
+test('Batch 1 §5: waiting-next-open -> active/blocked transition agrees across header, chart, inspector; provisional <1:2 M8 never emits Ready/alert; 10-candle never advances setup', () => {
+  const b0 = mkCandle(0, 100, 105, 95, 104, true);
+  const baseWait: StudyTradeSignal = {
+    id: 'm2-wait-transition',
+    model: 'M2',
+    modelTitle: 'Model 2 · Area 1 FTR test',
+    direction: 'long',
+    timeframe: '15m',
+    htfContextTf: '4h',
+    time: b0.closeTime + 1,
+    candleIdx: 1,
+    triggerCandleTime: b0.openTime,
+    triggerConfirmedAt: b0.closeTime + 1,
+    entryTiming: 'next-open',
+    entryPrice: NaN,
+    entryZone: [98, 103],
+    stopLoss: 94,
+    tp1: 118,
+    tp1Label: 'TP1 · P3 close',
+    tp2: NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: null,
+    planStatus: 'watch',
+    approvalStatus: 'provisional',
+    newsCaution: false,
+    rule: { ruleId: 'SBT-M2', lecture: 'L07', summary: 'Next-open lifecycle parity check', kind: 'draft' },
+    evidence: [],
+    notes: 'waiting-next-open test',
+  };
+
+  // Step 1: trigger closes -> waiting-next-open in header, NO Entry/SL/TP lines on chart, no fill price in lifecycle
+  const waitHeader = selectFreshStudyPlan([baseWait], [b0], b0.closeTime);
+  assert.equal(waitHeader?.lifecycleState, 'waiting-next-open');
+  assert.deepEqual(eligibleStudyPlanLines(waitHeader!), []);
+  assert.ok(waitHeader!.lifecycleReason?.includes('Waiting Next Open'));
+
+  // 10-candle hypothetical projection produces visual-only bars with zero effect on signal lifecycle
+  const fakeBars = buildHypotheticalScenarioBars([{ bar: 0, price: 104 }, { bar: 5, price: 125 }, { bar: 10, price: 90 }], 5);
+  assert.equal(fakeBars.length, 10);
+  assert.equal(selectFreshStudyPlan([baseWait], [b0], b0.closeTime)?.lifecycleState, 'waiting-next-open');
+
+  // Step 2a: next candle opens inside valid R:R -> transitions cleanly to 'active' with entry at real next open across header/chart/inspector
+  const nextValid = mkCandle(1, 104, 106, 102, 105, true);
+  const activeCandidate: StudyTradeSignal = { ...baseWait, time: nextValid.openTime, entryPrice: nextValid.open };
+  const activeHeader = selectFreshStudyPlan([activeCandidate], [b0, nextValid], nextValid.closeTime);
+  assert.equal(activeHeader?.lifecycleState, 'active');
+  assert.deepEqual(eligibleStudyPlanLines(activeHeader!).map((l) => [l.key, l.price]), [
+    ['entry', 104],
+    ['sl', 94],
+    ['tp1', 118],
+  ]);
+
+  // Step 2b: next candle gaps/opens <= SL -> blocked at real next open and removed from current header
+  const nextBlocked = mkCandle(1, 93, 99, 92, 96, true);
+  const blockedCandidate: StudyTradeSignal = { ...baseWait, time: nextBlocked.openTime, entryPrice: nextBlocked.open };
+  assert.equal(evaluateSignalLifecycle(blockedCandidate, [b0, nextBlocked], nextBlocked.closeTime).state, 'blocked');
+  assert.equal(selectFreshStudyPlan([blockedCandidate], [b0, nextBlocked], nextBlocked.closeTime), undefined);
+
+  // Provisional 1m M8 below 1:2 minimum: visible as study WATCH only, never Ready, never actionable toast alert
+  const m8Bars = Array.from({ length: 11 }, (_, i): LiveCandle => ({
+    openTime: i * 60_000, closeTime: (i + 1) * 60_000 - 1,
+    open: 107, high: 112, low: 104, close: 108, volume: 0, trades: 0, isClosed: true,
+  }));
+  m8Bars[8] = { ...m8Bars[8], low: 97, close: 106 };
+  m8Bars[9] = { ...m8Bars[9], open: 109 }; // risk=12, reward=13 -> R:R 1.08 (< 2.0)
+  const makePt = (pointKey: StructurePointMark['pointKey'], price: number, extremeIdx: number, confirmIdx: number): StructurePointMark => ({
+    id: 'low-rr-' + pointKey, scope: 'parent', sourceTf: '1m', direction: 'bullish', sequenceId: 1,
+    pointKey, label: pointKey, price, extremeTime: m8Bars[extremeIdx].openTime, extremeIdx,
+    confirmTime: m8Bars[confirmIdx].closeTime + 1, confirmIdx, status: 'confirmed',
+    rule: { ruleId: 'L03', lecture: 'L03', summary: 'M8 test point', kind: 'teacher-rule' }, evidence: [],
+  });
+  const m8LowRr = evaluateSbtStudySignals({
+    primaryTf: '1m',
+    instrument: 'BTC',
+    candles: m8Bars,
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+    structuresByTf: {
+      '1m': {
+        ...evaluateTimeframeStructure([], '1m'),
+        points: [makePt('1', 100, 0, 1), makePt('2', 95, 1, 2), makePt('3', 122, 4, 5)],
+      },
+    },
+  }).find((s) => s.model === 'M8');
+  assert.ok(m8LowRr);
+  assert.equal(m8LowRr.planStatus, 'watch');
+  assert.equal(resolveSignalApprovalStatus(m8LowRr), 'provisional');
+  assert.equal(m8LowRr.riskReward, null);
+  assert.match(m8LowRr.planReason ?? '', /Below lecture minimum 1:2/);
+  // LiveMarkingView toast alert gating must NEVER fire an actionable alert for provisional/watch signals
+  const wouldFireActionableToast =
+    isSignalCurrentLifecycleState(m8LowRr.lifecycleState) &&
+    resolveSignalApprovalStatus(m8LowRr) !== 'provisional' &&
+    !m8LowRr.planStatus &&
+    m8LowRr.riskReward != null;
+  assert.equal(wouldFireActionableToast, false);
+});
+
 

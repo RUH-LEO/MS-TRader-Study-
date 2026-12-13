@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
@@ -132,14 +133,14 @@ test('capability probe marks missing 1M as aggregated from 1d and missing 1m cle
   assert.equal(caps['1M'].label, 'aggregated from 1d');
 });
 
-test('UTC-aligned OHLC aggregation builds 4h from 1h and 1M calendar months from 1d without leaking forming bar as closed', () => {
+test('UTC-aligned OHLC aggregation builds 4h from 1h and 1M calendar months from 1d without leaking forming or mid-period first bucket as closed', () => {
   // 2026-11-30 00:00 UTC + 2026-12-01 00:00 UTC + 2026-12-02 00:00 UTC
   const nov30 = Date.UTC(2026, 10, 30, 0, 0, 0, 0);
   const dec01 = Date.UTC(2026, 11, 1, 0, 0, 0, 0);
   const dec02 = Date.UTC(2026, 11, 2, 0, 0, 0, 0);
   const dayMs = 86_400_000;
 
-  const dailyBars: LiveCandle[] = [
+  const midPeriodDailyBars: LiveCandle[] = [
     {
       openTime: nov30,
       closeTime: nov30 + dayMs - 1,
@@ -177,12 +178,40 @@ test('UTC-aligned OHLC aggregation builds 4h from 1h and 1M calendar months from
 
   // Check nowMs inside December (2026-12-02 12:00 UTC)
   const nowMs = dec02 + 12 * 3_600_000;
-  const monthly = aggregateCandlesUtc(dailyBars, '1M', '1d', nowMs);
+  const midPeriodMonthly = aggregateCandlesUtc(midPeriodDailyBars, '1M', '1d', nowMs);
+
+  assert.equal(midPeriodMonthly.length, 2);
+  // First monthly bucket begins mid-month (Nov 30 only, missing Nov 1..29) -> MUST stay partial/non-closed!
+  assert.equal(midPeriodMonthly[0].openTime, Date.UTC(2026, 10, 1));
+  assert.equal(midPeriodMonthly[0].isClosed, false);
+  assert.equal(midPeriodMonthly[0].isPartial, true);
+  assert.equal(midPeriodMonthly[0].hasGap, true);
+
+  // Full 30-day November (Nov 1..30) + Dec 1 + Dec 2 forming -> Nov monthly bar closes cleanly
+  const fullNovDailyBars: LiveCandle[] = [
+    ...Array.from({ length: 30 }, (_, d): LiveCandle => {
+      const openTime = Date.UTC(2026, 10, 1 + d, 0, 0, 0, 0);
+      return {
+        openTime,
+        closeTime: openTime + dayMs - 1,
+        open: d === 0 ? 100 : 102 + d,
+        high: 112 + d,
+        low: 98,
+        close: d === 29 ? 109 : 103 + d,
+        volume: 10,
+        trades: 2,
+        isClosed: true,
+      };
+    }),
+    midPeriodDailyBars[1],
+    midPeriodDailyBars[2],
+  ];
+  const monthly = aggregateCandlesUtc(fullNovDailyBars, '1M', '1d', nowMs);
 
   assert.equal(monthly.length, 2);
-  // November monthly bar is strictly closed because Dec 1 has arrived & last source bar closed
   assert.equal(monthly[0].openTime, Date.UTC(2026, 10, 1));
   assert.equal(monthly[0].isClosed, true);
+  assert.equal(monthly[0].isPartial, false);
   assert.equal(monthly[0].aggregatedFrom, '1d');
   assert.equal(monthly[0].open, 100);
   assert.equal(monthly[0].close, 109);
@@ -349,15 +378,23 @@ test('Causal clock boundary, incomplete aggregation (:00 + :14), duplicates, gap
   assert.equal(report.discontinuities[0].gapMs, 2 * 60_000);
 });
 
-test('TimeBasis separates cache keys cleanly and preserves 1w/1M native vs calendar opposition & 1M discontinuity', () => {
+test('TimeBasis separates cache keys cleanly and preserves 1w/1M native vs calendar opposition & 1M discontinuity', (t) => {
   assert.notEqual(
     candleCacheSeriesKey('BTC', '1w', 'provider-native', 'hyperliquid'),
     candleCacheSeriesKey('BTC', '1w', 'calendar-resampled', 'hyperliquid'),
   );
 
-  const frozenPath = resolve(process.cwd(), 'public', 'assets', 'aistudio', 'MS-BTC-11TF-FROZEN_8e9bb273.json');
-  if (!existsSync(frozenPath)) return;
-  const frozen = JSON.parse(readFileSync(frozenPath, 'utf8')) as {
+  const frozenPath =
+    process.env.MS_FROZEN_FIXTURE_PATH ||
+    resolve(process.cwd(), 'fixtures', 'private', 'MS-BTC-11TF-FROZEN_8e9bb273.json');
+  if (!existsSync(frozenPath)) {
+    t.skip(`UNAVAILABLE: private 11-TF frozen fixture not found at ${frozenPath}`);
+    return;
+  }
+  const frozenRaw = readFileSync(frozenPath);
+  const sha = createHash('sha256').update(frozenRaw).digest('hex');
+  assert.equal(sha, '8e9bb27365399277e774b25f3c5ac56d3f81894181a370bec8634d94f48b3cbd');
+  const frozen = JSON.parse(frozenRaw.toString('utf8')) as {
     cutoffUTC: string;
     series: Record<LiveTimeframe, Array<{ t: number; T: number; o: string; h: string; l: string; c: string; v: string; n?: number }>>;
   };

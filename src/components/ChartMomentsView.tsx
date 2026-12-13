@@ -323,7 +323,7 @@ export function ChartMomentsView({
   return (
     <div className="mx-auto max-w-6xl space-y-5">
       {/* Header & Import Bar */}
-      <section className="rounded-lg border border-ivory-line bg-white p-5 sm:p-6">
+      <section className="rounded-lg border border-ivory-line bg-surface p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-3xl">
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
@@ -355,7 +355,7 @@ export function ChartMomentsView({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-[#1e8379]"
+              className="inline-flex items-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-accent-fg whitespace-nowrap hover:opacity-90"
             >
               <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Import chart moment (.json)</span>
@@ -384,7 +384,7 @@ export function ChartMomentsView({
             <button
               type="button"
               onClick={handleDownloadSample}
-              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-white px-3 py-2 text-xs font-medium text-ink-muted whitespace-nowrap hover:text-ink"
+              className="inline-flex items-center gap-1.5 rounded border border-ivory-line bg-surface px-3 py-2 text-xs font-medium text-ink-muted whitespace-nowrap hover:text-ink"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Sample .json</span>
@@ -403,20 +403,20 @@ export function ChartMomentsView({
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
               placeholder='{"schemaVersion": "chart-moment.v1", ...}'
-              className="w-full rounded border border-ivory-line bg-white p-2.5 font-mono text-xs text-ink focus:border-teal focus:outline-none"
+              className="w-full rounded border border-ivory-line bg-surface p-2.5 font-mono text-xs text-ink focus:border-teal focus:outline-none"
             />
             <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setPasteOpen(false)}
-                className="rounded border border-ivory-line bg-white px-3 py-1.5 text-xs font-semibold text-ink-muted hover:text-ink"
+                className="rounded border border-ivory-line bg-surface px-3 py-1.5 text-xs font-semibold text-ink-muted hover:text-ink"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handlePasteSubmit}
-                className="rounded bg-teal px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1e8379]"
+                className="rounded bg-teal px-4 py-1.5 text-xs font-semibold text-accent-fg hover:opacity-90"
               >
                 Validate &amp; Import
               </button>
@@ -455,7 +455,7 @@ export function ChartMomentsView({
                 }}
                 className={`rounded border px-2.5 py-1 font-mono text-[11px] whitespace-nowrap transition-colors ${
                   activeRecord?.snapshotId === m.snapshotId
-                    ? 'border-charcoal bg-charcoal text-white'
+                    ? 'border-active-tab-border bg-active-tab text-active-tab-fg'
                     : 'border-ivory-line bg-ivory text-ink hover:border-teal'
                 }`}
               >
@@ -467,7 +467,7 @@ export function ChartMomentsView({
       </section>
 
       {!activeRecord ? (
-        <section className="rounded-lg border border-ivory-line bg-white p-8 text-center">
+        <section className="rounded-lg border border-ivory-line bg-surface p-8 text-center">
           <Crosshair className="mx-auto h-7 w-7 text-teal" aria-hidden="true" />
           <h2 className="mt-2 font-display text-lg font-semibold text-ink">
             No frozen ChartMoment imported yet
@@ -510,7 +510,7 @@ export function ChartMomentsView({
                       }}
                       className={`rounded px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
                         effectiveTf === tf
-                          ? 'bg-teal text-white'
+                          ? 'bg-teal text-accent-fg'
                           : 'bg-charcoal-deep text-[#cbd2d9] hover:text-white'
                       }`}
                     >
@@ -965,7 +965,7 @@ export function ChartMomentsView({
                         scannerRevealed: !prev.scannerRevealed,
                       }))
                     }
-                    className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 font-semibold text-white hover:bg-[#1e8379]"
+                    className="inline-flex items-center gap-1.5 rounded bg-teal px-3 py-1.5 font-semibold text-accent-fg hover:opacity-90"
                   >
                     {activeRecord.scannerRevealed ? (
                       <EyeOff className="h-3.5 w-3.5" />
@@ -1041,7 +1041,7 @@ export function ChartMomentsView({
 
             {/* Scanner Comparison & Save Disagreement */}
             {activeRecord.scannerRevealed && markingEvaluation && (
-              <section className="rounded-lg border border-ivory-line bg-white p-5 space-y-4">
+              <section className="rounded-lg border border-ivory-line bg-surface p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-ivory-line pb-3">
                   <div>
                     <h2 className="font-display text-lg font-semibold text-ink">
@@ -1114,7 +1114,7 @@ export function ChartMomentsView({
                       value={disagreementNote}
                       onChange={(e) => setDisagreementNote(e.target.value)}
                       placeholder="Explain why you disagree with the scanner mark at this candle..."
-                      className="min-w-0 flex-1 rounded border border-ivory-line bg-white px-3 py-1.5 text-xs text-ink focus:border-teal focus:outline-none"
+                      className="min-w-0 flex-1 rounded border border-ivory-line bg-surface px-3 py-1.5 text-xs text-ink focus:border-teal focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1129,7 +1129,7 @@ export function ChartMomentsView({
                         setSavedDisagreementId(id);
                         setDisagreementNote('');
                       }}
-                      className="inline-flex items-center gap-1.5 rounded bg-amber px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap hover:opacity-90"
+                      className="inline-flex items-center gap-1.5 rounded bg-amber px-3.5 py-1.5 text-xs font-semibold text-accent-fg whitespace-nowrap hover:opacity-90"
                     >
                       <BookmarkPlus className="h-3.5 w-3.5" />
                       <span>Save disagreement</span>
@@ -1148,7 +1148,7 @@ export function ChartMomentsView({
           {/* Right Column: Plan Guardrails, Lesson Match, Notes, Teacher Jump */}
           <aside className="space-y-4 lg:col-span-4">
             {/* Operator Question & Tutor / Teacher Actions */}
-            <section className="rounded-lg border border-ivory-line bg-white p-4 space-y-3">
+            <section className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-ivory-line pb-2">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-teal">
                   Operator Question &amp; Source Jump
@@ -1172,9 +1172,9 @@ export function ChartMomentsView({
                       activeRecord.moment.operatorQuestion,
                     )
                   }
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-charcoal px-3.5 py-2 text-xs font-semibold text-white hover:bg-charcoal-soft"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-active-tab-border bg-active-tab px-3.5 py-2 text-xs font-semibold text-active-tab-fg hover:opacity-90"
                 >
-                  <MessageSquare className="h-3.5 w-3.5 text-[#57c2b3]" />
+                  <MessageSquare className="h-3.5 w-3.5 text-teal" />
                   <span>Ask tutor about frozen {effectiveTf} chart</span>
                 </button>
 
@@ -1191,7 +1191,7 @@ export function ChartMomentsView({
                         fromMomentId: activeRecord.snapshotId,
                       })
                     }
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1e8379]"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded bg-teal px-3.5 py-2 text-xs font-semibold text-accent-fg hover:opacity-90"
                   >
                     <Play className="h-3.5 w-3.5" />
                     <span>
@@ -1208,7 +1208,7 @@ export function ChartMomentsView({
 
             {/* Plan & Rule Sanity Guardrails */}
             {planValidation && (
-              <section className="rounded-lg border border-ivory-line bg-white p-4 space-y-3 text-xs">
+              <section className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3 text-xs">
                 <div className="flex items-center justify-between border-b border-ivory-line pb-2">
                   <h2 className="font-semibold uppercase tracking-[0.06em] text-ink-muted text-[11px]">
                     Candidate Plan &amp; Integrity Checks
@@ -1315,7 +1315,7 @@ export function ChartMomentsView({
             )}
 
             {/* Matched Lesson Card & Pinned Reference Control */}
-            <section className="rounded-lg border border-ivory-line bg-white p-4 space-y-2.5 text-xs">
+            <section className="rounded-lg border border-ivory-line bg-surface p-4 space-y-2.5 text-xs">
               <div className="flex items-center justify-between border-b border-ivory-line pb-2">
                 <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
                   Active Lesson Card Match
@@ -1398,7 +1398,7 @@ export function ChartMomentsView({
             </section>
 
             {/* Operator Notes (persisted across re-imports and reloads) */}
-            <section className="rounded-lg border border-ivory-line bg-white p-4 space-y-2 text-xs">
+            <section className="rounded-lg border border-ivory-line bg-surface p-4 space-y-2 text-xs">
               <label
                 htmlFor="cm-operator-notes"
                 className="block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted"
@@ -1416,7 +1416,7 @@ export function ChartMomentsView({
                   }))
                 }
                 placeholder="Write your chart observations, missing confirmation, or rule notes..."
-                className="w-full rounded border border-ivory-line bg-ivory p-2.5 text-xs text-ink focus:border-teal focus:bg-white focus:outline-none"
+                className="w-full rounded border border-ivory-line bg-ivory p-2.5 text-xs text-ink focus:border-teal focus:bg-surface focus:outline-none"
               />
             </section>
           </aside>

@@ -1,0 +1,466 @@
+import type { ChartAppearance } from '../components/chartAppearance';
+import type {
+  LiveDisplayMode,
+  LiveOverlayVisibility,
+  LiveStudySettings,
+  LiveTimeframe,
+  WhyMarkTarget,
+} from '../types/liveMarking';
+import type { StudyRule } from '../types/study';
+import { resolveSignalApprovalStatus } from './signalsAndOverlays';
+
+export interface DisplayModeConfig {
+  id: LiveDisplayMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const DISPLAY_MODE_CONFIGS: readonly DisplayModeConfig[] = [
+  {
+    id: 'clean-chart',
+    label: 'Clean chart',
+    shortLabel: 'Clean',
+    description: 'Candlesticks, volume, and your own manual drawings only.',
+  },
+  {
+    id: 'core-structure',
+    label: 'Core structure',
+    shortLabel: 'Core',
+    description: 'Parent 1-2-3 swings, active QML/Breaker zones, and BOS/MSS structure.',
+  },
+  {
+    id: 'teacher-marking',
+    label: 'Teacher marking',
+    shortLabel: 'Teacher',
+    description: 'Parent 1-2-3, Local A–E, QML/Breaker, BOS/MSS, Sweeps, Mother Candles, and Double Return.',
+  },
+  {
+    id: 'setup-analysis',
+    label: 'Setup analysis',
+    shortLabel: 'Setup',
+    description: 'Core structure plus Entry, SL, TP1/TP2 study plans, FVG context, and Auto-Fibs.',
+  },
+  {
+    id: 'full-research',
+    label: 'Full research',
+    shortLabel: 'Research',
+    description: 'All structural layers, historical zones, FVG, Double Return, Mother Candles, Cross-TF, and Fibs.',
+  },
+] as const;
+
+const VALID_DISPLAY_MODES = new Set<LiveDisplayMode>(DISPLAY_MODE_CONFIGS.map((m) => m.id));
+
+export function isLiveDisplayMode(value: unknown): value is LiveDisplayMode {
+  return typeof value === 'string' && VALID_DISPLAY_MODES.has(value as LiveDisplayMode);
+}
+
+export function getCoreStructureOverlays(
+  crossTfSources: readonly LiveTimeframe[],
+): LiveOverlayVisibility {
+  return {
+    step2CheckMode: false,
+    showParent123: true,
+    showLocalAE: false,
+    showQmlBoxes: true,
+    showBreakerBoxes: true,
+    showHistoricalBoxes: false,
+    showBos: true,
+    showMss: true,
+    showSweepsAndFailedMss: false,
+    showMotherCandles: false,
+    showCrossTfOverlays: false,
+    crossTfSources: [...crossTfSources],
+    showSignals: false,
+    showFibs: false,
+  };
+}
+
+export function resolveInitialDisplayMode(
+  storedDisplayMode: unknown,
+  hasStoredOverlays: boolean,
+): LiveDisplayMode {
+  if (isLiveDisplayMode(storedDisplayMode)) {
+    return storedDisplayMode;
+  }
+  if (hasStoredOverlays) {
+    return 'full-research';
+  }
+  return 'core-structure';
+}
+
+export function applyDisplayModeToOverlays(
+  mode: LiveDisplayMode,
+  prev: LiveOverlayVisibility,
+): LiveOverlayVisibility {
+  const crossTfSources = [...prev.crossTfSources];
+  switch (mode) {
+    case 'clean-chart':
+      return {
+        step2CheckMode: false,
+        showParent123: false,
+        showLocalAE: false,
+        showQmlBoxes: false,
+        showBreakerBoxes: false,
+        showHistoricalBoxes: false,
+        showBos: false,
+        showMss: false,
+        showSweepsAndFailedMss: false,
+        showMotherCandles: false,
+        showCrossTfOverlays: false,
+        crossTfSources,
+        showSignals: false,
+        showFibs: false,
+      };
+    case 'core-structure':
+      return getCoreStructureOverlays(crossTfSources);
+    case 'teacher-marking':
+      return {
+        step2CheckMode: false,
+        showParent123: true,
+        showLocalAE: true,
+        showQmlBoxes: true,
+        showBreakerBoxes: true,
+        showHistoricalBoxes: false,
+        showBos: true,
+        showMss: true,
+        showSweepsAndFailedMss: true,
+        showMotherCandles: true,
+        showCrossTfOverlays: true,
+        crossTfSources,
+        showSignals: false,
+        showFibs: false,
+      };
+    case 'setup-analysis':
+      return {
+        step2CheckMode: false,
+        showParent123: true,
+        showLocalAE: true,
+        showQmlBoxes: true,
+        showBreakerBoxes: true,
+        showHistoricalBoxes: false,
+        showBos: true,
+        showMss: true,
+        showSweepsAndFailedMss: true,
+        showMotherCandles: false,
+        showCrossTfOverlays: false,
+        crossTfSources,
+        showSignals: true,
+        showFibs: true,
+      };
+    case 'full-research':
+      return {
+        step2CheckMode: false,
+        showParent123: true,
+        showLocalAE: true,
+        showQmlBoxes: true,
+        showBreakerBoxes: true,
+        showHistoricalBoxes: true,
+        showBos: true,
+        showMss: true,
+        showSweepsAndFailedMss: true,
+        showMotherCandles: true,
+        showCrossTfOverlays: true,
+        crossTfSources,
+        showSignals: true,
+        showFibs: true,
+      };
+  }
+}
+
+export function applyDisplayModeToAppearance(
+  mode: LiveDisplayMode,
+  prev: ChartAppearance,
+): ChartAppearance {
+  const showFvg = mode === 'setup-analysis' || mode === 'full-research';
+  const showDoubleReturn = mode === 'teacher-marking' || mode === 'full-research';
+  const showAll = mode !== 'clean-chart';
+  const nextLayers = { ...prev.layers };
+  for (const key of Object.keys(nextLayers) as Array<keyof ChartAppearance['layers']>) {
+    if (key === 'fvg') {
+      nextLayers[key] = { ...nextLayers[key], visible: showFvg };
+    } else if (key === 'doubleReturn') {
+      nextLayers[key] = { ...nextLayers[key], visible: showDoubleReturn };
+    } else {
+      nextLayers[key] = { ...nextLayers[key], visible: showAll };
+    }
+  }
+  return {
+    ...prev,
+    layers: nextLayers,
+  };
+}
+
+export type InspectorEvidenceBadge = 'CONFIRMED' | 'DRAFT' | 'UNRESOLVED' | 'ILLUSTRATION';
+
+export interface ClassifiedInspectorSummary {
+  evidenceBadge: InspectorEvidenceBadge;
+  meaning: string;
+  triggerReason: string;
+  originDescription: string;
+  exactBounds: string;
+  sourceTf: LiveTimeframe;
+  formationUtc: string | null;
+  confirmationUtc: string | null;
+  groundedLectureRef: string | null;
+  validityStatus: string;
+  invalidationCondition: string;
+  incompleteConditions: string[];
+}
+
+function fmtUtc(ms: number | null | undefined): string | null {
+  if (ms == null || !Number.isFinite(ms)) return null;
+  const iso = new Date(ms).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
+function fmtNum(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1000) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (abs >= 10) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 });
+  if (abs >= 1) return n.toLocaleString('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 4 });
+  return n.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 6 });
+}
+
+function resolveGroundedLectureRef(
+  ruleId: string,
+  ruleKind: string,
+  codebookRules: readonly StudyRule[],
+): string | null {
+  if (ruleKind === 'unresolved' || ruleKind === 'study-setting' || ruleKind === 'draft') {
+    return null;
+  }
+  const matched = codebookRules.find((r) => r.id === ruleId);
+  if (!matched || !Number.isFinite(matched.lectureNumber)) {
+    return null;
+  }
+  const lecLabel = `Lecture ${String(matched.lectureNumber).padStart(2, '0')}`;
+  const ts = matched.timestampVerified !== false ? matched.timestamp?.trim() : '';
+  return ts ? `${matched.id} · ${lecLabel} (${ts})` : `${matched.id} · ${lecLabel}`;
+}
+
+export function classifyMarkForInspector(
+  target: WhyMarkTarget,
+  codebookRules: readonly StudyRule[],
+  options?: { selectedCoin?: string; studySettings?: LiveStudySettings },
+): ClassifiedInspectorSummary {
+  const rule = target.item.rule;
+  const groundedLectureRef = resolveGroundedLectureRef(rule.ruleId, rule.kind, codebookRules);
+
+  if (target.kind === 'point') {
+    const p = target.item;
+    const isUnresolvedD = p.scope === 'local' && (p.pointKey === 'D' || p.label === 'D.2');
+    const isDeveloping = p.status === 'developing';
+    const isWindowStartEdge = p.scope === 'parent' && p.extremeIdx === 0;
+    const evidenceBadge: InspectorEvidenceBadge =
+      rule.kind === 'unresolved' || isUnresolvedD || isWindowStartEdge
+        ? 'UNRESOLVED'
+        : isDeveloping || rule.kind !== 'teacher-rule'
+          ? 'DRAFT'
+          : 'CONFIRMED';
+
+    const incompleteConditions: string[] = [];
+    if (isDeveloping) {
+      incompleteConditions.push('Awaiting closed RT confirmation candle to lock pivot.');
+    }
+    if (isUnresolvedD) {
+      incompleteConditions.push('D-close reference boundary remains open to short-clip interpretation.');
+    }
+    if (isWindowStartEdge) {
+      incompleteConditions.push('Originates at chart history window start; prior swing trend is out of window.');
+    }
+
+    return {
+      evidenceBadge,
+      meaning:
+        p.scope === 'parent'
+          ? `Parent ${p.direction} structure pivot ${p.label} anchoring trend leg & zone origin.`
+          : `Local ${p.direction} wave pivot ${p.label} tracking internal retracement or handoff.`,
+      triggerReason: rule.summary,
+      originDescription: `${p.sourceTf} closed extreme candle (${fmtUtc(p.extremeTime) ?? 'n/a'})`,
+      exactBounds:
+        p.rawPrice != null
+          ? `Marked ${fmtNum(p.price)} (raw wick ${fmtNum(p.rawPrice)})`
+          : `Price ${fmtNum(p.price)}`,
+      sourceTf: p.sourceTf,
+      formationUtc: fmtUtc(p.extremeTime),
+      confirmationUtc: fmtUtc(p.confirmTime),
+      groundedLectureRef,
+      validityStatus: p.status === 'confirmed' ? 'Confirmed by closed candle' : 'Developing (pending confirmation)',
+      invalidationCondition:
+        p.scope === 'parent'
+          ? 'Superseded if two consecutive closes confirm MSS or new BOS/rollover advances sequence.'
+          : 'Voided if first variation fails or trend hands off to Parent 3.',
+      incompleteConditions,
+    };
+  }
+
+  if (target.kind === 'box') {
+    const b = target.item;
+    const evidenceBadge: InspectorEvidenceBadge =
+      rule.kind === 'unresolved'
+        ? 'UNRESOLVED'
+        : rule.kind === 'teacher-rule'
+          ? 'CONFIRMED'
+          : 'DRAFT';
+    const incompleteConditions: string[] = [];
+    if (rule.kind === 'study-setting') {
+      incompleteConditions.push('Zone retirement uses configurable study setting (strict beyond far edge).');
+    }
+    return {
+      evidenceBadge,
+      meaning:
+        b.kind === 'QML'
+          ? `${b.direction} Quasimodo Level (Point 1) liquidity & reversal supply/demand zone.`
+          : `${b.direction} Breaker (Point 2) protected flip zone.`,
+      triggerReason: `${b.scope} ${b.kind} zone derived from ${b.sourcePointLabel} and revealed at closed break.`,
+      originDescription: `Source ${b.sourcePointLabel} candle (${fmtUtc(b.sourceCandleTime) ?? 'n/a'})`,
+      exactBounds: `${fmtNum(b.bottom)} – ${fmtNum(b.top)}`,
+      sourceTf: b.sourceTf,
+      formationUtc: fmtUtc(b.sourceCandleTime),
+      confirmationUtc: fmtUtc(b.revealTime),
+      groundedLectureRef,
+      validityStatus: b.status === 'historical' ? `Historical (${b.invalidationReason ?? 'retired'})` : `Active · ${b.status}`,
+      invalidationCondition: b.invalidatedAt
+        ? `Closed beyond far edge at ${fmtUtc(b.invalidatedAt) ?? 'n/a'}.`
+        : 'Retires to historical if a closed candle resolves strictly beyond the far boundary.',
+      incompleteConditions,
+    };
+  }
+
+  if (target.kind === 'doubleReturn') {
+    const dz = target.item;
+    const evidenceBadge: InspectorEvidenceBadge =
+      rule.kind === 'teacher-rule' ? 'CONFIRMED' : rule.kind === 'unresolved' ? 'UNRESOLVED' : 'DRAFT';
+    return {
+      evidenceBadge,
+      meaning: `Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} post-MSS return zone.`,
+      triggerReason: dz.bigCandleApplied
+        ? 'Revealed at MSS using big-candle exception bounds (close → wick).'
+        : 'Revealed at MSS using standard P3 return bounds (open → wick).',
+      originDescription: `Source P3 candle (${fmtUtc(dz.sourceCandleTime) ?? 'n/a'})`,
+      exactBounds: `${fmtNum(dz.bottom)} – ${fmtNum(dz.top)}`,
+      sourceTf: dz.sourceTf,
+      formationUtc: fmtUtc(dz.sourceCandleTime),
+      confirmationUtc: fmtUtc(dz.revealTime),
+      groundedLectureRef,
+      validityStatus: dz.status === 'historical' ? 'Historical / cancelled' : `Active · ${dz.status}`,
+      invalidationCondition: dz.invalidationReason ?? 'Cancels on two consecutive closed candles beyond zone.',
+      incompleteConditions: [],
+    };
+  }
+
+  if (target.kind === 'event') {
+    const e = target.item;
+    const isUnresolved =
+      rule.kind === 'unresolved' || e.kind === 'HANDOFF' || Boolean(e.assumption);
+    const evidenceBadge: InspectorEvidenceBadge = isUnresolved
+      ? 'UNRESOLVED'
+      : rule.kind === 'teacher-rule'
+        ? 'CONFIRMED'
+        : 'DRAFT';
+    const incompleteConditions: string[] = [];
+    if (e.assumption) {
+      incompleteConditions.push(`Detector assumption: ${e.assumption}.`);
+    }
+    if (e.kind === 'HANDOFF') {
+      incompleteConditions.push('D-close boundary follows short-clip evidence until finalized.');
+    }
+    return {
+      evidenceBadge,
+      meaning: `${e.sourceTf} ${e.direction} ${e.kind} (${e.label}) structural event.`,
+      triggerReason: rule.summary,
+      originDescription: e.referenceTime
+        ? `Protected reference candle (${fmtUtc(e.referenceTime) ?? 'n/a'})`
+        : `${e.sourceTf} structure break candle`,
+      exactBounds:
+        e.markedReferencePrice != null
+          ? `Break ref ${fmtNum(e.price)} (filtered mark ${fmtNum(e.markedReferencePrice)})`
+          : `Break level ${fmtNum(e.price)}`,
+      sourceTf: e.sourceTf,
+      formationUtc: fmtUtc(e.firstCloseTime ?? e.time),
+      confirmationUtc: fmtUtc(e.confirmationTime ?? e.time),
+      groundedLectureRef,
+      validityStatus: `${e.kind} confirmed on closed candle`,
+      invalidationCondition:
+        e.kind === 'MSS'
+          ? 'Flipped parent direction requires two closes against new protected P2 to reverse again.'
+          : 'Recorded structural state on closed candle history.',
+      incompleteConditions,
+    };
+  }
+
+  if (target.kind === 'mother') {
+    const m = target.item;
+    const isRedMother = m.direction === 'bullish';
+    const tipPrice = isRedMother ? m.highPrice : m.lowPrice;
+    const evidenceBadge: InspectorEvidenceBadge =
+      m.status === 'unresolved'
+        ? 'UNRESOLVED'
+        : m.status === 'qualified'
+          ? 'CONFIRMED'
+          : 'DRAFT';
+    const incompleteConditions: string[] = [];
+    if (m.status === 'active') {
+      incompleteConditions.push(m.formingNote ?? 'Awaiting a subsequent closed candle to close past far edge or near wick tip.');
+    }
+    if (m.status === 'unresolved' && m.unresolvedReadings) {
+      incompleteConditions.push(...m.unresolvedReadings);
+    }
+    return {
+      evidenceBadge,
+      meaning: `Mother candle (${isRedMother ? 'first red after rise' : 'first green after fall'}) tracking RT-2 qualification.`,
+      triggerReason: m.resolutionNote ?? rule.summary,
+      originDescription: `Mother bar (${fmtUtc(m.openTime) ?? 'n/a'}) · O ${fmtNum(m.openPrice)} H ${fmtNum(m.highPrice)} L ${fmtNum(m.lowPrice)}`,
+      exactBounds: `Open→Far ${fmtNum(m.openPrice)} → ${fmtNum(m.qualifyBoundaryPrice)} · Near Tip ${fmtNum(tipPrice)}`,
+      sourceTf: m.sourceTf,
+      formationUtc: fmtUtc(m.openTime),
+      confirmationUtc: fmtUtc(m.decisionCandleTime),
+      groundedLectureRef,
+      validityStatus:
+        m.status === 'unresolved'
+          ? `L03 case unresolved${m.unresolvedSubcase ? ` (${m.unresolvedSubcase})` : ''}`
+          : m.status.toUpperCase(),
+      invalidationCondition: `Cancels if a closed candle crosses near wick tip ${fmtNum(tipPrice)} before far close.`,
+      incompleteConditions,
+    };
+  }
+
+  // Signal / Study Plan
+  const sig = target.item;
+  const approvalStatus = resolveSignalApprovalStatus(sig);
+  const evidenceBadge: InspectorEvidenceBadge =
+    approvalStatus === 'unresolved'
+      ? 'UNRESOLVED'
+      : approvalStatus === 'provisional' || approvalStatus === 'study-setting'
+        ? 'DRAFT'
+        : 'CONFIRMED';
+  const incompleteConditions: string[] = [];
+  if (approvalStatus === 'provisional') {
+    incompleteConditions.push('Provisional signal: full teacher model rule chain requires verification.');
+  }
+  if (!Number.isFinite(sig.tp2)) {
+    incompleteConditions.push('TP2 pending opposing confirmed parent extreme.');
+  }
+  if (sig.ambiguousOrderReason) {
+    incompleteConditions.push(sig.ambiguousOrderReason);
+  }
+  const pipKey = options?.selectedCoin ?? 'BTC';
+  const pipSetting = options?.studySettings?.pipSizes?.[pipKey];
+
+  return {
+    evidenceBadge,
+    meaning: `${sig.modelTitle} (${sig.direction.toUpperCase()}) study plan anchored to ${sig.timeframe} closed structure.`,
+    triggerReason: sig.lifecycleReason ?? sig.planReason ?? sig.notes,
+    originDescription: `${sig.timeframe} trigger (${fmtUtc(sig.triggerCandleTime ?? sig.time) ?? 'n/a'}) · Context ${sig.htfContextTf}`,
+    exactBounds: `Entry ${fmtNum(sig.entryPrice)} · SL ${fmtNum(sig.stopLoss)} · TP1 ${fmtNum(sig.tp1)}${Number.isFinite(sig.tp2) ? ` · TP2 ${fmtNum(sig.tp2)}` : ''}`,
+    sourceTf: sig.timeframe,
+    formationUtc: fmtUtc(sig.triggerCandleTime ?? sig.time),
+    confirmationUtc: fmtUtc(sig.triggerConfirmedAt ?? sig.time),
+    groundedLectureRef,
+    validityStatus: `${sig.lifecycleState ?? 'active'} · ${approvalStatus}${pipSetting != null ? ` · ${pipKey} pip ${pipSetting}` : ''}`,
+    invalidationCondition: `Study stop invalidation at ${fmtNum(sig.stopLoss)}.`,
+    incompleteConditions,
+  };
+}
