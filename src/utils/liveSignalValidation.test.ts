@@ -1,3 +1,4 @@
+import { manualStudyCandidates, manualStudyStructureLinks } from './manualStudyDisplay';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -1005,6 +1006,11 @@ test('Next-open continuity: gap before next open prevents fill on later bar and 
   });
   const m8Wait = sigsAtClose8.find((s) => s.model === 'M8');
   assert.equal(m8Wait?.lifecycleState, 'waiting-next-open');
+  const manualWaiting = manualStudyCandidates(sigsAtClose8,atClose8,'1m',contiguousSeries[8].closeTime)
+    .find(row=>row.signal.id===m8Wait?.id);
+  assert.equal(manualWaiting?.rows[0].price, null);
+  assert.ok(manualWaiting?.isCurrent);
+  assert.equal(manualWaiting?.rows[2].ratio, null);
 
   const atPreviewOpen9 = sliceCandlesForReplay(contiguousSeries, contiguousSeries[8].closeTime + 1, true);
   assert.equal(atPreviewOpen9.at(-1)?.isClosed, false);
@@ -1029,6 +1035,16 @@ test('Next-open continuity: gap before next open prevents fill on later bar and 
   });
   const m8Preview = sigsPreview9.find((s) => s.model === 'M8');
   assert.equal(m8Preview?.entryPrice, 109);
+  assert.ok(m8Preview);
+  const studyLow = {...m8Preview,timeframe:'1m' as const,direction:'long' as const,stopLoss:99,tp1:122.8,tp2:129,
+    planStatus:'watch' as const,lifecycleState:undefined};
+  const knownAt = contiguousSeries[8].closeTime+1;
+  const [manualLow] = manualStudyCandidates([studyLow],atPreviewOpen9,'1m',knownAt);
+  assert.ok(manualLow.isCurrent);
+  assert.equal(manualLow.rows[2].ratio?.toFixed(2),'1.38');
+  assert.equal(manualLow.rows[3].ratio?.toFixed(2),'2.00');
+  const future = {...studyLow,id:'future',time:knownAt+60000,triggerConfirmedAt:knownAt+60000};
+  assert.deepEqual(manualStudyCandidates([future],atPreviewOpen9,'1m',knownAt),[]);
   assert.equal(m8Preview?.lifecycleState, 'active', 'Open-only preview bar must reveal entry without triggering future wick SL=96');
 });
 
@@ -1118,6 +1134,10 @@ test('evaluateModel6Context ignores local zones, studyPlanContext tracks cutoff 
       evidence: [],
     },
   ];
+  const manual5m = manualStudyStructureLinks('1h',{'5m':m5Struct},{
+    '15m':{timeframe:'15m',mode:'unavailable',label:'unavailable'},
+  },triggerTime+25_000,'bullish');
+  assert.equal(manual5m.find(row=>row.tf==='15m')?.status,'Unavailable');
   const atConfirm = studyPlanContext(plan, { '5m': m5Struct }, { cutoff: triggerTime + 25_000 });
   assert.equal(atConfirm.confirmations.find((c) => c.tf === '5m')?.status, 'A–E handoff');
   assert.equal(atConfirm.confirmations.find((c) => c.tf === '15m')?.status, 'not loaded');
@@ -1127,7 +1147,7 @@ test('evaluateModel6Context ignores local zones, studyPlanContext tracks cutoff 
       '15m': { timeframe: '15m', mode: 'unavailable', label: 'unavailable' },
     },
   });
-  assert.equal(afterOpposing.confirmations.find((c) => c.tf === '5m')?.status, 'confirmation pending');
+  assert.equal(afterOpposing.confirmations.find((c) => c.tf === '5m')?.status, 'opposing MSS invalidated confirmation');
   assert.equal(afterOpposing.confirmations.find((c) => c.tf === '15m')?.status, 'unavailable');
 
   // renderChartMarks top-left Draw reservation check: badge near (0, 0) must not overlap [0..80, 0..42]
@@ -1432,3 +1452,18 @@ test('Preserves H1 Watch status and 5m TP2 pending / TP1 pending parity across S
 
 
 
+
+test('manual timeframe context references the native parent records at the same close', () => {
+  const bars = JSON.parse(readFileSync(resolve('fixtures/step2_fixtureA.json'),'utf8')) as LiveCandle[];
+  const cutoff = bars.at(-1)!.closeTime + 1;
+  const native = evaluateTimeframeStructure(bars,'15m');
+  const top = manualStudyStructureLinks('5m',{'15m':native},{},cutoff,'bullish').find(row=>row.tf==='15m');
+  const bottom = manualStudyStructureLinks('1h',{'15m':native},{},cutoff,'bullish').find(row=>row.tf==='15m');
+  assert.ok(top?.points.length);
+  assert.deepEqual(top.points,bottom?.points);
+  assert.equal(top.points.find(p=>p.pointKey==='2')?.price,native.activeParentP2);
+  assert.ok(top.points.every(p=>p.confirmTime!<=cutoff && p.extremeTime<=cutoff));
+  const tooEarly=manualStudyStructureLinks('5m',{'15m':native},{},bars[0].closeTime,'bullish').find(row=>row.tf==='15m');
+  assert.equal(tooEarly?.status,'No comparable snapshot at this cutoff');
+  assert.deepEqual(tooEarly?.points,[]);
+});

@@ -40,6 +40,7 @@ interface Scene {
   seriesCandles?: readonly LiveCandle[];
   effectiveCutoff?: number;
   currentPlan?: StudyTradeSignal | null;
+  manualReviewPlan?: StudyTradeSignal | null;
   activeContextAreas?: StructureBoxZone[];
   projection?: StudyTradeSignal;
   contextScenario?: StructureBoxZone;
@@ -314,7 +315,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
 
     ctx.save();
     ctx.fillStyle = layer === 'breaker' && direction ? strokeCol : st.fill;
-    ctx.globalAlpha = st.fillOpacity;
+    ctx.globalAlpha = !check && layer === 'breaker' && boxH > height * 0.12
+      ? Math.min(st.fillOpacity, 0.065) : st.fillOpacity;
     ctx.fillRect(l, y1, boxW, boxH);
     ctx.restore();
     line(l, y1, r, y1, topCol, st.width, st.topDash);
@@ -1147,8 +1149,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       });
     }
     const selected = native.find(plan => plan.id === s.selectedId && signalInView(plan.time));
-    const displayed = selected ?? current;
-    for (const plan of displayed ? [displayed] : []) {
+    const comparison = selected ?? s.manualReviewPlan;
+    const displayed = [current,comparison].filter((plan,idx,all): plan is StudyTradeSignal =>
+      plan != null && all.findIndex(other=>other?.id === plan.id) === idx);
+    for (const plan of displayed) {
+      const currentLine = plan.id === current?.id;
+      if (!currentLine && !signalInView(plan.time) && plan.time > Math.min(cutoff,last)) continue;
       if (!plane('signals', plan.timeframe)) continue;
       const start = Math.min(width - 1, Math.max(0, timeToX(plan.time)));
       for (const level of eligibleStudyPlanLines(plan)) {
@@ -1156,11 +1162,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         const st = appearance.layers[level.key],
           y = priceToY(level.price),
           color = st.color;
-        queue(level.key, () => line(start, y, width, y, color, st.width, st.dash));
+        queue(level.key, () => line(start, y, width, y, currentLine ? color : '#94a3b8', st.width,
+          currentLine ? st.dash : 'dashed'));
         addLabel({
           id: plan.id,
           layer: level.key,
-          text: `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${plan.planStatus ? ' · Watch' : ''}`,
+          text: `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${currentLine ? ' · Watch' : ' · Review ' + plan.model}`,
           x: width,
           y,
           edge: true,

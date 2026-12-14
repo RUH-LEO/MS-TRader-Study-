@@ -597,7 +597,7 @@ export function studyPlanContext(
         (event.confirmationTime ?? event.time) > alignedTime &&
         (event.confirmationTime ?? event.time) <= cutoff,
     );
-    if (invalidatedByOpposingMss) return 'confirmation pending';
+    if (invalidatedByOpposingMss) return 'opposing MSS invalidated confirmation';
     return aligned.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS';
   };
   return {

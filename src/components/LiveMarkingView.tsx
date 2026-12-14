@@ -1,3 +1,4 @@
+import { manualStudyCandidates, manualStudyStructureLinks } from '../utils/manualStudyDisplay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
@@ -315,6 +316,9 @@ const DEFAULT_OVERLAY_VISIBILITY: LiveOverlayVisibility = {
 const FALLBACK_CAPABILITIES: Record<LiveTimeframe, TimeframeCapability> =
   buildTimeframeCapabilities(new Set<LiveTimeframe>());
 const EMPTY_CANDLES: LiveCandle[] = [];
+const utcCutoff = (n: number | null | undefined) => n != null && Number.isFinite(n)
+  ? new Date(n).toISOString().slice(0,16).replace('T',' ') + ' UTC' : 'Pending';
+
 const EMPTY_SIGNALS: StudyTradeSignal[] = [];
 
 function playSubtleChime(tone: 'bull' | 'bear' | 'neutral') {
@@ -1033,22 +1037,6 @@ export function LiveMarkingPanel({
 
   const primaryStructure = structuresByTf[selectedTimeframe] ?? null;
 
-  const crossTfOverlays = useMemo(() => {
-    if (!overlays.showCrossTfOverlays) return [];
-    return buildCrossTfOverlays(
-      selectedTimeframe,
-      structuresByTf,
-      overlays.crossTfSources,
-      overlays.showHistoricalBoxes,
-    );
-  }, [
-    overlays.crossTfSources,
-    overlays.showCrossTfOverlays,
-    overlays.showHistoricalBoxes,
-    selectedTimeframe,
-    structuresByTf,
-  ]);
-
   const newsWindowsUtc = useMemo(
     () => parseNewsTimestampsInput(newsWindowsInput),
     [newsWindowsInput],
@@ -1117,9 +1105,43 @@ export function LiveMarkingPanel({
     series: string;
     viewport: OverlayViewport | null;
   } | null>(null);
-  const viewportSeries = selectedCoin + ':' + selectedTimeframe;
+  const viewportSeries = [selectedCoin, selectedTimeframe, activeTimeBasis].join(':');
+  const [manualChoice, setManualChoice] = useState<{scope:string;id:string} | null>(null);
+  const [manualDetails,setManualDetails] = useState(false);
+  const manualCandidates = useMemo(() => overlays.showSignals && !overlays.step2CheckMode
+    ? manualStudyCandidates(primarySignals,rawPrimarySeries,selectedTimeframe,effectiveCutoff) : [],
+    [overlays.showSignals,overlays.step2CheckMode,primarySignals,rawPrimarySeries,selectedTimeframe,effectiveCutoff]);
+  const manualReview = (manualChoice?.scope === viewportSeries
+    ? manualCandidates.find(candidate=>candidate.signal.id === manualChoice.id) : null)
+    ?? manualCandidates.find(candidate=>candidate.isCurrent) ?? null;
+  const manualDirection = manualReview ? (manualReview.signal.direction === 'long' ? 'bullish' : 'bearish')
+    : primaryStructure?.parentDirection;
+  const linkedStructures = useMemo(() => {
+    if (!manualDetails && !overlays.showCrossTfOverlays) return structuresByTf;
+    const out = {...structuresByTf};
+    const relevant = manualDetails ? LIVE_TIMEFRAMES : overlays.crossTfSources;
+    for (const tf of relevant) {
+      if (tf === selectedTimeframe || (out[tf]?.lastClosedTime ?? 0) <= effectiveCutoff) continue;
+      const prefix = effectiveCandlesByTf[tf]?.filter(c=>c.isClosed && !c.isPartial && c.closeTime <= effectiveCutoff) ?? [];
+      if (prefix.length) out[tf] = evaluateTimeframeStructure(prefix,tf,studySettings,studyState.rules,{
+        feed:'hyperliquid',instrument:selectedCoin,timeBasis:getTimeBasisForCapability(currentCapabilities[tf]),
+      });
+      else delete out[tf];
+    }
+    return out;
+  }, [manualDetails,overlays.showCrossTfOverlays,overlays.crossTfSources,structuresByTf,selectedTimeframe,
+    effectiveCutoff,effectiveCandlesByTf,studySettings,studyState.rules,selectedCoin,currentCapabilities]);
+  const crossTfOverlays = useMemo(() => overlays.showCrossTfOverlays
+    ? buildCrossTfOverlays(selectedTimeframe,linkedStructures,overlays.crossTfSources,overlays.showHistoricalBoxes)
+    : [], [overlays.showCrossTfOverlays,overlays.crossTfSources,overlays.showHistoricalBoxes,selectedTimeframe,linkedStructures]);
+  const manualLinks = useMemo(() => manualDetails ? manualStudyStructureLinks(selectedTimeframe,linkedStructures,
+    currentCapabilities,effectiveCutoff,manualDirection) : [],
+    [manualDetails,selectedTimeframe,linkedStructures,currentCapabilities,effectiveCutoff,manualDirection]);
+  const manualConfirmation = manualDetails && manualReview?.isCurrent && manualReview.signal.timeframe === '1h'
+    ? studyPlanContext(manualReview.signal,linkedStructures,{cutoff:effectiveCutoff,capabilities:currentCapabilities})
+    : undefined;
   const reportChartViewport = useCallback((viewport: OverlayViewport | null) => {
-    setChartViewport({ series: viewportSeries, viewport });
+    setChartViewport({series:viewportSeries,viewport});
   }, [viewportSeries]);
   const viewport = chartViewport?.series === viewportSeries ? chartViewport.viewport ?? undefined : undefined;
 
@@ -1132,10 +1154,10 @@ export function LiveMarkingPanel({
         structure: primaryStructure,
         cutoff: lastEffectiveCandle ? lastEffectiveCandle.closeTime + 1 : effectiveCutoff,
         lastCandleCloseTime: lastEffectiveCandle?.closeTime ?? 0,
-        freshPlan,
+        freshPlan: freshPlan ?? (manualReview?.isCurrent ? manualReview.signal : null),
         viewport,
       }),
-    [appearance, effectiveCutoff, freshPlan, lastEffectiveCandle, overlays, primaryStructure, selectedTimeframe, viewport],
+    [appearance, effectiveCutoff, freshPlan, manualReview, lastEffectiveCandle, overlays, primaryStructure, selectedTimeframe, viewport],
   );
 
   const resolvedSelectedMark = useMemo(
@@ -1556,7 +1578,7 @@ export function LiveMarkingPanel({
                     ? `Signal overlays hidden by Layers (${selectedTimeframe})${visibleContextScenario ? ' · Zone scenario only · no entry' : ''}`
                     : visibleContextScenario
                       ? 'Zone scenario only · no entry'
-                      : `No eligible ${selectedTimeframe} setup at current cutoff`}
+                      : `No current ${selectedTimeframe} chart setup at this cutoff`}
                   {contextAreas.length > 0 &&
                     ` · ${contextAreas
                       .map(
@@ -1585,6 +1607,54 @@ export function LiveMarkingPanel({
             </span>
           ) : null}
         </div>
+      )}
+      {!overlays.step2CheckMode && overlays.showSignals && (
+        <section aria-label="Manual study setups" data-testid="ms-manual-study" className="desk-mode-status">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <strong>Manual study · {selectedTimeframe}</strong>
+            {manualCandidates.length > 0 && <select aria-label="Choose manual study setup"
+              className="max-w-full rounded border border-ivory-line bg-surface px-1 py-0.5 text-ink"
+              value={manualChoice?.scope === viewportSeries && manualReview ? manualReview.signal.id : ''}
+              onChange={event => {
+                setSelectedMark(null);
+                setManualChoice(event.target.value ? {scope:viewportSeries,id:event.target.value} : null);
+              }}>
+              <option value="">Automatic · latest study</option>
+              {manualCandidates.map(candidate => <option key={candidate.signal.id} value={candidate.signal.id}>
+                {candidate.signal.model} {candidate.signal.direction.toUpperCase()} · {candidate.isCurrent ? 'Watch' : 'History'} · {utcCutoff(candidate.signal.triggerConfirmedAt ?? candidate.signal.time)}
+              </option>)}
+            </select>}
+            <button type="button" className="rounded border border-ivory-line bg-surface px-2 py-0.5"
+              aria-expanded={manualDetails} onClick={() => setManualDetails(value=>!value)}>Evidence & timeframe links</button>
+          </div>
+          {manualReview ? <div data-testid="ms-manual-study-levels" className="flex flex-wrap gap-x-3 gap-y-0.5 py-0.5">
+            <strong>{manualReview.signal.model} {manualReview.signal.direction.toUpperCase()} · {manualReview.isCurrent
+              ? manualReview.signal.lifecycleState === 'waiting-next-open' ? 'Waiting next open' : 'Watch · no order'
+              : 'History · ' + manualReview.signal.lifecycleState}</strong>
+            {manualReview.rows.map(row => <span key={row.label} data-level={row.label}>
+              {row.label} <b>{row.price == null ? row.note : row.price.toLocaleString(undefined,{maximumSignificantDigits:9})}</b>
+              {row.ratio == null ? '' : ' · '+row.ratio.toFixed(2)+'R'}
+            </span>)}
+          </div> : <div data-testid="ms-manual-study-empty">
+            {seriesError ?? (effectivePrimaryCandles.length ? 'No current model trigger at this cutoff' : 'Waiting for closed candle data')}. Zone scenarios are study only.
+          </div>}
+          {manualDetails && <div className="max-h-40 space-y-0.5 overflow-auto break-words py-1" data-testid="ms-manual-study-evidence">
+            <div>Closed structure cutoff: {utcCutoff(effectiveCutoff)}. Alignment is context, not entry confirmation.</div>
+            {manualReview && <div>{manualReview.signal.rule.lecture} · Source {utcCutoff(manualReview.signal.triggerCandleTime)}
+              {' · Confirmation '}{utcCutoff(manualReview.signal.triggerConfirmedAt)}
+              {' · '}{manualReview.signal.lifecycleReason}</div>}
+            {manualReview?.signal.timeframe === '1h' && manualConfirmation?.confirmations.map(c => <div key={c.tf}>H1 confirmation study · {c.tf} · {c.status}</div>)}
+            {manualLinks.map(link => <div key={link.tf}>{link.role} {link.tf} · {link.status}
+              {link.points.map(p=><span key={p.id} data-source-record={p.id} title={`Source ${utcCutoff(p.extremeTime)} · confirmed ${utcCutoff(p.confirmTime)}`}>
+                {' · P'}{p.pointKey} {p.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
+              </span>)}
+              {link.lastClosed != null && <> · Last close {utcCutoff(link.lastClosed)}</>}
+            </div>)}
+            {contextAreas.map(z => <div key={z.id} title={`Source ${utcCutoff(z.sourceCandleTime)} · known ${utcCutoff(z.revealTime)}`}>
+              [{z.sourceTf}] {z.kind === 'BRK' ? 'Breaker' : 'QML'} · {z.status} · {z.bottom.toLocaleString()}–{z.top.toLocaleString()}
+            </div>)}
+          </div>}
+        </section>
       )}
       {effectiveCompact!=='full' && compactMenu && <div className="desk-bar">
         <label>Market <select value={selectedCoin} onChange={e=>setSelectedCoin(e.target.value)}>{assets.slice(0,30).map(a=><option key={a.coin} value={a.coin}>{a.displaySymbol}</option>)}</select></label>
@@ -2380,6 +2450,7 @@ export function LiveMarkingPanel({
         selectedMarkId={getSelectedMarkId(resolvedSelectedMark)}
         effectiveCutoff={effectiveCutoff}
         currentPlan={freshPlan ?? null}
+        manualReviewPlan={manualReview?.isCurrent ? manualReview.signal : null}
         activeContextAreas={contextAreas}
         continuityReport={continuityByTf[selectedTimeframe] ?? null}
         timeBasis={activeTimeBasis}

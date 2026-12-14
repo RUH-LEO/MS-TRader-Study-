@@ -65,6 +65,7 @@ interface LiveCandlestickChartProps {
   selectedMarkId: string | null;
   effectiveCutoff?: number;
   currentPlan?: StudyTradeSignal | null;
+  manualReviewPlan?: StudyTradeSignal | null;
   activeContextAreas?: StructureBoxZone[];
   continuityReport?: SeriesContinuityReport | null;
   timeBasis?: TimeBasis;
@@ -160,6 +161,7 @@ export function LiveCandlestickChart({
   selectedMarkId,
   effectiveCutoff,
   currentPlan,
+  manualReviewPlan,
   activeContextAreas,
   continuityReport,
   timeBasis,
@@ -571,6 +573,7 @@ export function LiveCandlestickChart({
       seriesCandles: candles,
       effectiveCutoff: resolvedCutoff,
       currentPlan: canonicalCurrentPlan,
+      manualReviewPlan,
       activeContextAreas,
       projection,
       contextScenario,
@@ -703,6 +706,7 @@ export function LiveCandlestickChart({
     nextOpenTime,
     resolvedCutoff,
     canonicalCurrentPlan,
+    manualReviewPlan,
     activeContextAreas,
     projection,
     contextScenario,
