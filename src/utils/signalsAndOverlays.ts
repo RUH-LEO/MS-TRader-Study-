@@ -237,6 +237,9 @@ export function assessStudyPlan(
   stop: number,
   target: number,
 ) {
+  if ([entry, stop, target].some(price => Number.isFinite(price) && price <= 0)) {
+    return { status: 'invalid' as const, ratio: null, reason: 'Entry, SL and TP1 prices must be positive' };
+  }
   if (![entry, stop, target].every(Number.isFinite)) {
     if (Number.isFinite(entry) && Number.isFinite(stop)) {
       const partialRisk = direction === 'long' ? entry - stop : stop - entry;
@@ -287,7 +290,7 @@ export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
   const levels: PlanLine[] = [{ key: 'entry', price: signal.entryPrice }];
   if (Number.isFinite(signal.stopLoss)) levels.push({ key: 'sl', price: signal.stopLoss });
   if (Number.isFinite(signal.tp1)) levels.push({ key: 'tp1', price: signal.tp1 });
-  if (Number.isFinite(signal.tp1) && Number.isFinite(signal.tp2)) {
+  if (Number.isFinite(signal.tp1) && Number.isFinite(signal.tp2) && signal.tp2 > 0) {
     if (signal.direction === 'long' ? signal.tp2 < signal.tp1 : signal.tp2 > signal.tp1) return [];
     levels.push({ key: 'tp2', price: signal.tp2 });
   }

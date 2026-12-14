@@ -1517,3 +1517,16 @@ test('manual timeframe context references the native parent records at the same 
   assert.equal(tooEarly?.status,'No comparable snapshot at this cutoff');
   assert.deepEqual(tooEarly?.points,[]);
 });
+test('non-positive source prices cannot render Entry/SL/TP lines or earn a ratio', () => {
+  for (const [direction, entryPrice, stopLoss, tp1] of [
+    ['long', 100, 0, 120],
+    ['short', 100, 110, -1],
+    ['long', 0, NaN, 120],
+  ] as const) {
+    const plan = { direction, entryPrice, stopLoss, tp1, tp2: NaN, planStatus: 'watch' } as StudyTradeSignal;
+    assert.deepEqual(eligibleStudyPlanLines(plan), []);
+    assert.equal(assessStudyPlan(direction, entryPrice, stopLoss, tp1).ratio, null);
+  }
+  const short = {direction:'short', entryPrice:100, stopLoss:110, tp1:80, tp2:0, planStatus:'watch'} as StudyTradeSignal;
+  assert.deepEqual(eligibleStudyPlanLines(short).map(row => row.key), ['entry','sl','tp1']);
+});
