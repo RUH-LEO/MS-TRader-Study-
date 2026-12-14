@@ -325,11 +325,17 @@ export function WhyMarkInspectorPanel({
       { label: 'Lifecycle / Scope', value: `${lifecycleState} · ${approvalStatus} · ${s.timeBasis ?? 'provider-native'}` },
       ...(s.lifecycleReason ? [{ label: 'Lifecycle Reason', value: s.lifecycleReason }] : []),
       ...(s.resolvedAt ? [{ label: 'Resolved At', value: formatUtc(s.resolvedAt) }] : []),
+      ...(s.expectedNextOpenTime != null ? [{ label:'Missing candle open',value:formatUtc(s.expectedNextOpenTime) }] : []),
       ...(s.ambiguousOrderReason ? [{ label: 'Intrabar Order Note', value: s.ambiguousOrderReason }] : []),
       { label: 'Plan evidence', value: s.notes },
       ...(s.triggerCandleTime != null && s.triggerConfirmedAt != null ? [
         { label: 'Trigger bar', value: formatUtc(s.triggerCandleTime) + ' · closed ' + formatUtc(s.triggerConfirmedAt) },
-        { label: 'Entry reference', value: s.entryTiming === 'next-open' ? 'Next open ' + formatUtc(s.time) : 'Touch within trigger bar · exact intrabar time unknown' },
+        { label: 'Entry reference', value: s.entryTiming === 'next-open'
+          ? !Number.isFinite(s.entryPrice) || s.lifecycleState === 'waiting-next-open' ||
+              (s.lifecycleState === 'blocked' && s.expectedNextOpenTime != null)
+            ? 'Scheduled next open ' + formatUtc(s.time) + ' · no verified entry'
+            : 'Observed next open ' + formatUtc(s.time)
+          : 'Touch known by candle close ' + formatUtc(s.triggerConfirmedAt) + ' · exact intrabar time unknown' },
       ] : []),
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },

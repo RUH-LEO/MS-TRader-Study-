@@ -583,6 +583,28 @@ test('lifecycle handles waiting-next-open at closed trigger, ambiguous intrabar 
   const activePlan: StudyTradeSignal = { ...waitingPlan, entryPrice: 104 };
   assert.equal(evaluateSignalLifecycle(activePlan, [b0, b1Both], b1Both.closeTime).state, 'ambiguous');
   assert.equal(selectFreshStudyPlan([activePlan], [b0, b1Both], b1Both.closeTime), undefined);
+  const ordinaryEntry = mkCandle(1,104,108,102,105,true);
+  const afterGap = mkCandle(3,105,117,102,114,true);
+  const entryGap = evaluateSignalLifecycle(activePlan,[b0,afterGap],afterGap.closeTime);
+  assert.equal(entryGap.state,'blocked');
+  assert.equal(entryGap.expectedNextOpenTime,ordinaryEntry.openTime);
+  assert.equal(entryGap.resolvedAt,afterGap.closeTime+1);
+  const outcomeGap = evaluateSignalLifecycle(activePlan,[b0,ordinaryEntry,afterGap],afterGap.closeTime);
+  assert.equal(outcomeGap.state,'data-gap-unverified');
+  assert.equal(outcomeGap.expectedNextOpenTime,ordinaryEntry.closeTime+1);
+  assert.equal(selectFreshStudyPlan([activePlan],[b0,ordinaryEntry,afterGap],afterGap.closeTime),undefined);
+  const restored = mkCandle(2,105,109,102,106,true);
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,ordinaryEntry,restored,afterGap],afterGap.closeTime).state,'completed');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,ordinaryEntry,{...restored,isPartial:true},afterGap],afterGap.closeTime).state,'data-gap-unverified');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,ordinaryEntry,afterGap],ordinaryEntry.closeTime).state,'active');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,b1Both,afterGap],afterGap.closeTime).state,'ambiguous');
+  const short = {...activePlan,direction:'short' as const,stopLoss:114,tp1:94};
+  const downAfterGap = mkCandle(3,104,106,92,95,true);
+  assert.equal(evaluateSignalLifecycle(short,[b0,ordinaryEntry,downAfterGap],downAfterGap.closeTime).state,'data-gap-unverified');
+  const touch = {...activePlan,model:'M1' as const,entryTiming:'touch' as const,
+    triggerCandleTime:ordinaryEntry.openTime,triggerConfirmedAt:ordinaryEntry.closeTime+1};
+  assert.equal(evaluateSignalLifecycle(touch,[b0,ordinaryEntry,afterGap],afterGap.closeTime).state,'data-gap-unverified');
+  assert.equal(evaluateSignalLifecycle(touch,[b0,afterGap],afterGap.closeTime).state,'blocked');
 
   // Touch opening outside entry zone that hits entry AND TP1 on the same bar -> ambiguous
   const touchOutside = mkCandle(2, 106, 113, 100, 112, true);
@@ -643,6 +665,7 @@ test('11-TF MS-BTC-11TF-FROZEN recomputes lifecycle states cleanly, preserves st
     stopped: 0,
     completed: 0,
     ambiguous: 0,
+    'data-gap-unverified': 0,
     blocked: 0,
     spent: 0,
   };
@@ -1006,6 +1029,11 @@ test('Next-open continuity: gap before next open prevents fill on later bar and 
   });
   const m8Wait = sigsAtClose8.find((s) => s.model === 'M8');
   assert.equal(m8Wait?.lifecycleState, 'waiting-next-open');
+  const beforeReclaimGap = evaluateSbtStudySignals({
+    primaryTf:'1m',instrument:'BTC',candles:atClose8.filter(c=>c.openTime!==7*step),
+    structuresByTf:{'1m':struct},settings:DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  assert.equal(beforeReclaimGap.some(s=>s.model==='M8'),false,'Cannot infer first sweep/reclaim across the missing source candle');
   const manualWaiting = manualStudyCandidates(sigsAtClose8,atClose8,'1m',contiguousSeries[8].closeTime)
     .find(row=>row.signal.id===m8Wait?.id);
   assert.equal(manualWaiting?.rows[0].price, null);

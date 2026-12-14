@@ -28,10 +28,11 @@ export function manualStudyCandidates(
     const lifecycle = signal.lifecycleState && !isSignalCurrentLifecycleState(signal.lifecycleState) &&
       signal.resolvedAt != null && signal.resolvedAt <= cutoff
       ? {state:signal.lifecycleState,reason:signal.lifecycleReason,resolvedAt:signal.resolvedAt,
-          resolvedCandleTime:signal.resolvedCandleTime,ambiguousOrderReason:signal.ambiguousOrderReason}
+          resolvedCandleTime:signal.resolvedCandleTime,expectedNextOpenTime:signal.expectedNextOpenTime,ambiguousOrderReason:signal.ambiguousOrderReason}
       : evaluateSignalLifecycle(signal,candles,cutoff);
     const isCurrent = isSignalCurrentLifecycleState(lifecycle.state);
-    const entry = lifecycle.state === 'waiting-next-open' || signal.time > cutoff ? null : price(signal.entryPrice);
+    const entry = lifecycle.state === 'waiting-next-open' ||
+      (lifecycle.state === 'blocked' && lifecycle.expectedNextOpenTime != null) || signal.time > cutoff ? null : price(signal.entryPrice);
     const stop = price(signal.stopLoss), tp1 = price(signal.tp1), tp2 = price(signal.tp2);
     const sign = signal.direction === 'long' ? 1 : -1;
     const geometry = assessStudyPlan(signal.direction,entry ?? NaN,stop ?? NaN,tp1 ?? NaN);
@@ -45,7 +46,7 @@ export function manualStudyCandidates(
       {label:'TP2',price:orderedTp2 ? tp2 : null,ratio:orderedTp2 ? rr(tp2) : null,note:tp2 != null ? 'Check target evidence' : 'Pending / not defined'},
     ] as const;
     const observed = {...signal,entryPrice:entry ?? NaN,lifecycleState:lifecycle.state,lifecycleReason:lifecycle.reason,
-      resolvedAt:lifecycle.resolvedAt,resolvedCandleTime:lifecycle.resolvedCandleTime,ambiguousOrderReason:lifecycle.ambiguousOrderReason};
+      resolvedAt:lifecycle.resolvedAt,resolvedCandleTime:lifecycle.resolvedCandleTime,expectedNextOpenTime:lifecycle.expectedNextOpenTime,ambiguousOrderReason:lifecycle.ambiguousOrderReason};
     return {signal:observed,isCurrent,rows,geometry};
   });
   return candidates.filter(candidate => passesManualStudyFloor(candidate.signal)).sort((a,b) => Number(b.isCurrent)-Number(a.isCurrent) ||

@@ -354,6 +354,7 @@ export type StudySignalLifecycleState =
   | 'stopped'
   | 'completed'
   | 'ambiguous'
+  | 'data-gap-unverified'
   | 'blocked'
   | 'spent';
 
@@ -371,6 +372,7 @@ export interface StudyTradeSignal {
   timeframe: LiveTimeframe;
   timeBasis?: TimeBasis;
   htfContextTf: LiveTimeframe;
+  /** Chart candle anchor. Only a verified next-open entry has an exact open time. */
   time: number;
   candleIdx: number;
   entryPrice: number;
@@ -390,6 +392,7 @@ export interface StudyTradeSignal {
   lifecycleReason?: string;
   resolvedAt?: number;
   resolvedCandleTime?: number;
+  expectedNextOpenTime?: number;
   ambiguousOrderReason?: string;
   approvalStatus?: StudyApprovalStatus;
   newsCaution: boolean;

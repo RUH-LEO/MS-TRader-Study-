@@ -300,6 +300,7 @@ export interface SignalLifecycleEvaluation {
   resolvedAt?: number;
   resolvedCandleTime?: number;
   ambiguousOrderReason?: string;
+  expectedNextOpenTime?: number;
 }
 
 /**
@@ -319,24 +320,38 @@ export function evaluateSignalLifecycle(
       !c.hasGap &&
       !(c.isClosed && c.isPartial),
   );
-  const hasLaterClosedBar = candles.some(
-    (c) => c.isClosed && !c.isPartial && c.openTime > signal.time && c.closeTime <= cutoff,
-  );
+  const firstLaterClosedBar = candles.reduce<LiveCandle | undefined>((first,c) =>
+    c.isClosed && !c.isPartial && c.openTime > signal.time && c.closeTime <= cutoff &&
+    (!first || c.openTime < first.openTime) ? c : first, undefined);
+  const closedTouch = signal.entryTiming !== 'touch' || candles.some(c =>
+    c.openTime === signal.time && c.isClosed && !c.isPartial && c.closeTime <= cutoff &&
+    Number.isFinite(signal.entryPrice) && c.low <= signal.entryPrice && c.high >= signal.entryPrice);
   const long = signal.direction === 'long';
 
   // Trigger closed, awaiting the next bar's actual open (never invent a fill price)
   if (isNextOpen && (!Number.isFinite(signal.entryPrice) || !entryBarOpened)) {
-    if (hasLaterClosedBar) {
+    if (firstLaterClosedBar) {
       return {
         state: 'blocked',
         reason: 'Blocked · missing interval at next open (no fill)',
-        resolvedAt: signal.time,
-        resolvedCandleTime: signal.time,
+        // The scheduled open is not the time we learned that it was missing.
+        resolvedAt: firstLaterClosedBar.closeTime + 1,
+        resolvedCandleTime: firstLaterClosedBar.openTime,
+        expectedNextOpenTime: signal.time,
       };
     }
     return {
       state: 'waiting-next-open',
       reason: 'Waiting Next Open · next candle open pending (no fill price yet)',
+    };
+  }
+
+  if (!closedTouch) {
+    return {
+      state:'blocked',
+      reason:'Blocked · source touch is not proved by an available closed candle (no fill)',
+      ...(firstLaterClosedBar ? {resolvedAt:firstLaterClosedBar.closeTime+1,
+        resolvedCandleTime:firstLaterClosedBar.openTime,expectedNextOpenTime:signal.time} : {}),
     };
   }
 
@@ -380,7 +395,18 @@ export function evaluateSignalLifecycle(
     .filter((c) => c.isClosed && !c.isPartial && c.closeTime <= cutoff && c.openTime >= signal.time)
     .sort((a, b) => a.openTime - b.openTime);
 
+  let prior: LiveCandle | undefined;
   for (const bar of relevantBars) {
+    if (prior && bar.openTime === prior.openTime) continue; // duplicates don't advance evidence
+    const expected = prior ? prior.closeTime + 1 : signal.time;
+    if (bar.openTime !== expected || (prior && bar.hasGap)) {
+      return {
+        state:'data-gap-unverified',
+        reason:'Outcome unverified · missing candle after the observed entry; no TP or SL verdict',
+        resolvedAt:bar.closeTime+1,resolvedCandleTime:bar.openTime,expectedNextOpenTime:expected,
+      };
+    }
+    prior = bar;
     const hitSl =
       Number.isFinite(signal.stopLoss) &&
       (long ? bar.low <= signal.stopLoss : bar.high >= signal.stopLoss);
@@ -529,6 +555,7 @@ export function selectFreshStudyPlan(
       resolvedAt: lifecycle.resolvedAt,
       resolvedCandleTime: lifecycle.resolvedCandleTime,
       ambiguousOrderReason: lifecycle.ambiguousOrderReason,
+      expectedNextOpenTime: lifecycle.expectedNextOpenTime,
       approvalStatus: resolveSignalApprovalStatus(signal),
     };
   }
@@ -766,6 +793,7 @@ export function evaluateSbtStudySignals(params: {
     draftSignal.resolvedAt = lifecycle.resolvedAt;
     draftSignal.resolvedCandleTime = lifecycle.resolvedCandleTime;
     draftSignal.ambiguousOrderReason = lifecycle.ambiguousOrderReason;
+    draftSignal.expectedNextOpenTime = lifecycle.expectedNextOpenTime;
     draftSignal.approvalStatus = resolveSignalApprovalStatus(draftSignal);
     signals.push(draftSignal);
   };
@@ -834,7 +862,8 @@ export function evaluateSbtStudySignals(params: {
     const done = new Set<string>();
     for (let i = availableFrom; i < candles.length && i < opposingMssIdx && isZoneAvailable(box, i); i++) {
       const c = candles[i];
-      if (!c.isClosed || !touches(c, box)) continue;
+      if (!isContiguousNextBar(candles[i-1], c) || !c.isClosed) break;
+      if (!touches(c, box)) continue;
       const stopBox = primary.boxes.filter(b => b.direction === box.direction && isZoneAvailable(b, i) &&
         (bullish ? b.bottom < box.top : b.top > box.bottom))
         .sort((a,b) => bullish ? b.bottom - a.bottom : a.top - b.top)[0];
@@ -931,7 +960,7 @@ export function evaluateSbtStudySignals(params: {
     for (let i = Math.max(1,formation.confirmIdx+1); i < candles.length && i < opposingMssIdx; i++) {
       const prev = candles[i - 1], c = candles[i], rawNext = candles[i + 1];
       const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
-      if (!c.isClosed) break;
+      if (!c.isClosed || !isContiguousNextBar(prev, c)) break;
       const wick = isLong ? c.low < level : c.high > level;
       const beyond = (price:number) => isLong ? price < level : price > level;
       if (!isM8 && beyond(prev.close) && beyond(c.close) && i > formation.confirmIdx + 1) break;

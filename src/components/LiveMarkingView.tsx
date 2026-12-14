@@ -1118,6 +1118,9 @@ export function LiveMarkingPanel({
     ? manualCandidates.find(candidate=>candidate.signal.id === manualChoice.id) : null)
     ?? manualCandidates.find(candidate=>candidate.isCurrent && candidate.rows[2].ratio != null)
     ?? manualCandidates.find(candidate=>candidate.isCurrent) ?? null;
+  const latestManualCandidate = manualCandidates[0]?.signal;
+  const latestGapReason = latestManualCandidate?.expectedNextOpenTime != null
+    ? latestManualCandidate.lifecycleReason : null;
   const manualDirection = manualReview ? (manualReview.signal.direction === 'long' ? 'bullish' : 'bearish')
     : primaryStructure?.parentDirection;
   const linkedStructures = useMemo(() => {
@@ -1588,7 +1591,7 @@ export function LiveMarkingPanel({
               {row.ratio == null ? '' : ' · '+row.ratio.toFixed(2)+'R'}
             </span>)}
           </div> : <div data-testid="ms-manual-study-empty">
-            {seriesError ?? (effectivePrimaryCandles.length ? 'No current model trigger at this cutoff' : 'Waiting for closed candle data')}. Zone scenarios are study only.
+            {seriesError ?? latestGapReason ?? (effectivePrimaryCandles.length ? 'No current model trigger at this cutoff' : 'Waiting for closed candle data')}. Zone scenarios are study only.
           </div>}
           {manualDetails && <div className="max-h-40 space-y-0.5 overflow-auto break-words py-1" data-testid="ms-manual-study-evidence">
             <div>Closed structure cutoff: {utcCutoff(effectiveCutoff)}. Alignment is context, not entry confirmation.</div>
