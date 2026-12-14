@@ -1010,6 +1010,16 @@ test('Next-open continuity: gap before next open prevents fill on later bar and 
   assert.equal(atPreviewOpen9.at(-1)?.isClosed, false);
   assert.equal(atPreviewOpen9.at(-1)?.high, 109);
   assert.equal(atPreviewOpen9.at(-1)?.low, 109);
+  assert.equal(atPreviewOpen9.at(-1)?.close, 109);
+  assert.equal(atPreviewOpen9.at(-1)?.volume, 0);
+  assert.equal(atPreviewOpen9.at(-1)?.trades, 0);
+  const sameOpenWithDifferentFuture = [
+    ...contiguousSeries.slice(0, -1), barAt(9, 109, 700, 1, 200),
+  ];
+  assert.deepEqual(
+    sliceCandlesForReplay(sameOpenWithDifferentFuture, contiguousSeries[8].closeTime + 1, true),
+    atPreviewOpen9,
+  );
   const sigsPreview9 = evaluateSbtStudySignals({
     primaryTf: '1m',
     instrument: 'BTC',
@@ -1323,6 +1333,10 @@ test('QML/Breaker labels follow their own layers (independent of Entry/SL/TP), c
   const signalsOff = runRender({ ...baseOverlays, showSignals: false }, DEFAULT_APPEARANCE, qmlArea);
   assert.ok(signalsOff.texts.some((t) => t.includes('Area 1 · QML')));
   assert.ok(signalsOff.texts.some((t) => t.includes('Area 2 · Breaker')));
+  assert.equal(signalsOff.texts.filter((t) => /breaker/i.test(t)).length, 1);
+  assert.equal(signalsOff.texts.filter((t) => /qml/i.test(t)).length, 1);
+  assert.ok(signalsOff.hits.some((hit) => hit.id === 'brk-area-2-top-edge'));
+  assert.ok(signalsOff.hits.some((hit) => hit.id === 'qml-area-1-top-edge'));
   // Context scenario without eligible setup renders 'Zone scenario only · no entry' and never 'filled'
   assert.ok(signalsOff.texts.some((t) => t === 'Zone scenario only · no entry'));
   assert.equal(signalsOff.texts.some((t) => /\bfilled\b/i.test(t)), false);

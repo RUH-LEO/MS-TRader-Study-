@@ -12,7 +12,8 @@ import type {
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
-import { fibConfluence, fibLevels, selectFreshAutoFib } from '../utils/autoFibs';
+import { fibConfluence, fibLevels } from '../utils/autoFibs';
+import { autoFibIntersectsViewport, selectNativeAutoFib } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
 
@@ -213,28 +214,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         return true;
     }
   };
-  const importedFibs = overlays.showCrossTfOverlays
-    ? (s.importedFibs ?? []).filter(
-        (f) => overlays.crossTfSources.includes(f.sourceTf) && plane('imports', f.sourceTf),
-      )
-    : [];
-  const fibs =
-    !check && overlays.showFibs
-      ? [...(s.structure?.autoFibs ?? []), ...importedFibs].filter(
-          (f) =>
-            plane('fib', f.sourceTf) &&
-            (!f.historical || overlays.showHistoricalBoxes || f.status === 'confirmed') &&
-            (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(f.kind) &&
-            f.triggerTime <= last + 1 &&
-            (!f.confirmedTime || f.confirmedTime <= last + 1) &&
-            f.anchors.every((a) => a.time <= last),
-        )
-      : [];
-  const nativeFibs = fibs.filter(fib => fib.sourceTf === s.timeframe);
-  const currentFib = selectFreshAutoFib(nativeFibs, last + 1) ??
-    nativeFibs
-      .filter(fib => fib.triggerTime <= last + 1 && (!fib.confirmedTime || fib.confirmedTime <= last + 1))
-      .reduce<AutoFib | undefined>((latest, fib) => (!latest || fib.triggerTime > latest.triggerTime ? fib : latest), undefined);
+  const nativeFibs = s.structure?.autoFibs ?? [];
+  const currentFib = !check && overlays.showFibs && plane('fib')
+    ? selectNativeAutoFib(nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, last, last + 1)
+    : undefined;
   const currentFibs = currentFib ? [currentFib] : [];
   if (
     !check &&
@@ -351,7 +334,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     y1: priceToY(c.high) - 3,
     y2: priceToY(c.low) + 3,
   }));
-  function paintLabel(l: Label) {
+  function paintLabel(l: Label, showCaption: boolean): boolean {
     const st = appearance.layers[l.layer],
       textSize = clamp(st.textSize + s.fontOffset, 8, 24);
     ctx.save();
@@ -369,7 +352,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           ? [0, -w * 0.65, w * 0.65, -w * 1.2, w * 1.2]
           : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35, w * 2.1, -w * 2.1];
     const maxLanes = l.edge ? (reduceDenseBadges ? 16 : 40) : (reduceDenseBadges ? 8 : 18);
-    for (let lane = 0; lane < maxLanes && !rect; lane++) {
+    for (let lane = 0; showCaption && lane < maxLanes && !rect; lane++) {
       const distance = (Math.floor(lane / 2) + 1) * (h + 3),
         sign = (lane % 2 === 0 ? -1 : 1) * (l.high === false ? -1 : 1);
       const top = clamp(l.y + sign * distance - h / 2, 2, Math.max(2, height - h - 2));
@@ -401,7 +384,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       });
     if (!rect) {
       ctx.restore();
-      return;
+      return false;
     }
     occupied.push(rect);
     line(
@@ -453,6 +436,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     ctx.restore();
     if (l.target || l.imports)
       hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
+    return true;
   }
 
   const sortedBoxes = [...(s.structure?.boxes ?? [])].sort(
@@ -1023,7 +1007,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       if (!anchors.length) continue;
       const start = Math.max(0, timeToX(Math.max(first, Math.min(...anchors.map((a) => a.time))))),
         end = appearance.fibExtend ? width : timeToX(anchors[anchors.length - 1].time);
-      if (end <= start || (!appearance.fibExtend && anchors[anchors.length - 1].time < first)) continue;
+      if (end <= start || !autoFibIntersectsViewport(fib, first, appearance.fibExtend)) continue;
       paintedFibs += 1;
       const endpoints = fibLevels(anchors, anchors.length === 3 ? [1] : [0, 1]).filter(
         (x) => !fib.levels.some((l) => l.ratio === x.ratio),
@@ -1097,12 +1081,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (!paintedFibs) {
       const fibDisabledInLayers = !appearance.layers.fib.visible || !appearance.layers.fib.sources.includes(s.timeframe);
       const noFibKinds = (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).length === 0;
-      const hasFilteredAnchors = s.structure?.autoFibs?.some((fib) => fib.triggerTime <= last + 1) ?? false;
+      const seriesLast = s.seriesCandles?.at(-1)?.closeTime ?? last;
+      const fullFib = selectNativeAutoFib(
+        nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, seriesLast, seriesLast + 1,
+      );
       const reason =
         fibDisabledInLayers || noFibKinds
           ? `Auto Fib (${s.timeframe}) · hidden by Layers`
-          : hasFilteredAnchors && currentFibs.length > 0 && !appearance.fibExtend
-            ? `Auto Fib (${s.timeframe}) · anchors left of viewport (enable Extend Fibs)`
+          : fullFib
+            ? `Auto Fib (${s.timeframe}) · outside viewport`
             : `Auto Fib (${s.timeframe}) · waiting for anchors`;
       queue('fib', () => {
         ctx.save();
@@ -1259,7 +1246,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         x: width,
         y: priceToY((area.top + area.bottom) / 2),
         target: { kind: 'box', item: area },
-        text: `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope}`,
+        text: `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope} · ${area.status}`,
       });
     }
   }
@@ -1312,10 +1299,24 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       for (const extra of group.slice(1)) labels.splice(labels.indexOf(extra), 1);
     }
   }
+  // One caption per actual zone record, not per price or label. The box and its
+  // source/edge hit targets remain independent of where the caption is drawn.
+  const captionsByZone = new Map<string, Label>();
+  for (const label of labels) {
+    if (label.target?.kind !== 'box') continue;
+    const zone = label.target.item;
+    const key = zone.sourceTf + ':' + zone.id;
+    const previous = captionsByZone.get(key);
+    if (!previous || label.id === s.selectedId || (previous.id !== s.selectedId && label.edge)) {
+      captionsByZone.set(key, label);
+    }
+  }
   // Place foreground/actionable labels first so imported history cannot displace Entry/SL/TP or selected pivots.
   const labelPriority = (l: Label) => {
     if (l.layer === 'entry' || l.layer === 'sl' || l.layer === 'tp1' || l.layer === 'tp2' || l.layer === 'signals') return 0;
-    if (l.layer === 'qml' || l.layer === 'breaker') return 1;
+    if (l.id === 'scenario-caption' || l.id.startsWith('context-')) return 1;
+    if (l.layer === 'parent' && l.status !== 'historical') return 2;
+    if ((l.layer === 'qml' || l.layer === 'breaker') && l.status === 'active') return 2;
     if (l.layer === 'fib') return 2;
     if (l.layer === 'parent' || l.layer === 'local') return 3;
     if (l.layer === 'imports' || l.layer === 'historical') return 5;
@@ -1324,13 +1325,23 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   labels.sort(
     (a, b) =>
       Number(b.id === s.selectedId) - Number(a.id === s.selectedId) ||
-      Number(Boolean(a.edge)) - Number(Boolean(b.edge)) ||
-      labelPriority(a) - labelPriority(b),
+      labelPriority(a) - labelPriority(b) ||
+      Number(Boolean(b.edge)) - Number(Boolean(a.edge)),
   );
   for (const front of [false, true]) {
     if (front) s.drawCandles();
     for (const item of drawQueue) if (item.front === front) item.run();
   }
-  for (const label of labels) paintLabel(label);
+  const compactCaptions = !check && (isDenseIntraday || width < 550);
+  const optionalCaptionLimit = Math.max(4, Math.floor(width / 110));
+  let optionalCaptions = 0;
+  for (const label of labels) {
+    const zone = label.target?.kind === 'box' ? label.target.item : undefined;
+    if (zone && captionsByZone.get(zone.sourceTf + ':' + zone.id) !== label) continue;
+    const essential = label.id === s.selectedId || label.target?.item.id === s.selectedId ||
+      labelPriority(label) <= 1;
+    const optional = compactCaptions && !essential;
+    if (paintLabel(label, !optional || optionalCaptions < optionalCaptionLimit) && optional) optionalCaptions++;
+  }
   return hits;
 }

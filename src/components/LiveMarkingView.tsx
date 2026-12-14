@@ -71,6 +71,7 @@ import {
   applyDisplayModeToOverlays,
   getCoreStructureOverlays,
   resolveEffectiveOverlayStates,
+  type OverlayViewport,
   resolveInitialDisplayMode,
   resolveSelectedMarkAtCutoff,
   selectContextScenario,
@@ -1112,6 +1113,16 @@ export function LiveMarkingPanel({
     ],
   );
 
+  const [chartViewport, setChartViewport] = useState<{
+    series: string;
+    viewport: OverlayViewport | null;
+  } | null>(null);
+  const viewportSeries = selectedCoin + ':' + selectedTimeframe;
+  const reportChartViewport = useCallback((viewport: OverlayViewport | null) => {
+    setChartViewport({ series: viewportSeries, viewport });
+  }, [viewportSeries]);
+  const viewport = chartViewport?.series === viewportSeries ? chartViewport.viewport ?? undefined : undefined;
+
   const effectiveOverlayStates = useMemo(
     () =>
       resolveEffectiveOverlayStates({
@@ -1122,8 +1133,9 @@ export function LiveMarkingPanel({
         cutoff: lastEffectiveCandle ? lastEffectiveCandle.closeTime + 1 : effectiveCutoff,
         lastCandleCloseTime: lastEffectiveCandle?.closeTime ?? 0,
         freshPlan,
+        viewport,
       }),
-    [appearance, effectiveCutoff, freshPlan, lastEffectiveCandle, overlays, primaryStructure, selectedTimeframe],
+    [appearance, effectiveCutoff, freshPlan, lastEffectiveCandle, overlays, primaryStructure, selectedTimeframe, viewport],
   );
 
   const resolvedSelectedMark = useMemo(
@@ -1136,9 +1148,14 @@ export function LiveMarkingPanel({
     }
   }, [primaryStructure, resolvedSelectedMark, selectedMark]);
 
+  const enabledPlanLines = freshPlan && effectiveOverlayStates.entrySlTp.status === 'enabled'
+    ? eligibleStudyPlanLines(freshPlan).filter(({ key }) =>
+        appearance.layers[key].visible && appearance.layers[key].sources.includes(selectedTimeframe))
+    : [];
   const contextAreas = selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff);
   const visibleContextScenario = selectContextScenario({
     showProjection,
+    atLatest: viewport?.atLatest ?? false,
     step2CheckMode: overlays.step2CheckMode,
     currentPlan: freshPlan ?? null,
     contextAreas,
@@ -1521,14 +1538,15 @@ export function LiveMarkingPanel({
                     : freshPlan.planStatus === 'watch'
                       ? 'Current · Watch'
                       : 'Current · Active'}
+                  {visibleContextScenario && ' · Zone scenario only · no entry'}
                   {' · '}
                   {resolveSignalApprovalStatus(freshPlan) === 'provisional' ? 'Provisional' : resolveSignalApprovalStatus(freshPlan)}
                   {' · '}
                   {freshPlan.model} {freshPlan.direction.toUpperCase()} · {(freshPlan.lifecycleReason ?? freshPlan.planReason ?? '').replace(/^Provisional\s*·\s*/i, '')}
                   {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
                   {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
-                  {eligibleStudyPlanLines(freshPlan).length > 0 && ' · '}
-                  {eligibleStudyPlanLines(freshPlan)
+                  {enabledPlanLines.length > 0 && ' · '}
+                  {enabledPlanLines
                     .map((level) => `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined, { maximumSignificantDigits: 9 })}`)
                     .join(' · ')}
                 </>
@@ -2346,6 +2364,7 @@ export function LiveMarkingPanel({
         crosshairTime={panel.crosshairTime} onCrosshairTime={panel.onCrosshairTime}
         syncedAnchorTime={panel.syncedAnchorTime} onAnchorTimeChange={panel.onAnchorTimeChange}
         timeframe={selectedTimeframe}
+        onOverlayViewportChange={reportChartViewport}
         capability={activeCapability}
         candles={effectivePrimaryCandles}
         structure={primaryStructure}

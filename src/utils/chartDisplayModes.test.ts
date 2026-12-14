@@ -406,6 +406,36 @@ test('resolveEffectiveOverlayStates resolves off, hidden by Layers, waiting for 
   assert.equal(on1h.entrySlTp.status, 'enabled');
   assert.match(on1h.entrySlTp.detail, /Watch/);
 
+  const onlyTp2 = {
+    ...baseAppearance,
+    layers: {
+      ...baseAppearance.layers,
+      entry: { ...baseAppearance.layers.entry, visible: false },
+      sl: { ...baseAppearance.layers.sl, visible: false },
+      tp1: { ...baseAppearance.layers.tp1, visible: false },
+      tp2: { ...baseAppearance.layers.tp2, visible: true, sources: ['1h' as const] },
+    },
+  };
+  const effective = (extra: Partial<Parameters<typeof resolveEffectiveOverlayStates>[0]>) =>
+    resolveEffectiveOverlayStates({
+      overlays: baseOverlays, appearance: onlyTp2, timeframe: '1h', structure: s1h,
+      cutoff: 5_000, lastCandleCloseTime: 4_999, freshPlan: samplePlan('1h'), ...extra,
+    });
+  assert.equal(effective({}).entrySlTp.status, 'waiting-for-anchors');
+  assert.equal(effective({ freshPlan: samplePlan('1h', { tp2: 140 }) }).entrySlTp.status, 'enabled');
+  assert.equal(effective({ freshPlan: samplePlan('1h', { tp2: 110 }) }).entrySlTp.status, 'waiting-for-anchors');
+  assert.equal(effective({
+    appearance: { ...baseAppearance, fibExtend: false },
+    viewport: { firstOpen: 3_000, lastClose: 4_999, atLatest: true },
+  }).autoFib.status, 'outside-viewport');
+  assert.equal(effective({
+    appearance: { ...baseAppearance, fibExtend: true },
+    viewport: { firstOpen: 3_000, lastClose: 4_999, atLatest: true },
+  }).autoFib.status, 'enabled');
+  assert.equal(effective({
+    viewport: { firstOpen: 0, lastClose: 1_499, atLatest: false },
+  }).autoFib.status, 'outside-viewport');
+
   // 2. Switch 1h -> 15m when 15m is removed from Layers sources -> 'hidden by Layers'
   const hidden15mAppearance = {
     ...baseAppearance,
@@ -532,8 +562,12 @@ test('selectContextScenario returns a matching zone only when a 10-bar projectio
   };
 
   // Matching parentDirection without eligible plan -> selects zone scenario
+  assert.equal(selectContextScenario({
+    showProjection: true, atLatest: false, currentPlan: undefined, contextAreas: [bullishBreaker],
+  }), undefined);
   assert.equal(
     selectContextScenario({
+      atLatest: true,
       showProjection: true,
       currentPlan: null,
       contextAreas: [bullishBreaker],
@@ -546,6 +580,7 @@ test('selectContextScenario returns a matching zone only when a 10-bar projectio
   // Empty contextAreas or opposite-direction-only zones -> undefined (no 10-bar scenario drawn)
   assert.equal(
     selectContextScenario({
+      atLatest: true,
       showProjection: true,
       currentPlan: null,
       contextAreas: [],
@@ -556,6 +591,7 @@ test('selectContextScenario returns a matching zone only when a 10-bar projectio
   );
   assert.equal(
     selectContextScenario({
+      atLatest: true,
       showProjection: true,
       currentPlan: null,
       contextAreas: [bullishBreaker],
@@ -568,6 +604,7 @@ test('selectContextScenario returns a matching zone only when a 10-bar projectio
   // When an eligible plan with finite TP1 exists or showProjection is off -> undefined
   assert.equal(
     selectContextScenario({
+      atLatest: true,
       showProjection: false,
       currentPlan: null,
       contextAreas: [bearishQml],
@@ -578,6 +615,7 @@ test('selectContextScenario returns a matching zone only when a 10-bar projectio
   );
   assert.equal(
     selectContextScenario({
+      atLatest: true,
       showProjection: true,
       currentPlan: {
         id: 'sig-1',

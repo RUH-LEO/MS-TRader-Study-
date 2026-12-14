@@ -1,6 +1,6 @@
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
 import { selectFreshAutoFib } from '../utils/autoFibs';
-import { selectContextScenario } from '../utils/chartDisplayModes';
+import { selectContextScenario, type OverlayViewport } from '../utils/chartDisplayModes';
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -39,6 +39,7 @@ interface LiveCandlestickChartProps {
   onCrosshairTime?: (time: number | null) => void;
   syncedAnchorTime?: number | null;
   onAnchorTimeChange?: (time: number | null) => void;
+  onOverlayViewportChange?: (viewport: OverlayViewport | null) => void;
   importedPlans?: StudyTradeSignal[];
   importedFibs?: AutoFib[];
   compact?: 'full' | 'slim' | 'chart';
@@ -163,6 +164,7 @@ export function LiveCandlestickChart({
   continuityReport,
   timeBasis,
   onSelectMark,
+  onOverlayViewportChange,
   onRequestOlderHistory,
   onRetryLoad,
 }: LiveCandlestickChartProps) {
@@ -324,6 +326,14 @@ export function LiveCandlestickChart({
       ? null
       : (selectFreshStudyPlan(signals, candles, resolvedCutoff, parentRegimeStart(structure, resolvedCutoff), structure?.parentDirection) ?? null);
   }, [candles, currentPlan, resolvedCutoff, signals, structure]);
+  const firstViewOpen = visibleCandles[0]?.openTime;
+  const lastViewClose = visibleCandles.at(-1)?.closeTime;
+  const atLatest = endIdx === total;
+  useEffect(() => {
+    onOverlayViewportChange?.(firstViewOpen == null || lastViewClose == null
+      ? null
+      : { firstOpen: firstViewOpen, lastClose: lastViewClose, atLatest });
+  }, [atLatest, firstViewOpen, lastViewClose, timeframe, coinLabel, onOverlayViewportChange]);
   const projection = showProjection && endIdx === total && canonicalCurrentPlan && Number.isFinite(canonicalCurrentPlan.tp1) ? canonicalCurrentPlan : undefined;
   const resolvedContextAreas = useMemo(
     () => activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0),
@@ -331,25 +341,23 @@ export function LiveCandlestickChart({
   );
   const contextScenario = useMemo(
     () =>
-      endIdx === total
-        ? selectContextScenario({
-            showProjection,
-            step2CheckMode: overlays.step2CheckMode,
-            currentPlan: canonicalCurrentPlan,
-            contextAreas: resolvedContextAreas,
-            parentDirection: structure?.parentDirection,
-            lastPrice: candles.at(-1)?.close,
-          })
-        : undefined,
+      selectContextScenario({
+        showProjection,
+        atLatest,
+        step2CheckMode: overlays.step2CheckMode,
+        currentPlan: canonicalCurrentPlan,
+        contextAreas: resolvedContextAreas,
+        parentDirection: structure?.parentDirection,
+        lastPrice: candles.at(-1)?.close,
+      }),
     [
       candles,
       canonicalCurrentPlan,
-      endIdx,
+      atLatest,
       overlays.step2CheckMode,
       resolvedContextAreas,
       showProjection,
       structure?.parentDirection,
-      total,
     ],
   );
   const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, projection || contextScenario ? 10 : 0));

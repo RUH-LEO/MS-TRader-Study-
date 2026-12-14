@@ -12,7 +12,7 @@ import type {
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
 import { selectFreshAutoFib } from './autoFibs';
-import { resolveSignalApprovalStatus } from './signalsAndOverlays';
+import { eligibleStudyPlanLines, resolveSignalApprovalStatus } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
   id: LiveDisplayMode;
@@ -559,17 +559,56 @@ export type EffectiveOverlayStatus =
   | 'off'
   | 'enabled'
   | 'hidden-by-layers'
-  | 'waiting-for-anchors';
+  | 'waiting-for-anchors'
+  | 'outside-viewport';
 
 export interface EffectiveOverlayDescriptor {
   status: EffectiveOverlayStatus;
-  label: 'off' | 'enabled' | 'hidden by Layers' | 'waiting for anchors';
+  label: 'off' | 'enabled' | 'hidden by Layers' | 'waiting for anchors' | 'outside viewport';
   detail: string;
 }
 
 export interface EffectiveOverlayStates {
   autoFib: EffectiveOverlayDescriptor;
   entrySlTp: EffectiveOverlayDescriptor;
+}
+
+export interface OverlayViewport {
+  firstOpen: number;
+  lastClose: number;
+  atLatest: boolean;
+}
+
+export function selectNativeAutoFib(
+  fibs: readonly AutoFib[],
+  timeframe: LiveTimeframe,
+  appearance: ChartAppearance,
+  showHistory: boolean,
+  lastClose: number,
+  cutoff: number,
+): AutoFib | undefined {
+  const kinds = appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
+  const eligible = fibs.filter((fib) =>
+    fib.sourceTf === timeframe &&
+    (!fib.historical || showHistory || fib.status === 'confirmed') &&
+    kinds.includes(fib.kind) &&
+    fib.triggerTime <= cutoff &&
+    (fib.confirmedTime == null || fib.confirmedTime <= cutoff) &&
+    fib.anchors.length >= 2 &&
+    fib.anchors.every((anchor) => anchor.time <= lastClose),
+  );
+  return selectFreshAutoFib(eligible, cutoff) ??
+    eligible.reduce<AutoFib | undefined>(
+      (latest, fib) => (!latest || fib.triggerTime > latest.triggerTime ? fib : latest),
+      undefined,
+    );
+}
+
+export function autoFibIntersectsViewport(
+  fib: AutoFib, firstOpen: number, extend: boolean,
+): boolean {
+  const start = Math.min(...fib.anchors.map((anchor) => anchor.time));
+  return extend || fib.anchors[fib.anchors.length - 1].time > Math.max(firstOpen, start);
 }
 
 export function resolveEffectiveOverlayStates(params: {
@@ -580,8 +619,9 @@ export function resolveEffectiveOverlayStates(params: {
   cutoff: number;
   lastCandleCloseTime?: number;
   freshPlan?: StudyTradeSignal | null;
+  viewport?: OverlayViewport;
 }): EffectiveOverlayStates {
-  const { overlays, appearance, timeframe, structure, cutoff, lastCandleCloseTime, freshPlan } = params;
+  const { overlays, appearance, timeframe, structure, cutoff, lastCandleCloseTime, freshPlan, viewport } = params;
 
   let autoFib: EffectiveOverlayDescriptor;
   if (!overlays.showFibs) {
@@ -606,27 +646,28 @@ export function resolveEffectiveOverlayStates(params: {
           : `Hidden by Layers (${timeframe} Auto Fib layer, source, or fib kinds disabled).`,
       };
     } else {
-      const anchorLimit = lastCandleCloseTime && lastCandleCloseTime > 0 ? lastCandleCloseTime : cutoff;
-      const eligibleFibs = (structure?.autoFibs ?? []).filter(
-        (f) =>
-          f.sourceTf === timeframe &&
-          (!f.historical || overlays.showHistoricalBoxes || f.status === 'confirmed') &&
-          fibKinds.includes(f.kind) &&
-          f.triggerTime <= cutoff &&
-          (!f.confirmedTime || f.confirmedTime <= cutoff) &&
-          f.anchors.every((a) => a.time <= anchorLimit),
+      const fibs = structure?.autoFibs ?? [];
+      const currentFib = selectNativeAutoFib(
+        fibs, timeframe, appearance, overlays.showHistoricalBoxes,
+        lastCandleCloseTime ?? cutoff, cutoff,
       );
-      const currentFib =
-        selectFreshAutoFib(eligibleFibs, cutoff) ??
-        eligibleFibs.reduce<AutoFib | undefined>(
-          (latest, f) => (!latest || f.triggerTime > latest.triggerTime ? f : latest),
-          undefined,
-        );
-      if (currentFib) {
+      const frameFib = viewport
+        ? selectNativeAutoFib(
+            fibs, timeframe, appearance, overlays.showHistoricalBoxes,
+            viewport.lastClose, Math.min(cutoff, viewport.lastClose + 1),
+          )
+        : currentFib;
+      if (viewport && currentFib && (!frameFib || !autoFibIntersectsViewport(frameFib, viewport.firstOpen, appearance.fibExtend))) {
+        autoFib = {
+          status: 'outside-viewport',
+          label: 'outside viewport',
+          detail: `Auto Fib anchors exist on ${timeframe} but are outside the visible chart range.`,
+        };
+      } else if (frameFib) {
         autoFib = {
           status: 'enabled',
           label: 'enabled',
-          detail: `${timeframe} ${currentFib.kind} (${currentFib.status}) active.`,
+          detail: `${timeframe} ${frameFib.kind} (${frameFib.status}) active.`,
         };
       } else {
         autoFib = {
@@ -659,7 +700,9 @@ export function resolveEffectiveOverlayStates(params: {
           ? `Hidden while Step 2 check mode (Parent only) is active on ${timeframe}.`
           : `Hidden by Layers (${timeframe} Model entries or Entry/SL/TP layer/source disabled).`,
       };
-    } else if (freshPlan) {
+    } else if (freshPlan && eligibleStudyPlanLines(freshPlan).some(
+      ({ key }) => appearance.layers[key].visible && appearance.layers[key].sources.includes(timeframe),
+    )) {
       const stateTag =
         freshPlan.lifecycleState === 'waiting-next-open'
           ? 'Waiting Next Open'
@@ -675,7 +718,11 @@ export function resolveEffectiveOverlayStates(params: {
       entrySlTp = {
         status: 'waiting-for-anchors',
         label: 'waiting for anchors',
-        detail: `Waiting for eligible ${timeframe} model trigger & anchors at current cutoff.`,
+        detail: freshPlan?.lifecycleState === 'waiting-next-open'
+          ? 'Waiting for the contiguous next open; no eligible price lines yet.'
+          : freshPlan
+            ? `No eligible ${timeframe} prices for the enabled Entry/SL/TP layers yet.`
+            : `Waiting for eligible ${timeframe} model trigger & anchors at current cutoff.`,
       };
     }
   }
@@ -685,6 +732,7 @@ export function resolveEffectiveOverlayStates(params: {
 
 export function selectContextScenario(params: {
   showProjection: boolean;
+  atLatest: boolean;
   step2CheckMode?: boolean;
   currentPlan: StudyTradeSignal | null | undefined;
   contextAreas: readonly StructureBoxZone[];
@@ -693,13 +741,14 @@ export function selectContextScenario(params: {
 }): StructureBoxZone | undefined {
   const {
     showProjection,
+    atLatest,
     step2CheckMode = false,
     currentPlan,
     contextAreas,
     parentDirection,
     lastPrice,
   } = params;
-  if (!showProjection || step2CheckMode) return undefined;
+  if (!showProjection || !atLatest || step2CheckMode) return undefined;
   if (currentPlan && Number.isFinite(currentPlan.tp1)) return undefined;
   const expectedDir = currentPlan
     ? currentPlan.direction === 'long'
