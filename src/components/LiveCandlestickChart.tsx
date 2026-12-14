@@ -28,7 +28,7 @@ import type {
 
 import { ChartDrawings, drawManualSvgOnCanvas } from './ChartDrawings';
 import { DEFAULT_APPEARANCE, type ChartAppearance } from './chartAppearance';
-import { barAtOrBefore, clamp, zoomPrice, zoomTime, type PriceRange } from './chartNavigation';
+import { barAtOrBefore, clamp, computeAutoPriceRange, zoomPrice, zoomTime, type PriceRange } from './chartNavigation';
 import { renderChartMarks, type ChartHit } from './chartMarkRenderer';
 
 interface LiveCandlestickChartProps {
@@ -299,25 +299,10 @@ export function LiveCandlestickChart({
     total,
   ]);
 
-  const autoRange = useMemo(() => {
-    if (visibleCandles.length === 0) {
-      return { min: 0, max: 1, maxVol: 1 };
-    }
-    let min = Number.POSITIVE_INFINITY;
-    let max = Number.NEGATIVE_INFINITY;
-    let maxVol = 0;
-    for (const c of visibleCandles) {
-      if (c.low < min) min = c.low;
-      if (c.high > max) max = c.high;
-      if (c.volume > maxVol) maxVol = c.volume;
-    }
-    const span = Math.max(max - min, Math.abs(max) * 0.0005 || 1);
-    return {
-      min: min - span * 0.14,
-      max: max + span * 0.14,
-      maxVol: Math.max(maxVol, 1e-9),
-    };
-  }, [visibleCandles]);
+  const autoRange = useMemo(
+    () => computeAutoPriceRange(visibleCandles),
+    [visibleCandles],
+  );
 
   const priceRange = useMemo(
     () => (manualRange ? { ...manualRange, maxVol: autoRange.maxVol } : autoRange),
@@ -332,21 +317,17 @@ export function LiveCandlestickChart({
   const resolvedCutoff = effectiveCutoff ?? nextOpenTime ?? candles.at(-1)?.closeTime;
   const canonicalCurrentPlan = useMemo<StudyTradeSignal | null | undefined>(() => {
     if (currentPlan !== undefined) {
-      return currentPlan && appearance.layers.signals.visible &&
-        appearance.layers.signals.sources.includes(timeframe)
-        ? currentPlan
-        : null;
+      return currentPlan ?? null;
     }
-    return resolvedCutoff == null || !appearance.layers.signals.visible ||
-      !appearance.layers.signals.sources.includes(timeframe) ? null
+    return resolvedCutoff == null
+      ? null
       : (selectFreshStudyPlan(signals, candles, resolvedCutoff, parentRegimeStart(structure, resolvedCutoff), structure?.parentDirection) ?? null);
-  }, [appearance.layers.signals, candles, currentPlan, resolvedCutoff, signals, structure, timeframe]);
+  }, [candles, currentPlan, resolvedCutoff, signals, structure]);
   const projection = showProjection && endIdx === total && canonicalCurrentPlan && Number.isFinite(canonicalCurrentPlan.tp1) ? canonicalCurrentPlan : undefined;
   const expectedScenarioDir = canonicalCurrentPlan
     ? (canonicalCurrentPlan.direction === 'long' ? 'bullish' : 'bearish')
     : (structure?.parentDirection && structure.parentDirection !== 'neutral' ? structure.parentDirection : undefined);
-  const contextScenario = showProjection && appearance.layers.signals.visible &&
-    appearance.layers.signals.sources.includes(timeframe) && endIdx === total && !projection
+  const contextScenario = showProjection && endIdx === total && !projection
     ? (activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0))
       .filter((area) => !expectedScenarioDir || area.direction === expectedScenarioDir)
       .sort((a, b) => {
@@ -842,9 +823,13 @@ export function LiveCandlestickChart({
         x,
         y,
         lines: [
-          `${box.sourceTf} · ${box.scope} ${box.kind} · ${box.status}`,
-          formatFullTimestamp(box.sourceCandleTime, settings.showUtcTimestamps),
-          `${formatPriceSmart(box.bottom)} – ${formatPriceSmart(box.top)}`,
+          `[${box.sourceTf}] ${box.scope} ${box.kind} (${box.sourcePointLabel}) · ${box.status}`,
+          `Source: ${formatFullTimestamp(box.sourceCandleTime, settings.showUtcTimestamps)} · Bounds: ${formatPriceSmart(box.bottom)} – ${formatPriceSmart(box.top)}`,
+          ...(box.oversizedOverrideApplied && box.ordinaryBounds
+            ? [`2× narrowed · Ordinary open→wick: ${formatPriceSmart(box.ordinaryBounds.bottom)} – ${formatPriceSmart(box.ordinaryBounds.top)}`]
+            : []),
+          ...(box.touchedAt ? [`First touch: ${formatFullTimestamp(box.touchedAt, settings.showUtcTimestamps)}`] : []),
+          ...(box.invalidatedAt ? [`Retired: ${formatFullTimestamp(box.invalidatedAt, settings.showUtcTimestamps)}`] : []),
           box.rule.ruleId,
         ],
       });
@@ -854,10 +839,10 @@ export function LiveCandlestickChart({
         x,
         y,
         lines: [
-          `${dz.sourceTf} · Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} · ${dz.status}`,
+          `[${dz.sourceTf}] Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} · ${dz.status}`,
           formatFullTimestamp(dz.sourceCandleTime, settings.showUtcTimestamps),
-          `${formatPriceSmart(dz.bottom)} – ${formatPriceSmart(dz.top)}`,
-          `${dz.rule.ruleId} · ${dz.bigCandleApplied ? 'close → wick' : 'open → wick'}`,
+          `${formatPriceSmart(dz.bottom)} – ${formatPriceSmart(dz.top)}${dz.bigCandleApplied && dz.ordinaryBounds ? ` (ordinary ${formatPriceSmart(dz.ordinaryBounds.bottom)}–${formatPriceSmart(dz.ordinaryBounds.top)})` : ''}`,
+          `${dz.rule.ruleId} · ${dz.bigCandleApplied ? 'close → wick (2× narrowed)' : 'open → wick'}`,
         ],
       });
     } else if (hit?.target?.kind === 'fvg') {
@@ -866,10 +851,12 @@ export function LiveCandlestickChart({
         x,
         y,
         lines: [
-          `${fvg.sourceTf} · ${fvg.direction === 'bullish' ? 'Bullish' : 'Bearish'} FVG · ${fvg.status}`,
+          `[${fvg.sourceTf}] ${fvg.direction === 'bullish' ? 'Bullish' : 'Bearish'} FVG · ${fvg.status}`,
           formatFullTimestamp(fvg.middleCandleTime, settings.showUtcTimestamps),
           `${formatPriceSmart(fvg.bottom)} – ${formatPriceSmart(fvg.top)}`,
           `${fvg.rule.ruleId} · confirmed ${formatFullTimestamp(fvg.revealTime, settings.showUtcTimestamps)}`,
+          ...(fvg.touchedAt ? [`First touch: ${formatFullTimestamp(fvg.touchedAt, settings.showUtcTimestamps)}`] : []),
+          ...(fvg.invalidatedAt ? [`Mitigated: ${formatFullTimestamp(fvg.invalidatedAt, settings.showUtcTimestamps)}`] : []),
         ],
       });
     } else if (hit?.target?.kind === 'mother') {
@@ -894,6 +881,41 @@ export function LiveCandlestickChart({
             : []),
           ...(mc.status === 'unresolved' && mc.unresolvedReadings ? mc.unresolvedReadings : []),
           ...(mc.formingNote ? [mc.formingNote] : ['[App wording — not a lecture rule]']),
+        ],
+      });
+    } else if (hit?.target?.kind === 'point') {
+      const pt = hit.target.item;
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `[${pt.sourceTf}] ${pt.scope} ${pt.direction} Point ${pt.label} · ${pt.status}`,
+          `Extreme: ${formatFullTimestamp(pt.extremeTime, settings.showUtcTimestamps)} · ${formatPriceSmart(pt.price)}${pt.rawPrice != null ? ` (raw wick ${formatPriceSmart(pt.rawPrice)})` : ''}`,
+          ...(pt.confirmTime != null ? [`Confirmed: ${formatFullTimestamp(pt.confirmTime, settings.showUtcTimestamps)}`] : ['Pending closed RT confirmation']),
+          pt.rule.ruleId,
+        ],
+      });
+    } else if (hit?.target?.kind === 'event') {
+      const ev = hit.target.item;
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `[${ev.sourceTf}] ${ev.scope} ${ev.direction} ${ev.kind} · ${ev.label}`,
+          `Level: ${formatPriceSmart(ev.price)}${ev.markedReferencePrice != null ? ` (filtered mark ${formatPriceSmart(ev.markedReferencePrice)})` : ''}`,
+          `Confirmed: ${formatFullTimestamp(ev.confirmationTime ?? ev.time, settings.showUtcTimestamps)}`,
+          ev.rule.ruleId,
+        ],
+      });
+    } else if (hit?.target?.kind === 'signal') {
+      const sig = hit.target.item;
+      setHoveredBoxInfo({
+        x,
+        y,
+        lines: [
+          `[${sig.timeframe}] ${sig.model} ${sig.direction.toUpperCase()} · ${sig.lifecycleState ?? 'active'}`,
+          `Entry ${Number.isFinite(sig.entryPrice) ? formatPriceSmart(sig.entryPrice) : 'Pending'} · SL ${formatPriceSmart(sig.stopLoss)} · TP1 ${Number.isFinite(sig.tp1) ? formatPriceSmart(sig.tp1) : 'Pending'}`,
+          sig.lifecycleReason ?? sig.planReason ?? sig.rule.summary,
         ],
       });
     } else setHoveredBoxInfo(null);
@@ -947,8 +969,10 @@ export function LiveCandlestickChart({
     const min = Math.min(autoRange.min, ...prices);
     const max = Math.max(autoRange.max, ...prices);
     const margin = (max - min) * 0.035;
+    const rawFloor = min - margin;
+    const safeFloor = min > 0 ? Math.max(min * 0.05, rawFloor) : rawFloor;
     setScaleLocked(false);
-    setManualRange({min:min - margin,max:max + margin});
+    setManualRange({ min: safeFloor, max: max + margin });
   }
   const readoutCandle = hoveredCandle?.candle ?? visibleCandles[visibleCandles.length - 1] ?? null;
 

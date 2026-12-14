@@ -11,11 +11,14 @@ import {
   assessStudyPlan,
   buildCrossTfOverlays,
   eligibleStudyPlanLines,
+  evaluateModel6Context,
   evaluateSignalLifecycle,
   isSignalCurrentLifecycleState,
   resolveSignalApprovalStatus,
   selectContextAreas,
   selectFreshStudyPlan,
+  sliceCandlesForReplay,
+  studyPlanContext,
 } from './signalsAndOverlays';
 
 test('rejects the observed 30m M3 wrong-side stop and its short mirror without R:R', () => {
@@ -921,5 +924,272 @@ test('Batch 1 §5: waiting-next-open -> active/blocked transition agrees across 
     m8LowRr.riskReward != null;
   assert.equal(wouldFireActionableToast, false);
 });
+
+test('Next-open continuity: gap before next open prevents fill on later bar and blocks once later closed bars arrive; Replay Next-Open preview reveals entry without filling prematurely', () => {
+  const step = 60_000;
+  const barAt = (idx: number, open: number, high: number, low: number, close: number, isClosed = true): LiveCandle => ({
+    openTime: idx * step,
+    closeTime: (idx + 1) * step - 1,
+    open,
+    high,
+    low,
+    close,
+    volume: 100,
+    trades: 5,
+    isClosed,
+  });
+
+  // Bars 0..8 form M8 trigger at idx 8 (P1=100), skipping idx 9! Next bar in feed is idx 10 (open=109).
+  const gappedSeries: LiveCandle[] = [
+    barAt(0, 107, 112, 104, 108),
+    barAt(1, 108, 112, 104, 108),
+    barAt(2, 108, 112, 104, 108),
+    barAt(3, 108, 112, 104, 108),
+    barAt(4, 108, 112, 104, 108),
+    barAt(5, 108, 112, 104, 108),
+    barAt(6, 108, 112, 104, 108),
+    barAt(7, 108, 112, 104, 108),
+    barAt(8, 107, 110, 97, 106), // sweeps P1=100, closes 106 > 100 (expected next open = 9 * step)
+    // MISSING idx 9!
+    barAt(10, 109, 130, 108, 128), // later closed bar must NOT act as next-open fill!
+  ];
+  const makePt = (pointKey: StructurePointMark['pointKey'], price: number, extremeIdx: number, confirmIdx: number): StructurePointMark => ({
+    id: 'gap-pt-' + pointKey,
+    scope: 'parent',
+    sourceTf: '1m',
+    direction: 'bullish',
+    sequenceId: 1,
+    pointKey,
+    label: pointKey,
+    price,
+    extremeTime: gappedSeries[extremeIdx].openTime,
+    extremeIdx,
+    confirmTime: gappedSeries[confirmIdx].closeTime + 1,
+    confirmIdx,
+    status: 'confirmed',
+    rule: { ruleId: 'L03', lecture: 'L03', summary: 'M8 test point', kind: 'teacher-rule' },
+    evidence: [],
+  });
+  const struct = {
+    ...evaluateTimeframeStructure([], '1m'),
+    points: [makePt('1', 100, 0, 1), makePt('2', 95, 1, 2), makePt('3', 125, 4, 5)],
+  };
+
+  const gappedSignals = evaluateSbtStudySignals({
+    primaryTf: '1m',
+    instrument: 'BTC',
+    candles: gappedSeries,
+    structuresByTf: { '1m': struct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  const m8Gapped = gappedSignals.find((s) => s.model === 'M8');
+  assert.ok(m8Gapped);
+  assert.equal(m8Gapped.time, 9 * step, 'Expected next-open timestamp must stay at missing interval idx 9, not idx 10');
+  assert.ok(Number.isNaN(m8Gapped.entryPrice), 'Missing interval must leave entryPrice NaN');
+  assert.equal(m8Gapped.lifecycleState, 'blocked', 'Missing next-open followed by later closed bar must resolve as blocked');
+  assert.match(m8Gapped.lifecycleReason ?? '', /missing interval/i);
+  assert.equal(selectFreshStudyPlan(gappedSignals, gappedSeries, gappedSeries[9].closeTime), undefined);
+
+  // Continuous series with Replay Next-Open Preview: at idx 8 close -> waiting-next-open; with allowFormingAtCutoff at idx 9 open -> active at bar 9 open!
+  const contiguousSeries: LiveCandle[] = [
+    ...gappedSeries.slice(0, 9),
+    barAt(9, 109, 114, 96, 112), // full bar 9 hits BOTH SL=97? low=96 <= 97 and TP=125 not hit -> when closed would stop!
+  ];
+  const atClose8 = sliceCandlesForReplay(contiguousSeries, contiguousSeries[8].closeTime, false);
+  const sigsAtClose8 = evaluateSbtStudySignals({
+    primaryTf: '1m',
+    instrument: 'BTC',
+    candles: atClose8,
+    structuresByTf: { '1m': struct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  const m8Wait = sigsAtClose8.find((s) => s.model === 'M8');
+  assert.equal(m8Wait?.lifecycleState, 'waiting-next-open');
+
+  const atPreviewOpen9 = sliceCandlesForReplay(contiguousSeries, contiguousSeries[8].closeTime + 1, true);
+  assert.equal(atPreviewOpen9.at(-1)?.isClosed, false);
+  assert.equal(atPreviewOpen9.at(-1)?.high, 109);
+  assert.equal(atPreviewOpen9.at(-1)?.low, 109);
+  const sigsPreview9 = evaluateSbtStudySignals({
+    primaryTf: '1m',
+    instrument: 'BTC',
+    candles: atPreviewOpen9,
+    structuresByTf: { '1m': struct },
+    settings: DEFAULT_LIVE_STUDY_SETTINGS,
+  });
+  const m8Preview = sigsPreview9.find((s) => s.model === 'M8');
+  assert.equal(m8Preview?.entryPrice, 109);
+  assert.equal(m8Preview?.lifecycleState, 'active', 'Open-only preview bar must reveal entry without triggering future wick SL=96');
+});
+
+test('evaluateModel6Context ignores local zones, studyPlanContext tracks cutoff & LTF invalidation, and renderChartMarks clears top-left Draw area', () => {
+  const baseStruct = evaluateTimeframeStructure([], '4h');
+  const localBox: StructureBoxZone = {
+    id: 'local-qml',
+    kind: 'QML',
+    scope: 'local',
+    sourceTf: '4h',
+    direction: 'bullish',
+    sourcePointLabel: 'A',
+    sourceCandleTime: 1000,
+    sourceCandleIdx: 0,
+    revealTime: 2000,
+    revealIdx: 1,
+    endTime: null,
+    endIdx: null,
+    top: 110,
+    bottom: 105,
+    status: 'active',
+    rule: { ruleId: 'L05', lecture: 'L05', summary: 'Local QML', kind: 'teacher-rule' },
+    evidence: [],
+  };
+  const m6 = evaluateModel6Context({
+    '4h': { ...baseStruct, parentDirection: 'bullish', boxes: [localBox] },
+  });
+  assert.equal(m6.keyQmlPrice, null, 'Model 6 HTF context must ignore local-scope boxes');
+
+  // studyPlanContext: missing/unavailable vs confirmation pending vs invalidated by opposing MSS
+  const triggerTime = 1_000_000;
+  const plan: StudyTradeSignal = {
+    id: 'ctx-plan',
+    model: 'M1',
+    modelTitle: 'Model 1',
+    direction: 'long',
+    timeframe: '1h',
+    htfContextTf: '4h',
+    time: triggerTime + 10_000,
+    candleIdx: 1,
+    triggerCandleTime: triggerTime,
+    triggerConfirmedAt: triggerTime + 10_000,
+    entryPrice: 100,
+    entryZone: [98, 102],
+    stopLoss: 95,
+    tp1: 120,
+    tp1Label: 'TP1',
+    tp2: NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: null,
+    planStatus: 'watch',
+    newsCaution: false,
+    rule: { ruleId: 'SBT-M1', lecture: 'L06', summary: '', kind: 'draft' },
+    evidence: [],
+    notes: '',
+  };
+  const m5Struct = evaluateTimeframeStructure([], '5m');
+  m5Struct.closedCandleCount = 10;
+  m5Struct.lastClosedTime = triggerTime + 60_000;
+  m5Struct.events = [
+    {
+      id: 'm5-handoff',
+      kind: 'HANDOFF',
+      scope: 'local',
+      sourceTf: '5m',
+      direction: 'bullish',
+      label: 'Handoff',
+      time: triggerTime + 20_000,
+      confirmationTime: triggerTime + 20_000,
+      price: 101,
+      candleIdx: 2,
+      rule: { ruleId: 'L05', lecture: 'L05', summary: 'handoff', kind: 'teacher-rule' },
+      evidence: [],
+    },
+    {
+      id: 'm5-opposing-mss',
+      kind: 'MSS',
+      scope: 'parent',
+      sourceTf: '5m',
+      direction: 'bearish',
+      label: 'MSS-',
+      time: triggerTime + 40_000,
+      confirmationTime: triggerTime + 40_000,
+      price: 97,
+      candleIdx: 4,
+      rule: { ruleId: 'L03', lecture: 'L03', summary: 'mss-', kind: 'teacher-rule' },
+      evidence: [],
+    },
+  ];
+  const atConfirm = studyPlanContext(plan, { '5m': m5Struct }, { cutoff: triggerTime + 25_000 });
+  assert.equal(atConfirm.confirmations.find((c) => c.tf === '5m')?.status, 'A–E handoff');
+  assert.equal(atConfirm.confirmations.find((c) => c.tf === '15m')?.status, 'not loaded');
+  const afterOpposing = studyPlanContext(plan, { '5m': m5Struct }, {
+    cutoff: triggerTime + 50_000,
+    capabilities: {
+      '15m': { timeframe: '15m', mode: 'unavailable', label: 'unavailable' },
+    },
+  });
+  assert.equal(afterOpposing.confirmations.find((c) => c.tf === '5m')?.status, 'confirmation pending');
+  assert.equal(afterOpposing.confirmations.find((c) => c.tf === '15m')?.status, 'unavailable');
+
+  // renderChartMarks top-left Draw reservation check: badge near (0, 0) must not overlap [0..80, 0..42]
+  const candles: LiveCandle[] = [
+    { openTime: 0, closeTime: 59_999, open: 100, high: 120, low: 95, close: 118, volume: 10, trades: 1, isClosed: true },
+    { openTime: 60_000, closeTime: 119_999, open: 118, high: 119, low: 98, close: 102, volume: 10, trades: 1, isClosed: true },
+  ];
+  const drawnRects: Array<{ x: number; y: number; w: number; h: number }> = [];
+  const mockCtx = new Proxy(
+    {},
+    {
+      get: (_, key) => {
+        if (key === 'measureText') return (t: string) => ({ width: t.length * 7 });
+        if (key === 'roundRect') return (x: number, y: number, w: number, h: number) => drawnRects.push({ x, y, w, h });
+        return () => undefined;
+      },
+      set: () => true,
+    },
+  ) as CanvasRenderingContext2D;
+  const boxTopLeft: StructureBoxZone = {
+    ...localBox,
+    scope: 'parent',
+    sourceTf: '4h',
+    kind: 'BRK',
+    sourceCandleTime: 0,
+    top: 120,
+    bottom: 112,
+    revealTime: 60_000,
+    revealIdx: 1,
+  };
+  const structBox = { ...evaluateTimeframeStructure([], '4h'), boxes: [boxTopLeft] };
+  renderChartMarks({
+    ctx: mockCtx,
+    width: 900,
+    height: 450,
+    slot: 60,
+    candleWidth: 16,
+    candles,
+    appearance: DEFAULT_APPEARANCE,
+    overlays: {
+      step2CheckMode: false,
+      showParent123: true,
+      showLocalAE: false,
+      showQmlBoxes: true,
+      showBreakerBoxes: true,
+      showHistoricalBoxes: false,
+      showBos: false,
+      showMss: false,
+      showSweepsAndFailedMss: false,
+      showMotherCandles: false,
+      showCrossTfOverlays: false,
+      crossTfSources: [],
+      showSignals: false,
+      showFibs: false,
+    },
+    timeframe: '4h',
+    structure: structBox,
+    imports: [],
+    signals: [],
+    importedPlans: [],
+    selectedId: null,
+    priceToY: (p) => 420 - ((p - 90) / 30) * 420,
+    timeToX: (t) => (t === 0 ? 15 : 75),
+    formatPrice: String,
+    drawCandles: () => {},
+    fontOffset: 0,
+  });
+  for (const r of drawnRects) {
+    const overlapsDrawButton = r.x < 80 && r.x + r.w > 0 && r.y < 42 && r.y + r.h > 0;
+    assert.equal(overlapsDrawButton, false, `Badge rect ${JSON.stringify(r)} overlapped Draw button region`);
+  }
+});
+
 
 

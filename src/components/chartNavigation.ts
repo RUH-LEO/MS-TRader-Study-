@@ -45,3 +45,29 @@ export function barAtOrBefore<T extends { openTime: number }>(candles: readonly 
   }
   return lo - 1;
 }
+
+export function computeAutoPriceRange(
+  visibleCandles: readonly { low: number; high: number; volume: number }[],
+): { min: number; max: number; maxVol: number } {
+  if (visibleCandles.length === 0) {
+    return { min: 0, max: 1, maxVol: 1 };
+  }
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let maxVol = 0;
+  for (const c of visibleCandles) {
+    if (c.low < min) min = c.low;
+    if (c.high > max) max = c.high;
+    if (c.volume > maxVol) maxVol = c.volume;
+  }
+  const span = Math.max(max - min, Math.abs(max) * 0.0005 || 1);
+  const rawMin = min - span * 0.14;
+  // Positive-price instruments must never pad into negative prices on wide-range charts (e.g., 1w).
+  const safeMin = min > 0 ? Math.max(min * 0.05, rawMin) : rawMin;
+  return {
+    min: safeMin,
+    max: max + span * 0.14,
+    maxVol: Math.max(maxVol, 1e-9),
+  };
+}
+

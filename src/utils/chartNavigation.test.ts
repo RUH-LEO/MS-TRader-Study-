@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barAtOrBefore, zoomPrice, zoomTime } from '../components/chartNavigation';
+import { barAtOrBefore, computeAutoPriceRange, zoomPrice, zoomTime } from '../components/chartNavigation';
 import { displayPointLabels } from '../components/chartMarkRenderer';
 import {
   applyTeachingLayout,
@@ -66,3 +66,15 @@ test('Time-sync maps anchor timestamps across HTF and LTF candle series cleanly'
   assert.equal(resolveSyncedCandleAnchor(m15Bars, null), null);
   assert.equal(resolveSyncedCandleAnchor([], 15_300_000), null);
 });
+
+test('computeAutoPriceRange keeps wide-range positive weekly candles strictly above zero', () => {
+  const weekly = [
+    { low: 3_120, high: 19_800, volume: 1000 },
+    { low: 15_400, high: 109_500, volume: 2500 },
+  ];
+  const range = computeAutoPriceRange(weekly);
+  assert.ok(range.min > 0, `Expected positive min on positive weekly candles, got ${range.min}`);
+  assert.ok(range.min < 3_120);
+  assert.ok(range.max > 109_500);
+});
+

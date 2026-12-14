@@ -169,7 +169,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     last = s.candles[s.candles.length - 1].closeTime;
   const check = overlays.step2CheckMode;
   const hits: ChartHit[] = [];
-  const occupied: Rect[] = [];
+  // Pre-reserve top-left Draw overlay control area so chart badges never paint beneath it.
+  const occupied: Rect[] = [{ x1: 0, y1: 0, x2: 80, y2: 42 }];
   const plane = (key: ChartLayer, tf: LiveTimeframe = s.timeframe) =>
     appearance.layers[key].visible && appearance.layers[key].sources.includes(tf);
   const enabledLayer = (key: ChartLayer) => {
@@ -217,6 +218,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       .filter(fib => fib.triggerTime <= last + 1 && (!fib.confirmedTime || fib.confirmedTime <= last + 1))
       .reduce<AutoFib | undefined>((latest, fib) => (!latest || fib.triggerTime > latest.triggerTime ? fib : latest), undefined);
   const currentFibs = currentFib ? [currentFib] : [];
+  if (
+    !check &&
+    overlays.showFibs &&
+    (!appearance.layers.fib.visible ||
+      !appearance.layers.fib.sources.includes(s.timeframe) ||
+      currentFibs.length === 0)
+  ) {
+    occupied.push({ x1: 0, y1: Math.max(0, height - 24), x2: Math.min(width, 360), y2: height });
+  }
   const drawQueue: { front: boolean; run: () => void }[] = [];
   const labels: Label[] = [];
   const queue = (key: ChartLayer, draw: () => void) =>
@@ -337,8 +347,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       ? [0]
       : l.id === 'scenario-caption'
         ? [0, -w * 0.35, -w * 0.7]
-        : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35];
-    const maxLanes = l.edge ? 36 : 14;
+        : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35, w * 2.1, -w * 2.1];
+    const maxLanes = l.edge ? 40 : 18;
     for (let lane = 0; lane < maxLanes && !rect; lane++) {
       const distance = (Math.floor(lane / 2) + 1) * (h + 3),
         sign = (lane % 2 === 0 ? -1 : 1) * (l.high === false ? -1 : 1);
@@ -428,6 +438,29 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   const sortedBoxes = [...(s.structure?.boxes ?? [])].sort(
     (a, b) => Number(a.status !== 'historical') - Number(b.status !== 'historical'),
   );
+  const latestRegimeStart = parentRegimeStart(s.structure, last + 1) ?? -Infinity;
+  const contextAreaIds = new Set((s.activeContextAreas ?? []).map((a) => a.id));
+  const activeBoxPool = sortedBoxes.filter(
+    (b) =>
+      b.status !== 'historical' &&
+      plane(b.kind === 'QML' ? 'qml' : 'breaker') &&
+      (b.kind === 'QML' ? overlays.showQmlBoxes : overlays.showBreakerBoxes) &&
+      b.sourceCandleTime <= last &&
+      (b.endTime === null || b.endTime >= first),
+  );
+  const focusedBoxIds = new Set<string>([
+    ...activeBoxPool
+      .filter(
+        (b) =>
+          b.id === s.selectedId ||
+          contextAreaIds.has(b.id) ||
+          b.revealTime >= latestRegimeStart,
+      )
+      .map((b) => b.id),
+    ...activeBoxPool.filter((b) => b.scope === 'parent' && b.kind === 'QML').slice(-2).map((b) => b.id),
+    ...activeBoxPool.filter((b) => b.scope === 'parent' && b.kind === 'BRK').slice(-2).map((b) => b.id),
+    ...activeBoxPool.filter((b) => b.scope === 'local').slice(-2).map((b) => b.id),
+  ]);
   const visibleHistoricalBoxes = sortedBoxes.filter(
     (b) =>
       b.status === 'historical' &&
@@ -454,6 +487,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       (!check && b.status === 'historical' && !overlays.showHistoricalBoxes)
     )
       continue;
+    if (!check && !overlays.showHistoricalBoxes && !focusedBoxIds.has(b.id)) continue;
     if (b.sourceCandleTime > last || (b.endTime !== null && b.endTime < first)) continue;
     const x1 = b.sourceCandleTime < first ? 0 : timeToX(b.sourceCandleTime);
     // Keep zone extended until its own approved retirement rule sets endTime/historical.
@@ -491,9 +525,21 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const recentHistFvgIds = new Set(
         fvgList.filter((f) => f.status === 'historical').slice(-2).map((f) => f.id),
       );
+      const visibleActiveFvgs = fvgList.filter(
+        (f) =>
+          f.status !== 'historical' &&
+          f.revealTime <= last + 1 &&
+          f.startTime <= last &&
+          (f.endTime === null || f.endTime >= first),
+      );
+      const focusedFvgIds = new Set<string>([
+        ...visibleActiveFvgs.filter((f) => f.id === s.selectedId || f.revealTime >= latestRegimeStart).map((f) => f.id),
+        ...visibleActiveFvgs.slice(-4).map((f) => f.id),
+      ]);
       for (const fvg of fvgList) {
         if (fvg.revealTime > last + 1) continue;
         if (fvg.status === 'historical' && !overlays.showHistoricalBoxes) continue;
+        if (!overlays.showHistoricalBoxes && !focusedFvgIds.has(fvg.id)) continue;
         if (fvg.startTime > last || (fvg.endTime !== null && fvg.endTime < first)) continue;
         const x1 = fvg.startTime < first ? 0 : timeToX(fvg.startTime);
         const endRaw =
@@ -563,6 +609,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     ...visibleMothers.filter((m) => m.status === 'unresolved').slice(-3).map((m) => m.id),
   ]);
   for (const mc of visibleMothers) {
+    if (!overlays.showHistoricalBoxes && !labelMotherIds.has(mc.id)) continue;
     const isRedMother = mc.direction === 'bullish';
     const farPrice = isRedMother ? mc.lowPrice : mc.highPrice;
     const tipPrice = isRedMother ? mc.highPrice : mc.lowPrice;
@@ -692,8 +739,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       });
     }
   }
-  for (const e of s.structure?.events ?? []) {
-    if (check || !visibleTime(e.time)) continue;
+  const visibleEvents = (s.structure?.events ?? []).filter((e) => !check && visibleTime(e.time));
+  const focusedEventIds = new Set<string>([
+    ...visibleEvents.filter((e) => e.id === s.selectedId || e.time >= latestRegimeStart).map((e) => e.id),
+    ...visibleEvents.slice(-6).map((e) => e.id),
+  ]);
+  for (const e of visibleEvents) {
     const key: ChartLayer =
       e.kind === 'BOS'
         ? 'bos'
@@ -726,17 +777,19 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         st.dash,
       ),
     );
-    addLabel({
-      id: e.id,
-      layer: key,
-      text: e.kind === 'CHoCH' && e.assumption
-        ? `${displayPointLabels([e.label])} (${e.assumption})`
-        : displayPointLabels([e.label]),
-      x,
-      y,
-      up: e.direction === 'bullish',
-      target: { kind: 'event', item: e },
-    });
+    if (overlays.showHistoricalBoxes || focusedEventIds.has(e.id)) {
+      addLabel({
+        id: e.id,
+        layer: key,
+        text: e.kind === 'CHoCH' && e.assumption
+          ? `${displayPointLabels([e.label])} (${e.assumption})`
+          : displayPointLabels([e.label]),
+        x,
+        y,
+        up: e.direction === 'bullish',
+        target: { kind: 'event', item: e },
+      });
+    }
   }
   const pts = (s.structure?.points ?? []).filter(
     (p) =>
@@ -782,7 +835,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     merged.set(group, g);
   }
   const pivots = [...merged.values()];
-  for (const { p, labels: names } of pivots)
+  const focusedPivotIds = new Set<string>([
+    ...pivots
+      .filter(({ p }) => p.id === s.selectedId || p.status === 'developing' || (p.confirmTime ?? p.extremeTime) >= latestRegimeStart)
+      .map(({ p }) => p.id),
+    ...pivots.filter(({ p }) => p.scope === 'parent').slice(-6).map(({ p }) => p.id),
+    ...pivots.filter(({ p }) => p.scope === 'local').slice(-6).map(({ p }) => p.id),
+  ]);
+  for (const { p, labels: names } of pivots) {
+    if (!check && !overlays.showHistoricalBoxes && !focusedPivotIds.has(p.id)) continue;
     addLabel({
       id: p.id,
       layer: p.scope,
@@ -795,6 +856,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       target: { kind: 'point', item: p },
       status: p.status,
     });
+  }
   if (!check && appearance.swingMode !== 'off') {
     for (const scope of ['parent', 'local'] as const) {
       const key = scope === 'parent' ? 'swingParent' : 'swingLocal';
@@ -1120,27 +1182,27 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         y:priceToY((area.top + area.bottom) / 2), target:{kind:'box',item:area},
         text:`[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope}`});
     }
-    if (s.contextScenario) {
-      const area = s.contextScenario;
-      const candle = s.candles.at(-1)!;
-      const x = timeToX(candle.openTime);
-      const zoneSpan = Math.max(Math.abs(area.top - area.bottom), Math.abs(candle.close) * 0.002);
-      const mid = (area.top + area.bottom) / 2;
-      const insideZone = candle.close >= area.bottom && candle.close <= area.top;
-      const touchTarget = insideZone
-        ? (area.direction === 'bullish' ? area.bottom + zoneSpan * 0.2 : area.top - zoneSpan * 0.2)
-        : mid;
-      const reactTarget = area.direction === 'bullish'
-        ? area.top + zoneSpan * 1.35
-        : area.bottom - zoneSpan * 1.35;
-      drawScenario(x, [
-        { bar: 0, price: candle.close },
-        { bar: 4, price: touchTarget },
-        { bar: 10, price: reactTarget },
-      ], 'Hypothetical Projection (visual-only · trigger pending)');
-    }
   }
-  if (s.projection && !check && overlays.showSignals) {
+  if (!check && s.contextScenario && !s.projection) {
+    const area = s.contextScenario;
+    const candle = s.candles.at(-1)!;
+    const x = timeToX(candle.openTime);
+    const zoneSpan = Math.max(Math.abs(area.top - area.bottom), Math.abs(candle.close) * 0.002);
+    const mid = (area.top + area.bottom) / 2;
+    const insideZone = candle.close >= area.bottom && candle.close <= area.top;
+    const touchTarget = insideZone
+      ? (area.direction === 'bullish' ? area.bottom + zoneSpan * 0.2 : area.top - zoneSpan * 0.2)
+      : mid;
+    const reactTarget = area.direction === 'bullish'
+      ? area.top + zoneSpan * 1.35
+      : area.bottom - zoneSpan * 1.35;
+    drawScenario(x, [
+      { bar: 0, price: candle.close },
+      { bar: 4, price: touchTarget },
+      { bar: 10, price: reactTarget },
+    ], 'Hypothetical Projection (visual-only · trigger pending)');
+  }
+  if (s.projection && !check) {
     const plan = s.projection;
     const candle = s.candles.at(-1)!;
     const x = timeToX(candle.openTime);

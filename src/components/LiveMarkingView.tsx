@@ -71,6 +71,7 @@ import {
   applyDisplayModeToOverlays,
   getCoreStructureOverlays,
   resolveInitialDisplayMode,
+  resolveSelectedMarkAtCutoff,
 } from '../utils/chartDisplayModes';
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
@@ -120,6 +121,7 @@ export interface LiveMarkingDockState {
   primaryStructure: TimeframeStructureResult | null;
   primarySignals: StudyTradeSignal[];
   freshPlan?: StudyTradeSignal;
+  signalsHiddenBySettings?: boolean;
   model6Context: Model6HtfContext;
   continuityByTf: Partial<Record<LiveTimeframe, SeriesContinuityReport>>;
   currentCapabilities: Record<LiveTimeframe, TimeframeCapability>;
@@ -154,6 +156,7 @@ export function LiveMarkingBottomDock({
     primaryStructure,
     primarySignals,
     freshPlan,
+    signalsHiddenBySettings,
     model6Context,
     continuityByTf,
     currentCapabilities,
@@ -255,6 +258,7 @@ export function LiveMarkingBottomDock({
             model6Context={model6Context}
             signals={primarySignals}
             currentPlan={freshPlan ?? null}
+            signalsHiddenBySettings={Boolean(signalsHiddenBySettings)}
             continuityReport={continuityByTf[selectedTimeframe] ?? null}
             selectedMarkId={getSelectedMarkId(selectedMark)}
             onSelectSignal={(sig) => setSelectedMark({ kind: 'signal', item: sig })}
@@ -449,6 +453,7 @@ export function LiveMarkingPanel({
   // Stage 7: Replay & Inspector state
   const replayActive = panel.replay.active;
   const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replayNextOpenPreview, setReplayNextOpenPreview] = useState(false);
   const replayCutoffMs = panel.replay.cutoff;
   const setReplayCutoffMs = (cutoff:number) => panel.setReplay({cutoff});
   useEffect(()=>{
@@ -556,28 +561,14 @@ export function LiveMarkingPanel({
   useEffect(() => {
     setSelectedMark(null);
     setReplayPlaying(false);
+    setReplayNextOpenPreview(false);
     setToasts([]);
     alertBaselineCoinTfRef.current = '';
     seenLiveAlertIdsRef.current = new Set();
   }, [selectedCoin, selectedTimeframe, panel.index]);
   useEffect(() => {
-    if (!replayActive || !selectedMark || !replayCutoffMs) return;
-    const itemTime =
-      selectedMark.kind === 'point'
-        ? (selectedMark.item.confirmTime ?? selectedMark.item.extremeTime)
-        : selectedMark.kind === 'box' || selectedMark.kind === 'doubleReturn'
-          ? (selectedMark.item.revealTime ?? selectedMark.item.sourceCandleTime)
-          : selectedMark.kind === 'fvg'
-            ? (selectedMark.item.revealTime ?? selectedMark.item.startTime)
-            : selectedMark.kind === 'event'
-            ? (selectedMark.item.confirmationTime ?? selectedMark.item.time)
-            : selectedMark.kind === 'mother'
-              ? (selectedMark.item.decisionCandleTime ?? selectedMark.item.openTime)
-              : (selectedMark.item.triggerConfirmedAt ?? selectedMark.item.time);
-    if (itemTime > replayCutoffMs + 1) {
-      setSelectedMark(null);
-    }
-  }, [replayActive, replayCutoffMs, selectedMark]);
+    if (!replayActive) setReplayNextOpenPreview(false);
+  }, [replayActive]);
   useEffect(()=>{ if(!replayActive || (panel.linkedReplay && !panel.selected)) setReplayPlaying(false); },[replayActive,panel.linkedReplay,panel.selected]);
 
   const updateSeriesCandles = useCallback(
@@ -933,6 +924,7 @@ export function LiveMarkingPanel({
 
   const toggleReplayMode = () => {
     setReplayPlaying(false);
+    setReplayNextOpenPreview(false);
     setToasts([]);
     alertBaselineCoinTfRef.current = '';
     if(replayActive) { panel.setReplay({active:false}); return; }
@@ -967,6 +959,8 @@ export function LiveMarkingPanel({
     return () => window.clearInterval(timer);
   }, [replayActive, replayPlaying, stepReplayBars]);
 
+  const replayEffectiveCutoff = replayActive && replayNextOpenPreview ? replayCutoffMs + 1 : replayCutoffMs;
+
   // Effective candles (sliced without lookahead when Replay Mode is active!)
   const effectiveCandlesByTf = useMemo(() => {
     const map: Partial<Record<LiveTimeframe, LiveCandle[]>> = {};
@@ -977,15 +971,16 @@ export function LiveMarkingPanel({
       const raw = candlesBySeriesKey[key];
       if (!raw || raw.length === 0) continue;
       map[tf] = replayActive
-        ? sliceCandlesForReplay(raw, replayCutoffMs, false)
+        ? sliceCandlesForReplay(raw, replayEffectiveCutoff, replayNextOpenPreview && tf === selectedTimeframe)
         : raw;
     }
     return map;
-  }, [candlesBySeriesKey, currentCapabilities, replayActive, replayCutoffMs, selectedCoin]);
+  }, [candlesBySeriesKey, currentCapabilities, replayActive, replayEffectiveCutoff, replayNextOpenPreview, selectedCoin, selectedTimeframe]);
 
+  const rawPrimarySeries = effectiveCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
   const effectivePrimaryCandles = useMemo(
-    () => (effectiveCandlesByTf[selectedTimeframe] ?? []).filter(candle => candle.isClosed),
-    [effectiveCandlesByTf, selectedTimeframe],
+    () => rawPrimarySeries.filter((candle) => candle.isClosed),
+    [rawPrimarySeries],
   );
 
   const continuityByTf = useMemo(() => {
@@ -1081,40 +1076,54 @@ export function LiveMarkingPanel({
   const primarySignals = signalsByTf[selectedTimeframe] ?? EMPTY_SIGNALS;
 
   const lastEffectiveCandle = effectivePrimaryCandles.at(-1);
+  const previewOrFormingBar = rawPrimarySeries.at(-1);
+  const hasContiguousOpenBar = Boolean(
+    previewOrFormingBar && !previewOrFormingBar.isClosed && !previewOrFormingBar.hasGap,
+  );
   const effectiveCutoff = lastEffectiveCandle
-    ? lastEffectiveCandle.isClosed
-      ? getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime)
-      : lastEffectiveCandle.openTime
+    ? hasContiguousOpenBar
+      ? previewOrFormingBar!.openTime
+      : getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime)
     : 0;
+  const signalsHiddenBySettings =
+    overlays.step2CheckMode ||
+    !overlays.showSignals ||
+    !appearance.layers.signals.visible ||
+    !appearance.layers.signals.sources.includes(selectedTimeframe);
   const freshPlan = useMemo(
     () =>
-      overlays.showSignals &&
-      !overlays.step2CheckMode &&
-      appearance.layers.signals.visible &&
-      appearance.layers.signals.sources.includes(selectedTimeframe)
-        ? selectFreshStudyPlan(
-            primarySignals,
-            effectivePrimaryCandles,
-            effectiveCutoff,
-            parentRegimeStart(primaryStructure, effectiveCutoff),
-            primaryStructure?.parentDirection,
-          )
-        : undefined,
+      selectFreshStudyPlan(
+        primarySignals,
+        rawPrimarySeries,
+        effectiveCutoff,
+        parentRegimeStart(primaryStructure, effectiveCutoff),
+        primaryStructure?.parentDirection,
+      ),
     [
-      appearance.layers.signals.sources,
-      appearance.layers.signals.visible,
       effectiveCutoff,
-      effectivePrimaryCandles,
-      overlays.showSignals,
-      overlays.step2CheckMode,
       primarySignals,
       primaryStructure,
-      selectedTimeframe,
+      rawPrimarySeries,
     ],
   );
 
+  const resolvedSelectedMark = useMemo(
+    () => resolveSelectedMarkAtCutoff(selectedMark, primaryStructure, primarySignals, freshPlan ?? null),
+    [freshPlan, primarySignals, primaryStructure, selectedMark],
+  );
+  useEffect(() => {
+    if (primaryStructure && selectedMark && !resolvedSelectedMark) {
+      setSelectedMark(null);
+    }
+  }, [primaryStructure, resolvedSelectedMark, selectedMark]);
+
   const contextAreas = selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff);
-  const planContext = freshPlan ? studyPlanContext(freshPlan, structuresByTf) : undefined;
+  const planContext = freshPlan
+    ? studyPlanContext(freshPlan, structuresByTf, {
+        cutoff: effectiveCutoff,
+        capabilities: currentCapabilities,
+      })
+    : undefined;
   const studyRatio = freshPlan
     ? assessStudyPlan(freshPlan.direction, freshPlan.entryPrice, freshPlan.stopLoss, freshPlan.tp1).ratio
     : null;
@@ -1288,11 +1297,12 @@ export function LiveMarkingPanel({
       selectedCoin,
       selectedTimeframe,
       setSelectedTimeframe: stableSetTimeframe,
-      selectedMark,
+      selectedMark: resolvedSelectedMark,
       setSelectedMark,
       primaryStructure,
       primarySignals,
       freshPlan,
+      signalsHiddenBySettings,
       model6Context,
       continuityByTf,
       currentCapabilities,
@@ -1312,10 +1322,11 @@ export function LiveMarkingPanel({
       selectedCoin,
       selectedTimeframe,
       stableSetTimeframe,
-      selectedMark,
+      resolvedSelectedMark,
       primaryStructure,
       primarySignals,
       freshPlan,
+      signalsHiddenBySettings,
       model6Context,
       continuityByTf,
       currentCapabilities,
@@ -1376,25 +1387,82 @@ export function LiveMarkingPanel({
             {cfg.label}
           </button>
         ))}
-        <button aria-pressed={!overlays.step2CheckMode && overlays.showFibs}
-          onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showFibs:previous.step2CheckMode || !previous.showFibs}))}>Auto Fib</button>
-        <button aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
-          onClick={()=>setOverlays(previous=>({...previous,step2CheckMode:false,showSignals:previous.step2CheckMode || !previous.showSignals}))}>Entry / SL / TP</button>
+        <button
+          aria-pressed={!overlays.step2CheckMode && overlays.showFibs}
+          onClick={() => {
+            const turningOn = overlays.step2CheckMode || !overlays.showFibs;
+            setOverlays((previous) => ({
+              ...previous,
+              step2CheckMode: false,
+              showFibs: turningOn,
+            }));
+            if (turningOn) {
+              setAppearance((prev) => ({
+                ...prev,
+                layers: {
+                  ...prev.layers,
+                  fib: {
+                    ...prev.layers.fib,
+                    visible: true,
+                    sources: prev.layers.fib.sources.includes(selectedTimeframe)
+                      ? prev.layers.fib.sources
+                      : [...prev.layers.fib.sources, selectedTimeframe],
+                  },
+                },
+              }));
+            }
+          }}
+        >
+          Auto Fib
+        </button>
+        <button
+          aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
+          onClick={() => {
+            const turningOn = overlays.step2CheckMode || !overlays.showSignals;
+            setOverlays((previous) => ({
+              ...previous,
+              step2CheckMode: false,
+              showSignals: turningOn,
+            }));
+            if (turningOn) {
+              setAppearance((prev) => ({
+                ...prev,
+                layers: {
+                  ...prev.layers,
+                  signals: {
+                    ...prev.layers.signals,
+                    visible: true,
+                    sources: prev.layers.signals.sources.includes(selectedTimeframe)
+                      ? prev.layers.signals.sources
+                      : [...prev.layers.signals.sources, selectedTimeframe],
+                  },
+                },
+              }));
+            }
+          }}
+        >
+          Entry / SL / TP
+        </button>
         <label title="Visual-only 10-bar hypothetical scenario (off by default · never fed into engine)"><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>Projection (10-bar visual-only)</label>
       </div>
-      {((!overlays.step2CheckMode && overlays.showSignals) || panel.multiChart) && (
+      {((!overlays.step2CheckMode && (overlays.showSignals || showProjection)) || panel.multiChart) && (
         <div
           className="desk-mode-status"
           title={
             !overlays.step2CheckMode && overlays.showSignals
               ? freshPlan
                 ? `${freshPlan.model} ${freshPlan.direction.toUpperCase()} · ${freshPlan.lifecycleReason ?? freshPlan.planReason}`
-                : `Waiting for a ${selectedTimeframe} model trigger.`
+                : `No eligible ${selectedTimeframe} model trigger at current cutoff.`
               : DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.description ?? ''
           }
         >
-          {!overlays.step2CheckMode && overlays.showSignals ? (
+          {!overlays.step2CheckMode && (overlays.showSignals || showProjection) ? (
             <>
+              {signalsHiddenBySettings && freshPlan && (
+                <span>
+                  Setup ready ({freshPlan.model} {freshPlan.direction.toUpperCase()}) · signal pins hidden by settings ·{' '}
+                </span>
+              )}
               {freshPlan ? (
                 <>
                   {freshPlan.lifecycleState === 'waiting-next-open'
@@ -1415,7 +1483,9 @@ export function LiveMarkingPanel({
                 </>
               ) : (
                 <>
-                  Waiting for a {selectedTimeframe} model trigger.{' '}
+                  {signalsHiddenBySettings
+                    ? `Signal overlays hidden by settings (${selectedTimeframe}) · `
+                    : `No eligible ${selectedTimeframe} setup at current cutoff · `}
                   {contextAreas
                     .map(
                       (area) =>
@@ -1939,11 +2009,20 @@ export function LiveMarkingPanel({
                 aria-label="Replay candle scrubber"
                 className="w-32 accent-teal sm:w-44"
               />
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-medium text-ink">
+                <input
+                  type="checkbox"
+                  checked={replayNextOpenPreview}
+                  onChange={(e) => setReplayNextOpenPreview(e.target.checked)}
+                />
+                <span>Next open</span>
+              </label>
               <button
                 type="button"
                 onClick={() => {
                   panel.setReplay({active:false});
                   setReplayPlaying(false);
+                  setReplayNextOpenPreview(false);
                 }}
                 className="inline-flex items-center gap-1 rounded border border-teal bg-surface px-2 py-1 text-[11px] font-semibold text-teal hover:bg-teal-soft"
               >
@@ -2198,13 +2277,13 @@ export function LiveMarkingPanel({
       {/* Main Interactive Candlestick & Structure Chart */}
       <LiveCandlestickChart
         quote={replayActive ? undefined : latestCandle?.close}
-        nextOpenTime={!replayActive && latestCandle && !latestCandle.isClosed ? latestCandle.openTime : undefined}
+        nextOpenTime={hasContiguousOpenBar ? previewOrFormingBar?.openTime : undefined}
         coinLabel={activeAsset?.displaySymbol ?? selectedCoin}
         appearance={appearance}
         importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>structuresByTf[tf]?.autoFibs ?? []) : []}
         importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>signalsByTf[tf] ?? []) : []}
         onEmptyDoubleClick={()=>void toggleFullscreen()}
-        showProjection={showProjection && overlays.showSignals && !overlays.step2CheckMode}
+        showProjection={showProjection && !overlays.step2CheckMode}
         compact={effectiveCompact} fitRequest={fitRequest} toolsRequest={toolsRequest}
         crosshairTime={panel.crosshairTime} onCrosshairTime={panel.onCrosshairTime}
         syncedAnchorTime={panel.syncedAnchorTime} onAnchorTimeChange={panel.onAnchorTimeChange}
@@ -2221,7 +2300,7 @@ export function LiveMarkingPanel({
         error={seriesError}
         settings={chartSettings}
         replayActive={replayActive}
-        selectedMarkId={getSelectedMarkId(selectedMark)}
+        selectedMarkId={getSelectedMarkId(resolvedSelectedMark)}
         effectiveCutoff={effectiveCutoff}
         currentPlan={freshPlan ?? null}
         activeContextAreas={contextAreas}

@@ -10,6 +10,7 @@ import type {
   StudySignalLifecycleState,
   StudyTradeSignal,
   TimeBasis,
+  TimeframeCapability,
   TimeframeStructureResult,
 } from '../types/liveMarking';
 
@@ -181,10 +182,10 @@ export function evaluateModel6Context(
         : { tf: '4h' as LiveTimeframe, res: h4 ?? h1 };
 
   const activeQml = driver.res?.boxes
-    .filter((b) => b.kind === 'QML' && b.status !== 'historical')
+    .filter((b) => b.scope === 'parent' && b.kind === 'QML' && b.status !== 'historical')
     .slice(-1)[0];
   const activeBrk = driver.res?.boxes
-    .filter((b) => b.kind === 'BRK' && b.status !== 'historical')
+    .filter((b) => b.scope === 'parent' && b.kind === 'BRK' && b.status !== 'historical')
     .slice(-1)[0];
 
   const dir = driver.res?.parentDirection ?? 'neutral';
@@ -312,12 +313,27 @@ export function evaluateSignalLifecycle(
 ): SignalLifecycleEvaluation {
   const isNextOpen = signal.entryTiming === 'next-open';
   const entryBarOpened = candles.some(
-    (c) => c.openTime === signal.time && c.openTime <= cutoff && !(c.isPartial && c.hasGap),
+    (c) =>
+      c.openTime === signal.time &&
+      c.openTime <= cutoff &&
+      !c.hasGap &&
+      !(c.isClosed && c.isPartial),
+  );
+  const hasLaterClosedBar = candles.some(
+    (c) => c.isClosed && !c.isPartial && c.openTime > signal.time && c.closeTime <= cutoff,
   );
   const long = signal.direction === 'long';
 
   // Trigger closed, awaiting the next bar's actual open (never invent a fill price)
   if (isNextOpen && (!Number.isFinite(signal.entryPrice) || !entryBarOpened)) {
+    if (hasLaterClosedBar) {
+      return {
+        state: 'blocked',
+        reason: 'Blocked · missing interval at next open (no fill)',
+        resolvedAt: signal.time,
+        resolvedCandleTime: signal.time,
+      };
+    }
     return {
       state: 'waiting-next-open',
       reason: 'Waiting Next Open · next candle open pending (no fill price yet)',
@@ -525,24 +541,68 @@ export function parentRegimeStart(structure: TimeframeStructureResult | null | u
       ? Math.max(latest ?? -Infinity, event.time) : latest, undefined);
 }
 
-export function studyPlanContext(plan: StudyTradeSignal, structures: Partial<Record<LiveTimeframe, TimeframeStructureResult>>) {
-  const cutoff = plan.triggerConfirmedAt ?? plan.time;
+export function studyPlanContext(
+  plan: StudyTradeSignal,
+  structures: Partial<Record<LiveTimeframe, TimeframeStructureResult>>,
+  options?: {
+    cutoff?: number;
+    capabilities?: Partial<Record<LiveTimeframe, TimeframeCapability>>;
+  },
+) {
+  const cutoff = options?.cutoff ?? (plan.triggerConfirmedAt ?? plan.time);
+  const capabilities = options?.capabilities;
   const direction = plan.direction === 'long' ? 'bullish' : 'bearish';
-  const bias = (tf: LiveTimeframe) => structures[tf]?.points
-    .filter(point => point.scope === 'parent' && point.pointKey === '2' && point.confirmTime != null && point.confirmTime <= cutoff)
-    .reduce<TimeframeStructureResult['points'][number] | undefined>((latest, point) =>
-      !latest || point.confirmTime! > latest.confirmTime! ? point : latest, undefined)?.direction;
-  const matching = (tf: '5m' | '15m') => {
+  const bias = (tf: LiveTimeframe) => {
+    if (capabilities?.[tf]?.mode === 'unavailable') return 'unavailable';
     const structure = structures[tf];
-    if (!structure) return 'data pending';
+    if (!structure) return 'not loaded';
+    return (
+      structure.points
+        .filter(
+          (point) =>
+            point.scope === 'parent' &&
+            point.pointKey === '2' &&
+            point.confirmTime != null &&
+            point.confirmTime <= cutoff,
+        )
+        .reduce<TimeframeStructureResult['points'][number] | undefined>(
+          (latest, point) => (!latest || point.confirmTime! > latest.confirmTime! ? point : latest),
+          undefined,
+        )?.direction ?? 'pending'
+    );
+  };
+  const matching = (tf: '5m' | '15m') => {
+    if (capabilities?.[tf]?.mode === 'unavailable') return 'unavailable';
+    const structure = structures[tf];
+    if (!structure || structure.closedCandleCount === 0) return 'not loaded';
     const cutoffStart = plan.triggerCandleTime ?? plan.time;
-    const event = structure.events.filter(event => event.time >= cutoffStart && (event.confirmationTime ?? event.time) <= cutoff &&
-      event.direction === direction && (event.kind === 'HANDOFF' || event.kind === 'MSS')).at(-1);
-    return event ? (event.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS') : 'confirmation pending';
+    if (structure.lastClosedTime != null && structure.lastClosedTime < cutoffStart) {
+      return 'data pending';
+    }
+    const aligned = structure.events
+      .filter(
+        (event) =>
+          event.time >= cutoffStart &&
+          (event.confirmationTime ?? event.time) <= cutoff &&
+          event.direction === direction &&
+          (event.kind === 'HANDOFF' || event.kind === 'MSS'),
+      )
+      .at(-1);
+    if (!aligned) return 'confirmation pending';
+    const alignedTime = aligned.confirmationTime ?? aligned.time;
+    const invalidatedByOpposingMss = structure.events.some(
+      (event) =>
+        event.kind === 'MSS' &&
+        event.direction !== direction &&
+        (event.confirmationTime ?? event.time) > alignedTime &&
+        (event.confirmationTime ?? event.time) <= cutoff,
+    );
+    if (invalidatedByOpposingMss) return 'confirmation pending';
+    return aligned.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS';
   };
   return {
-    biases: (['1w','1d','4h','1h'] as const).map(tf => ({tf, direction:bias(tf) ?? 'pending'})),
-    confirmations: (['5m','15m'] as const).map(tf => ({tf, status:matching(tf)})),
+    biases: (['1w', '1d', '4h', '1h'] as const).map((tf) => ({ tf, direction: bias(tf) })),
+    confirmations: (['5m', '15m'] as const).map((tf) => ({ tf, status: matching(tf) })),
   };
 }
 
@@ -604,6 +664,15 @@ export function evaluateSbtStudySignals(params: {
   const seriesCutoff = lastSeriesBar.isClosed ? lastSeriesBar.closeTime : lastSeriesBar.openTime;
   const signals: StudyTradeSignal[] = [];
 
+  const isContiguousNextBar = (
+    triggerBar: LiveCandle,
+    candidate: LiveCandle | undefined,
+  ): candidate is LiveCandle => {
+    if (!candidate || candidate.hasGap) return false;
+    if (candidate.isClosed && candidate.isPartial) return false;
+    return candidate.openTime === triggerBar.closeTime + 1;
+  };
+
   const add = (
     model: StudyTradeSignal['model'], title: string, direction: 'long' | 'short',
     sourceId: string, trigger: number, entryIdx: number, entry: number, area: PriceArea,
@@ -612,14 +681,15 @@ export function evaluateSbtStudySignals(params: {
   ) => {
     const triggerBar = candles[trigger];
     if (!triggerBar?.isClosed || triggerBar.isPartial) return;
-    const rawNextBar = candles[entryIdx];
-    const bar =
-      rawNextBar && !(rawNextBar.isPartial && rawNextBar.hasGap)
+    const nextOpen = forcedTiming ? forcedTiming === 'next-open' : entryIdx > trigger;
+    const rawNextBar = nextOpen ? candles[entryIdx] : triggerBar;
+    const bar = nextOpen
+      ? isContiguousNextBar(triggerBar, rawNextBar)
         ? rawNextBar
-        : undefined;
+        : undefined
+      : rawNextBar;
     const barOpenTime = bar?.openTime ?? (triggerBar.closeTime + 1);
     const confirmationTime = triggerBar.closeTime + 1;
-    const nextOpen = forcedTiming ? forcedTiming === 'next-open' : entryIdx > trigger;
     const resolvedEntry = bar ? entry : NaN;
     const referencePriceForH4 = Number.isFinite(resolvedEntry) ? resolvedEntry : triggerBar.close;
 
@@ -821,7 +891,7 @@ export function evaluateSbtStudySignals(params: {
       }
       if (box.kind !== 'QML') continue;
       const rawNext = candles[i + 1];
-      const next = rawNext && !(rawNext.isPartial && rawNext.hasGap) ? rawNext : undefined;
+      const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
       const nextEntry = next ? next.open : NaN;
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
@@ -859,8 +929,8 @@ export function evaluateSbtStudySignals(params: {
     if (!source) continue;
     let touched = false;
     for (let i = Math.max(1,formation.confirmIdx+1); i < candles.length && i < opposingMssIdx; i++) {
-      const prev = candles[i-1], c = candles[i], rawNext = candles[i+1];
-      const next = rawNext && !(rawNext.isPartial && rawNext.hasGap) ? rawNext : undefined;
+      const prev = candles[i - 1], c = candles[i], rawNext = candles[i + 1];
+      const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
       if (!c.isClosed) break;
       const wick = isLong ? c.low < level : c.high > level;
       const beyond = (price:number) => isLong ? price < level : price > level;

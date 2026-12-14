@@ -318,6 +318,7 @@ export interface TimeframeStructureResult {
   timeframe: LiveTimeframe;
   candleCount: number;
   closedCandleCount: number;
+  lastClosedTime?: number | null;
   parentDirection: StructureDirection | 'neutral';
   activeParentP1: number | null;
   activeParentP2: number | null;

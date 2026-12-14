@@ -4,6 +4,8 @@ import type {
   LiveOverlayVisibility,
   LiveStudySettings,
   LiveTimeframe,
+  StudyTradeSignal,
+  TimeframeStructureResult,
   WhyMarkTarget,
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
@@ -502,3 +504,51 @@ export function classifyMarkForInspector(
     incompleteConditions,
   };
 }
+
+/**
+ * Resolves the currently selected inspector target by deterministic ID against the structure & signals
+ * computed at the active chart/replay cutoff, returning null if not yet confirmed or revealed.
+ */
+export function resolveSelectedMarkAtCutoff(
+  selectedMark: WhyMarkTarget | null,
+  structure: TimeframeStructureResult | null | undefined,
+  signals: readonly StudyTradeSignal[],
+  currentPlan?: StudyTradeSignal | null,
+): WhyMarkTarget | null {
+  if (!selectedMark) return null;
+  const id = selectedMark.item.id;
+  switch (selectedMark.kind) {
+    case 'point': {
+      const item = structure?.points.find((p) => p.id === id);
+      return item ? { kind: 'point', item } : null;
+    }
+    case 'box': {
+      const item = structure?.boxes.find((b) => b.id === id);
+      return item ? { kind: 'box', item } : null;
+    }
+    case 'doubleReturn': {
+      const item = structure?.courseDoubleReturns?.find((d) => d.id === id);
+      return item ? { kind: 'doubleReturn', item } : null;
+    }
+    case 'fvg': {
+      const item = structure?.fvgs?.find((f) => f.id === id);
+      return item ? { kind: 'fvg', item } : null;
+    }
+    case 'event': {
+      const item = structure?.events.find((e) => e.id === id);
+      return item ? { kind: 'event', item } : null;
+    }
+    case 'mother': {
+      const item = structure?.motherCandles?.find((m) => m.id === id);
+      return item ? { kind: 'mother', item } : null;
+    }
+    case 'signal': {
+      if (currentPlan && currentPlan.id === id) {
+        return { kind: 'signal', item: currentPlan };
+      }
+      const item = signals.find((s) => s.id === id);
+      return item ? { kind: 'signal', item } : null;
+    }
+  }
+}
+

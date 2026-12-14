@@ -9,6 +9,7 @@ import {
   DISPLAY_MODE_CONFIGS,
   getCoreStructureOverlays,
   resolveInitialDisplayMode,
+  resolveSelectedMarkAtCutoff,
 } from './chartDisplayModes';
 import { evaluateSbtStudySignals } from './signalsAndOverlays';
 import { DEFAULT_LIVE_STUDY_SETTINGS, evaluateTimeframeStructure } from './structureEngine';
@@ -279,3 +280,59 @@ test('Hypothetical projection bars remain strictly isolated from structureEngine
   assert.deepEqual(structBefore.counts, structAfter.counts);
   assert.deepEqual(sigBefore, sigAfter);
 });
+
+test('resolveSelectedMarkAtCutoff tracks live/replay status transitions without stale future fields', () => {
+  const mk = (idx: number, open: number, high: number, low: number, close: number): LiveCandle => ({
+    openTime: 1_700_000_000_000 + idx * 900_000,
+    closeTime: 1_700_000_899_999 + idx * 900_000,
+    open,
+    high,
+    low,
+    close,
+    volume: 100,
+    trades: 5,
+    isClosed: true,
+  });
+  // Form bullish P1=105, P2=95, P3=112, then touch QML (105..100?) wait: let's build bearish P1->P2->P3 or bullish QML:
+  const bars = [
+    mk(0, 96, 105, 95.5, 104), // P1 high=105
+    mk(1, 104, 104.2, 98, 99),
+    mk(2, 99, 99.5, 95, 96), // confirms P1=105
+    mk(3, 96, 108, 95.8, 107), // locks P2=95 & breaks P1=105 (bullish QML? No, P1 is high -> BRK at P2)
+    mk(4, 107, 112, 106.5, 111.5),
+    mk(5, 111.5, 111.8, 105.8, 106), // confirms P3=112
+    mk(6, 106, 107, 96.5, 101), // touches P2 BRK (95..96) -> no touch yet
+    mk(7, 101, 102, 95.6, 98), // touches P2 BRK -> tested!
+    mk(8, 98, 99, 93, 94), // closes strictly below P2 BRK -> historical/retired!
+  ];
+  const atReveal = evaluateTimeframeStructure(bars.slice(0, 6), '15m', DEFAULT_LIVE_STUDY_SETTINGS);
+  const atTouch = evaluateTimeframeStructure(bars.slice(0, 8), '15m', DEFAULT_LIVE_STUDY_SETTINGS);
+  const atRetire = evaluateTimeframeStructure(bars, '15m', DEFAULT_LIVE_STUDY_SETTINGS);
+
+  const brkAtRetire = atRetire.boxes.find((b) => b.kind === 'BRK' && b.scope === 'parent');
+  assert.ok(brkAtRetire);
+  assert.equal(brkAtRetire.status, 'historical');
+  assert.ok(brkAtRetire.invalidatedAt != null);
+
+  // Scrubbing backward to touch cutoff MUST replace retired snapshot with tested snapshot (no future invalidatedAt)
+  const syncedTouch = resolveSelectedMarkAtCutoff({ kind: 'box', item: brkAtRetire }, atTouch, []);
+  assert.equal(syncedTouch?.kind, 'box');
+  if (syncedTouch?.kind === 'box') {
+    assert.equal(syncedTouch.item.status, 'tested');
+    assert.equal(syncedTouch.item.invalidatedAt, undefined);
+    assert.ok(syncedTouch.item.touchedAt != null);
+  }
+
+  // Scrubbing backward before touch MUST revert to active with no touchedAt
+  const syncedReveal = resolveSelectedMarkAtCutoff({ kind: 'box', item: brkAtRetire }, atReveal, []);
+  assert.equal(syncedReveal?.kind, 'box');
+  if (syncedReveal?.kind === 'box') {
+    assert.equal(syncedReveal.item.status, 'active');
+    assert.equal(syncedReveal.item.touchedAt, undefined);
+  }
+
+  // Scrubbing before creation clears selection to null
+  const beforeReveal = evaluateTimeframeStructure(bars.slice(0, 2), '15m', DEFAULT_LIVE_STUDY_SETTINGS);
+  assert.equal(resolveSelectedMarkAtCutoff({ kind: 'box', item: brkAtRetire }, beforeReveal, []), null);
+});
+

@@ -484,6 +484,7 @@ export interface StudySignalsPanelProps {
   model6Context: Model6HtfContext;
   signals: StudyTradeSignal[];
   currentPlan?: StudyTradeSignal | null;
+  signalsHiddenBySettings?: boolean;
   continuityReport?: SeriesContinuityReport | null;
   selectedMarkId: string | null;
   onSelectSignal: (signal: StudyTradeSignal) => void;
@@ -494,6 +495,7 @@ export function StudySignalsPanel({
   model6Context,
   signals,
   currentPlan,
+  signalsHiddenBySettings = false,
   continuityReport,
   selectedMarkId,
   onSelectSignal,
@@ -544,9 +546,15 @@ export function StudySignalsPanel({
         </div>
       )}
 
+      {signalsHiddenBySettings && (
+        <div className="rounded-md border border-ivory-line bg-ivory px-3 py-1.5 font-mono text-[11px] text-ink-muted">
+          Signal pins &amp; Entry/SL/TP chart lines are currently hidden by display settings ({primaryTf}) — study plans below remain computed.
+        </div>
+      )}
+
       {recentSignals.length === 0 ? (
         <div className="rounded-md border border-dashed border-ivory-line px-3 py-5 text-center text-xs text-ink-muted">
-          No active M1–M5, M7, or M8 study setups confirmed on closed {primaryTf} candles yet.
+          No eligible M1–M5, M7, or M8 study setups confirmed on closed {primaryTf} candles yet.
           Forming candles never trigger study signals.
         </div>
       ) : (
