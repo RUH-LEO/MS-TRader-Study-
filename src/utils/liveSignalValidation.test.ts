@@ -1043,6 +1043,13 @@ test('Next-open continuity: gap before next open prevents fill on later bar and 
   assert.ok(manualLow.isCurrent);
   assert.equal(manualLow.rows[2].ratio?.toFixed(2),'1.38');
   assert.equal(manualLow.rows[3].ratio?.toFixed(2),'2.00');
+  const half = {...studyLow,id:'half',tp1:114};
+  const below = {...studyLow,id:'below',tp1:113.999};
+  const shortHalf = {...studyLow,id:'short-half',direction:'short' as const,stopLoss:119,tp1:104,tp2:99};
+  const shortBelow = {...shortHalf,id:'short-below',tp1:104.001};
+  assert.deepEqual(manualStudyCandidates([half,below,shortHalf,shortBelow],atPreviewOpen9,'1m',knownAt)
+    .map(candidate => candidate.signal.id), ['half','short-half']);
+  assert.deepEqual(manualStudyCandidates([half],atPreviewOpen9,'1d',knownAt), [], 'No cross-timeframe ladder fabrication');
   const future = {...studyLow,id:'future',time:knownAt+60000,triggerConfirmedAt:knownAt+60000};
   assert.deepEqual(manualStudyCandidates([future],atPreviewOpen9,'1m',knownAt),[]);
   assert.equal(m8Preview?.lifecycleState, 'active', 'Open-only preview bar must reveal entry without triggering future wick SL=96');

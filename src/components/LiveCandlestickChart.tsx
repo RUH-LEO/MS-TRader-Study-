@@ -336,7 +336,8 @@ export function LiveCandlestickChart({
       ? null
       : { firstOpen: firstViewOpen, lastClose: lastViewClose, atLatest });
   }, [atLatest, firstViewOpen, lastViewClose, timeframe, coinLabel, onOverlayViewportChange]);
-  const projection = showProjection && endIdx === total && canonicalCurrentPlan && Number.isFinite(canonicalCurrentPlan.tp1) ? canonicalCurrentPlan : undefined;
+  const projection = showProjection && endIdx === total && canonicalCurrentPlan &&
+    eligibleStudyPlanLines(canonicalCurrentPlan).some(level => level.key === 'tp1') ? canonicalCurrentPlan : undefined;
   const resolvedContextAreas = useMemo(
     () => activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0),
     [activeContextAreas, candles, resolvedCutoff, structure],
@@ -1003,11 +1004,12 @@ export function LiveCandlestickChart({
       ?? (canonicalCurrentPlan === undefined
         ? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection)
         : (canonicalCurrentPlan ?? undefined));
+    const fitPlans = [plan, manualReviewPlan].filter((candidate): candidate is StudyTradeSignal => candidate != null);
     const fib = appearance.layers.fib.visible && appearance.layers.fib.sources.includes(timeframe) ? selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
       (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), (visibleCandles.at(-1)?.closeTime ?? cutoff) + 1) : undefined;
     const prices = [
-      ...(overlays.showSignals && plan ? eligibleStudyPlanLines(plan).filter(level => appearance.layers[level.key].visible &&
-        appearance.layers[level.key].sources.includes(timeframe)).map(level => level.price) : []),
+      ...(overlays.showSignals ? fitPlans.flatMap(item => eligibleStudyPlanLines(item).filter(level => appearance.layers[level.key].visible &&
+        appearance.layers[level.key].sources.includes(timeframe)).map(level => level.price)) : []),
       ...(contextScenario ? [contextScenario.bottom, contextScenario.top] : []),
       ...(overlays.showFibs && fib ? [...fib.levels, ...fib.anchors].map(level => level.price) : []),
     ];

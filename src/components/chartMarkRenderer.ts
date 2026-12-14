@@ -1186,6 +1186,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       recent.reduce((sum, c) => sum + (c.high - c.low), 0) / Math.max(1, recent.length),
     );
     const bars = buildHypotheticalScenarioBars(waypoints, avgBarSpan);
+    if (!bars.length) return;
     queue('signals', () => {
       const candleW = Math.max(3, s.candleWidth * 0.68);
       for (const bar of bars) {
@@ -1220,6 +1221,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ctx.setLineDash([2, 2]);
         ctx.strokeRect(center - candleW / 2, bodyTop, candleW, bodyH);
         ctx.restore();
+      }
+      // Lead the eye from the actual close through the very same hypothetical closes.
+      line(x + s.slot / 2, 0, x + s.slot / 2, height, color, 0.8, 'dotted');
+      let prev = waypoints[0];
+      for (const bar of bars) {
+        line(x + prev.bar * s.slot, priceToY(prev.price), x + bar.bar * s.slot, priceToY(bar.close), color, 0.8, 'dotted');
+        prev = {bar:bar.bar, price:bar.close};
       }
       if (stop != null && Number.isFinite(stop)) {
         line(x, priceToY(stop), x + 10 * s.slot, priceToY(stop), appearance.layers.sl.color, 1, 'dashed');
@@ -1287,7 +1295,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (entryAhead) points.push({bar:3,price:plan.entryPrice});
     points.push({bar:Number.isFinite(plan.tp2) ? 7 : 10,price:plan.tp1});
     if (Number.isFinite(plan.tp2)) points.push({bar:10,price:target});
-    if (Number.isFinite(target)) drawScenario(x, points, 'Hypothetical Projection (visual-only · 10 bars)', plan.stopLoss);
+    if (Number.isFinite(target)) drawScenario(x, points, 'Scenario · 10 bars', plan.stopLoss);
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();

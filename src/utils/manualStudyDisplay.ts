@@ -4,6 +4,18 @@ import { assessStudyPlan, evaluateSignalLifecycle, isSignalCurrentLifecycleState
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
 
+export const MS_STUDY_MIN_TP1_R = 0.5;
+
+/** Presentation only: keep unknown next-open/targets as pending, with no fabricated R. */
+export function passesManualStudyFloor(signal: StudyTradeSignal): boolean {
+  if (signal.lifecycleState === 'waiting-next-open') return true;
+  const entry = price(signal.entryPrice), sl = price(signal.stopLoss), tp1 = price(signal.tp1);
+  if (entry == null || sl == null || tp1 == null) return true;
+  const direction = signal.direction === 'long' ? 1 : -1;
+  const risk = direction * (entry - sl), reward = direction * (tp1 - entry);
+  return risk > 0 && reward > 0 && reward / risk >= MS_STUDY_MIN_TP1_R - 1e-10;
+}
+
 export function manualStudyCandidates(
   signals: readonly StudyTradeSignal[], candles: readonly LiveCandle[], timeframe: LiveTimeframe, cutoff: number,
 ) {
@@ -36,7 +48,7 @@ export function manualStudyCandidates(
       resolvedAt:lifecycle.resolvedAt,resolvedCandleTime:lifecycle.resolvedCandleTime,ambiguousOrderReason:lifecycle.ambiguousOrderReason};
     return {signal:observed,isCurrent,rows,geometry};
   });
-  return candidates.sort((a,b) => Number(b.isCurrent)-Number(a.isCurrent) ||
+  return candidates.filter(candidate => passesManualStudyFloor(candidate.signal)).sort((a,b) => Number(b.isCurrent)-Number(a.isCurrent) ||
     (b.signal.triggerConfirmedAt ?? b.signal.time) - (a.signal.triggerConfirmedAt ?? a.signal.time));
 }
 

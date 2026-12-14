@@ -58,8 +58,6 @@ import {
   isSignalCurrentLifecycleState,
   resolveSignalApprovalStatus,
   sliceCandlesForReplay,
-  eligibleStudyPlanLines,
-  assessStudyPlan,
   parentRegimeStart,
   selectFreshStudyPlan,
   selectContextAreas,
@@ -1084,10 +1082,15 @@ export function LiveMarkingPanel({
     !(['entry', 'sl', 'tp1', 'tp2'] as const).some(
       (k) => appearance.layers[k].visible && appearance.layers[k].sources.includes(selectedTimeframe),
     );
+  const chartStudySignals = useMemo(() => {
+    const ids = new Set(manualStudyCandidates(primarySignals, rawPrimarySeries, selectedTimeframe, effectiveCutoff)
+      .map(candidate => candidate.signal.id));
+    return primarySignals.filter(signal => ids.has(signal.id));
+  }, [primarySignals, rawPrimarySeries, selectedTimeframe, effectiveCutoff]);
   const freshPlan = useMemo(
     () =>
       selectFreshStudyPlan(
-        primarySignals,
+        chartStudySignals,
         rawPrimarySeries,
         effectiveCutoff,
         parentRegimeStart(primaryStructure, effectiveCutoff),
@@ -1095,7 +1098,7 @@ export function LiveMarkingPanel({
       ),
     [
       effectiveCutoff,
-      primarySignals,
+      chartStudySignals,
       primaryStructure,
       rawPrimarySeries,
     ],
@@ -1113,6 +1116,7 @@ export function LiveMarkingPanel({
     [overlays.showSignals,overlays.step2CheckMode,primarySignals,rawPrimarySeries,selectedTimeframe,effectiveCutoff]);
   const manualReview = (manualChoice?.scope === viewportSeries
     ? manualCandidates.find(candidate=>candidate.signal.id === manualChoice.id) : null)
+    ?? manualCandidates.find(candidate=>candidate.isCurrent && candidate.rows[2].ratio != null)
     ?? manualCandidates.find(candidate=>candidate.isCurrent) ?? null;
   const manualDirection = manualReview ? (manualReview.signal.direction === 'long' ? 'bullish' : 'bearish')
     : primaryStructure?.parentDirection;
@@ -1170,10 +1174,6 @@ export function LiveMarkingPanel({
     }
   }, [primaryStructure, resolvedSelectedMark, selectedMark]);
 
-  const enabledPlanLines = freshPlan && effectiveOverlayStates.entrySlTp.status === 'enabled'
-    ? eligibleStudyPlanLines(freshPlan).filter(({ key }) =>
-        appearance.layers[key].visible && appearance.layers[key].sources.includes(selectedTimeframe))
-    : [];
   const contextAreas = selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff);
   const visibleContextScenario = selectContextScenario({
     showProjection,
@@ -1184,15 +1184,7 @@ export function LiveMarkingPanel({
     parentDirection: primaryStructure?.parentDirection,
     lastPrice: effectivePrimaryCandles.at(-1)?.close,
   });
-  const planContext = freshPlan
-    ? studyPlanContext(freshPlan, structuresByTf, {
-        cutoff: effectiveCutoff,
-        capabilities: currentCapabilities,
-      })
-    : undefined;
-  const studyRatio = freshPlan
-    ? assessStudyPlan(freshPlan.direction, freshPlan.entryPrice, freshPlan.stopLoss, freshPlan.tp1).ratio
-    : null;
+
 
   // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events (suppressed in Step 2 check mode)
   useEffect(() => {
@@ -1553,48 +1545,8 @@ export function LiveMarkingPanel({
                   Entry/SL/TP ({selectedTimeframe}): <strong className="text-ink">{effectiveOverlayStates.entrySlTp.label}</strong> ·{' '}
                 </span>
               )}
-              {freshPlan ? (
-                <>
-                  {freshPlan.lifecycleState === 'waiting-next-open'
-                    ? 'Waiting Next Open'
-                    : freshPlan.planStatus === 'watch'
-                      ? 'Current · Watch'
-                      : 'Current · Active'}
-                  {visibleContextScenario && ' · Zone scenario only · no entry'}
-                  {' · '}
-                  {resolveSignalApprovalStatus(freshPlan) === 'provisional' ? 'Provisional' : resolveSignalApprovalStatus(freshPlan)}
-                  {' · '}
-                  {freshPlan.model} {freshPlan.direction.toUpperCase()} · {(freshPlan.lifecycleReason ?? freshPlan.planReason ?? '').replace(/^Provisional\s*·\s*/i, '')}
-                  {!Number.isFinite(freshPlan.tp2) && ' · TP2 pending'}
-                  {studyRatio != null && ` · Study R:R 1:${studyRatio}`}
-                  {enabledPlanLines.length > 0 && ' · '}
-                  {enabledPlanLines
-                    .map((level) => `${level.key.toUpperCase()} ${level.price.toLocaleString(undefined, { maximumSignificantDigits: 9 })}`)
-                    .join(' · ')}
-                </>
-              ) : (
-                <>
-                  {effectiveOverlayStates.entrySlTp.status === 'hidden-by-layers'
-                    ? `Signal overlays hidden by Layers (${selectedTimeframe})${visibleContextScenario ? ' · Zone scenario only · no entry' : ''}`
-                    : visibleContextScenario
-                      ? 'Zone scenario only · no entry'
-                      : `No current ${selectedTimeframe} chart setup at this cutoff`}
-                  {contextAreas.length > 0 &&
-                    ` · ${contextAreas
-                      .map(
-                        (area) =>
-                          `[${area.sourceTf}] ${area.kind === 'BRK' ? 'Area 2 breaker' : 'Area 1 QML'} (${area.status}) ${area.bottom.toLocaleString()}–${area.top.toLocaleString()}`,
-                      )
-                      .join(' · ')}`}
-                </>
-              )}
-              {planContext && (
-                <>
-                  {' · '}
-                  {planContext.biases.map((context) => `${context.tf} ${context.direction}`).join(' · ')}
-                  {selectedTimeframe === '1h' && ` | ${planContext.confirmations.map((context) => `${context.tf} ${context.status}`).join(' · ')}`}
-                </>
-              )}
+              {visibleContextScenario ? 'Zone scenario only · no entry' :
+                !manualReview && overlays.showSignals ? 'No current setup at or above 0.5R' : null}
             </>
           ) : overlays.step2CheckMode && overlays.showSignals ? (
             <span>
@@ -2439,7 +2391,7 @@ export function LiveMarkingPanel({
         candles={effectivePrimaryCandles}
         structure={primaryStructure}
         crossTfOverlays={crossTfOverlays}
-        signals={primarySignals}
+        signals={chartStudySignals}
         overlays={overlays}
         loading={loadingSeries}
         loadingOlder={loadingOlder}
