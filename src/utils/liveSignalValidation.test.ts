@@ -610,6 +610,16 @@ test('lifecycle handles waiting-next-open at closed trigger, ambiguous intrabar 
   assert.equal(evaluateSignalLifecycle(touch,[b0,unverifiedTouch],unverifiedTouch.closeTime).state,'blocked');
   assert.equal(evaluateSignalLifecycle(touch,[b0,unverifiedTouch,restored,afterGap],afterGap.closeTime).state,'blocked');
   assert.equal(evaluateSignalLifecycle(touch,[b0,ordinaryEntry,restored,afterGap],afterGap.closeTime).state,'completed');
+  // Distinct OHLC for the same closed interval cannot select a TP outcome by row order.
+  const conflicting = {...restored, high: 118};
+  const fromA = evaluateSignalLifecycle(touch,[b0,ordinaryEntry,restored,conflicting],restored.closeTime);
+  const fromB = evaluateSignalLifecycle(touch,[b0,ordinaryEntry,conflicting,restored],restored.closeTime);
+  assert.deepEqual(fromA,fromB);
+  assert.equal(fromA.state,'data-gap-unverified');
+  assert.equal(evaluateSignalLifecycle(touch,[b0,ordinaryEntry,restored,{...restored},afterGap],afterGap.closeTime).state,'completed');
+  const conflictingEntry = {...ordinaryEntry,low: 99};
+  assert.equal(evaluateSignalLifecycle(touch,[b0,ordinaryEntry,conflictingEntry],ordinaryEntry.closeTime).state,'blocked');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,ordinaryEntry,conflictingEntry],ordinaryEntry.closeTime).state,'blocked');
 
   // Touch opening outside entry zone that hits entry AND TP1 on the same bar -> ambiguous
   const touchOutside = mkCandle(2, 106, 113, 100, 112, true);

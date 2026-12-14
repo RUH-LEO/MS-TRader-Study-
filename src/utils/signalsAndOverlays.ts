@@ -313,6 +313,29 @@ export function evaluateSignalLifecycle(
   cutoff: number,
 ): SignalLifecycleEvaluation {
   const isNextOpen = signal.entryTiming === 'next-open';
+  // Repeated identical rows are harmless. Conflicting observed rows cannot determine entry or outcome.
+  const closedByOpen = new Map<number, { bar: LiveCandle; conflictKnownAt?: number }>();
+  for (const bar of candles) {
+    if (!bar.isClosed || bar.isPartial || bar.closeTime > cutoff || bar.openTime < signal.time) continue;
+    const existing = closedByOpen.get(bar.openTime);
+    if (!existing) { closedByOpen.set(bar.openTime, { bar }); continue; }
+    const a = existing.bar;
+    if (a.closeTime !== bar.closeTime || a.open !== bar.open || a.high !== bar.high ||
+        a.low !== bar.low || a.close !== bar.close || Boolean(a.hasGap) !== Boolean(bar.hasGap)) {
+      const knownAt = Math.max(a.closeTime, bar.closeTime) + 1;
+      existing.conflictKnownAt = Math.max(existing.conflictKnownAt ?? knownAt, knownAt);
+    }
+  }
+  const entryConflict = closedByOpen.get(signal.time)?.conflictKnownAt;
+  if (entryConflict != null) {
+    return {
+      state: 'blocked',
+      reason: 'Blocked · conflicting closed candles at entry (no fill)',
+      resolvedAt: entryConflict,
+      resolvedCandleTime: signal.time,
+      ...(isNextOpen ? { expectedNextOpenTime: signal.time } : {}),
+    };
+  }
   const entryBarOpened = candles.some(
     (c) =>
       c.openTime === signal.time &&
@@ -391,13 +414,17 @@ export function evaluateSignalLifecycle(
   }
 
   // Evaluate entry bar itself (openTime === signal.time) and subsequent closed complete bars up to cutoff
-  const relevantBars = candles
-    .filter((c) => c.isClosed && !c.isPartial && c.closeTime <= cutoff && c.openTime >= signal.time)
-    .sort((a, b) => a.openTime - b.openTime);
+  const relevantBars = [...closedByOpen.values()].sort((a, b) => a.bar.openTime - b.bar.openTime);
 
   let prior: LiveCandle | undefined;
-  for (const bar of relevantBars) {
-    if (prior && bar.openTime === prior.openTime) continue; // duplicates don't advance evidence
+  for (const {bar, conflictKnownAt} of relevantBars) {
+    if (conflictKnownAt != null) {
+      return {
+        state:'data-gap-unverified',
+        reason:'Outcome unverified · conflicting closed candles after entry; no TP or SL verdict',
+        resolvedAt:conflictKnownAt,resolvedCandleTime:bar.openTime,
+      };
+    }
     const expected = prior ? prior.closeTime + 1 : signal.time;
     if (bar.openTime !== expected || (prior && bar.hasGap)) {
       return {
@@ -490,7 +517,7 @@ export function evaluateSignalLifecycle(
   }
 
   // Incomplete watch with pending TP1: retire as spent if price moves >= 1R in the intended direction
-  const latest = relevantBars.at(-1);
+  const latest = relevantBars.at(-1)?.bar;
   if (!Number.isFinite(signal.tp1) && latest && Number.isFinite(signal.stopLoss)) {
     const travel = long
       ? latest.close - signal.entryPrice
