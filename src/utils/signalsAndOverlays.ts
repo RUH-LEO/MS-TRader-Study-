@@ -324,7 +324,7 @@ export function evaluateSignalLifecycle(
     c.isClosed && !c.isPartial && c.openTime > signal.time && c.closeTime <= cutoff &&
     (!first || c.openTime < first.openTime) ? c : first, undefined);
   const closedTouch = signal.entryTiming !== 'touch' || candles.some(c =>
-    c.openTime === signal.time && c.isClosed && !c.isPartial && c.closeTime <= cutoff &&
+    c.openTime === signal.time && c.isClosed && !c.isPartial && !c.hasGap && c.closeTime <= cutoff &&
     Number.isFinite(signal.entryPrice) && c.low <= signal.entryPrice && c.high >= signal.entryPrice);
   const long = signal.direction === 'long';
 

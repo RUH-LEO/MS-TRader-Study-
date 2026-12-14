@@ -605,6 +605,11 @@ test('lifecycle handles waiting-next-open at closed trigger, ambiguous intrabar 
     triggerCandleTime:ordinaryEntry.openTime,triggerConfirmedAt:ordinaryEntry.closeTime+1};
   assert.equal(evaluateSignalLifecycle(touch,[b0,ordinaryEntry,afterGap],afterGap.closeTime).state,'data-gap-unverified');
   assert.equal(evaluateSignalLifecycle(touch,[b0,afterGap],afterGap.closeTime).state,'blocked');
+  // A full-looking bar marked as gapped cannot establish a first touch or a TP.
+  const unverifiedTouch = {...ordinaryEntry, hasGap:true};
+  assert.equal(evaluateSignalLifecycle(touch,[b0,unverifiedTouch],unverifiedTouch.closeTime).state,'blocked');
+  assert.equal(evaluateSignalLifecycle(touch,[b0,unverifiedTouch,restored,afterGap],afterGap.closeTime).state,'blocked');
+  assert.equal(evaluateSignalLifecycle(touch,[b0,ordinaryEntry,restored,afterGap],afterGap.closeTime).state,'completed');
 
   // Touch opening outside entry zone that hits entry AND TP1 on the same bar -> ambiguous
   const touchOutside = mkCandle(2, 106, 113, 100, 112, true);
