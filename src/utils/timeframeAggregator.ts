@@ -134,7 +134,7 @@ export function aggregateCandlesUtc(
 
   const out: LiveCandle[] = [];
   const orderedStarts = Array.from(buckets.keys()).sort((a, b) => a - b);
-  const sourceStepMs = TIMEFRAME_APPROX_MS[sourceTf];
+
 
   for (let bucketIdx = 0; bucketIdx < orderedStarts.length; bucketIdx += 1) {
     const start = orderedStarts[bucketIdx];
@@ -166,9 +166,14 @@ export function aggregateCandlesUtc(
       if (c.hasGap) {
         anyGapConstituent = true;
       }
+      const sourceBounds = getUtcBucketBounds(c.openTime, sourceTf);
+      if (c.openTime !== sourceBounds.start || c.closeTime + 1 !== sourceBounds.endExclusive ||
+          c.closeTime >= bucket.endExclusive) {
+        hasInteriorGap = true;
+      }
       if (idx > 0) {
         const prev = items[idx - 1];
-        if (c.openTime > prev.closeTime + 1 || c.openTime - prev.openTime > sourceStepMs) {
+        if (c.openTime !== prev.closeTime + 1) {
           hasInteriorGap = true;
         }
       }
