@@ -1,14 +1,17 @@
 import type { ChartAppearance } from '../components/chartAppearance';
 import type {
+  AutoFib,
   LiveDisplayMode,
   LiveOverlayVisibility,
   LiveStudySettings,
   LiveTimeframe,
+  StructureBoxZone,
   StudyTradeSignal,
   TimeframeStructureResult,
   WhyMarkTarget,
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
+import { selectFreshAutoFib } from './autoFibs';
 import { resolveSignalApprovalStatus } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
@@ -550,5 +553,168 @@ export function resolveSelectedMarkAtCutoff(
       return item ? { kind: 'signal', item } : null;
     }
   }
+}
+
+export type EffectiveOverlayStatus =
+  | 'off'
+  | 'enabled'
+  | 'hidden-by-layers'
+  | 'waiting-for-anchors';
+
+export interface EffectiveOverlayDescriptor {
+  status: EffectiveOverlayStatus;
+  label: 'off' | 'enabled' | 'hidden by Layers' | 'waiting for anchors';
+  detail: string;
+}
+
+export interface EffectiveOverlayStates {
+  autoFib: EffectiveOverlayDescriptor;
+  entrySlTp: EffectiveOverlayDescriptor;
+}
+
+export function resolveEffectiveOverlayStates(params: {
+  overlays: LiveOverlayVisibility;
+  appearance: ChartAppearance;
+  timeframe: LiveTimeframe;
+  structure: TimeframeStructureResult | null | undefined;
+  cutoff: number;
+  lastCandleCloseTime?: number;
+  freshPlan?: StudyTradeSignal | null;
+}): EffectiveOverlayStates {
+  const { overlays, appearance, timeframe, structure, cutoff, lastCandleCloseTime, freshPlan } = params;
+
+  let autoFib: EffectiveOverlayDescriptor;
+  if (!overlays.showFibs) {
+    autoFib = {
+      status: 'off',
+      label: 'off',
+      detail: 'Auto Fib is turned off in the Mode bar.',
+    };
+  } else {
+    const fibKinds = appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
+    const fibLayerBlocked =
+      overlays.step2CheckMode ||
+      !appearance.layers.fib.visible ||
+      !appearance.layers.fib.sources.includes(timeframe) ||
+      fibKinds.length === 0;
+    if (fibLayerBlocked) {
+      autoFib = {
+        status: 'hidden-by-layers',
+        label: 'hidden by Layers',
+        detail: overlays.step2CheckMode
+          ? `Hidden while Step 2 check mode (Parent only) is active on ${timeframe}.`
+          : `Hidden by Layers (${timeframe} Auto Fib layer, source, or fib kinds disabled).`,
+      };
+    } else {
+      const anchorLimit = lastCandleCloseTime && lastCandleCloseTime > 0 ? lastCandleCloseTime : cutoff;
+      const eligibleFibs = (structure?.autoFibs ?? []).filter(
+        (f) =>
+          f.sourceTf === timeframe &&
+          (!f.historical || overlays.showHistoricalBoxes || f.status === 'confirmed') &&
+          fibKinds.includes(f.kind) &&
+          f.triggerTime <= cutoff &&
+          (!f.confirmedTime || f.confirmedTime <= cutoff) &&
+          f.anchors.every((a) => a.time <= anchorLimit),
+      );
+      const currentFib =
+        selectFreshAutoFib(eligibleFibs, cutoff) ??
+        eligibleFibs.reduce<AutoFib | undefined>(
+          (latest, f) => (!latest || f.triggerTime > latest.triggerTime ? f : latest),
+          undefined,
+        );
+      if (currentFib) {
+        autoFib = {
+          status: 'enabled',
+          label: 'enabled',
+          detail: `${timeframe} ${currentFib.kind} (${currentFib.status}) active.`,
+        };
+      } else {
+        autoFib = {
+          status: 'waiting-for-anchors',
+          label: 'waiting for anchors',
+          detail: `Waiting for confirmed ${timeframe} 3·1 roll, MSS, or A–E handoff anchors.`,
+        };
+      }
+    }
+  }
+
+  let entrySlTp: EffectiveOverlayDescriptor;
+  if (!overlays.showSignals) {
+    entrySlTp = {
+      status: 'off',
+      label: 'off',
+      detail: 'Entry / SL / TP is turned off in the Mode bar.',
+    };
+  } else {
+    const signalsLayerOk =
+      appearance.layers.signals.visible && appearance.layers.signals.sources.includes(timeframe);
+    const anyPlanLineOk = (['entry', 'sl', 'tp1', 'tp2'] as const).some(
+      (k) => appearance.layers[k].visible && appearance.layers[k].sources.includes(timeframe),
+    );
+    if (overlays.step2CheckMode || !signalsLayerOk || !anyPlanLineOk) {
+      entrySlTp = {
+        status: 'hidden-by-layers',
+        label: 'hidden by Layers',
+        detail: overlays.step2CheckMode
+          ? `Hidden while Step 2 check mode (Parent only) is active on ${timeframe}.`
+          : `Hidden by Layers (${timeframe} Model entries or Entry/SL/TP layer/source disabled).`,
+      };
+    } else if (freshPlan) {
+      const stateTag =
+        freshPlan.lifecycleState === 'waiting-next-open'
+          ? 'Waiting Next Open'
+          : freshPlan.planStatus === 'watch'
+            ? 'Watch'
+            : 'Active';
+      entrySlTp = {
+        status: 'enabled',
+        label: 'enabled',
+        detail: `${timeframe} ${freshPlan.model} ${freshPlan.direction.toUpperCase()} (${stateTag}) active.`,
+      };
+    } else {
+      entrySlTp = {
+        status: 'waiting-for-anchors',
+        label: 'waiting for anchors',
+        detail: `Waiting for eligible ${timeframe} model trigger & anchors at current cutoff.`,
+      };
+    }
+  }
+
+  return { autoFib, entrySlTp };
+}
+
+export function selectContextScenario(params: {
+  showProjection: boolean;
+  step2CheckMode?: boolean;
+  currentPlan: StudyTradeSignal | null | undefined;
+  contextAreas: readonly StructureBoxZone[];
+  parentDirection?: 'bullish' | 'bearish' | 'neutral';
+  lastPrice?: number;
+}): StructureBoxZone | undefined {
+  const {
+    showProjection,
+    step2CheckMode = false,
+    currentPlan,
+    contextAreas,
+    parentDirection,
+    lastPrice,
+  } = params;
+  if (!showProjection || step2CheckMode) return undefined;
+  if (currentPlan && Number.isFinite(currentPlan.tp1)) return undefined;
+  const expectedDir = currentPlan
+    ? currentPlan.direction === 'long'
+      ? 'bullish'
+      : 'bearish'
+    : parentDirection && parentDirection !== 'neutral'
+      ? parentDirection
+      : undefined;
+  const price = lastPrice ?? 0;
+  return [...contextAreas]
+    .filter((area) => !expectedDir || area.direction === expectedDir)
+    .sort(
+      (a, b) =>
+        Math.abs((a.bottom + a.top) / 2 - price) -
+        Math.abs((b.bottom + b.top) / 2 - price),
+    )[0];
 }
 

@@ -30,6 +30,18 @@
   border-color: var(--color-teal);
   font-weight: 600;
 }
+.desk-bar button[aria-pressed='true'][data-effective-state='waiting-for-anchors'] {
+  background: var(--color-teal-soft);
+  color: var(--color-teal);
+  border-color: var(--color-teal);
+}
+.desk-bar button[aria-pressed='true'][data-effective-state='hidden-by-layers'],
+.desk-bar button[data-effective-state='hidden-by-layers'] {
+  background: var(--color-amber-soft);
+  color: var(--color-amber);
+  border: 1px dashed var(--color-amber);
+  font-weight: 600;
+}
 .desk-bar label,
 .style-fields label {
   display: inline-flex;
@@ -95,11 +107,10 @@
 }
 .desk-mode-status {
   font-size: 0.72rem;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--color-ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  word-break: break-word;
 }
 .pane-bar {
   background: var(--color-surface);

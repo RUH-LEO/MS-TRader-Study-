@@ -70,8 +70,10 @@ import {
   applyDisplayModeToAppearance,
   applyDisplayModeToOverlays,
   getCoreStructureOverlays,
+  resolveEffectiveOverlayStates,
   resolveInitialDisplayMode,
   resolveSelectedMarkAtCutoff,
+  selectContextScenario,
 } from '../utils/chartDisplayModes';
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
@@ -1089,7 +1091,10 @@ export function LiveMarkingPanel({
     overlays.step2CheckMode ||
     !overlays.showSignals ||
     !appearance.layers.signals.visible ||
-    !appearance.layers.signals.sources.includes(selectedTimeframe);
+    !appearance.layers.signals.sources.includes(selectedTimeframe) ||
+    !(['entry', 'sl', 'tp1', 'tp2'] as const).some(
+      (k) => appearance.layers[k].visible && appearance.layers[k].sources.includes(selectedTimeframe),
+    );
   const freshPlan = useMemo(
     () =>
       selectFreshStudyPlan(
@@ -1107,6 +1112,20 @@ export function LiveMarkingPanel({
     ],
   );
 
+  const effectiveOverlayStates = useMemo(
+    () =>
+      resolveEffectiveOverlayStates({
+        overlays,
+        appearance,
+        timeframe: selectedTimeframe,
+        structure: primaryStructure,
+        cutoff: lastEffectiveCandle ? lastEffectiveCandle.closeTime + 1 : effectiveCutoff,
+        lastCandleCloseTime: lastEffectiveCandle?.closeTime ?? 0,
+        freshPlan,
+      }),
+    [appearance, effectiveCutoff, freshPlan, lastEffectiveCandle, overlays, primaryStructure, selectedTimeframe],
+  );
+
   const resolvedSelectedMark = useMemo(
     () => resolveSelectedMarkAtCutoff(selectedMark, primaryStructure, primarySignals, freshPlan ?? null),
     [freshPlan, primarySignals, primaryStructure, selectedMark],
@@ -1118,6 +1137,14 @@ export function LiveMarkingPanel({
   }, [primaryStructure, resolvedSelectedMark, selectedMark]);
 
   const contextAreas = selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff);
+  const visibleContextScenario = selectContextScenario({
+    showProjection,
+    step2CheckMode: overlays.step2CheckMode,
+    currentPlan: freshPlan ?? null,
+    contextAreas,
+    parentDirection: primaryStructure?.parentDirection,
+    lastPrice: effectivePrimaryCandles.at(-1)?.close,
+  });
   const planContext = freshPlan
     ? studyPlanContext(freshPlan, structuresByTf, {
         cutoff: effectiveCutoff,
@@ -1388,7 +1415,10 @@ export function LiveMarkingPanel({
           </button>
         ))}
         <button
+          type="button"
           aria-pressed={!overlays.step2CheckMode && overlays.showFibs}
+          data-effective-state={effectiveOverlayStates.autoFib.status}
+          title={effectiveOverlayStates.autoFib.detail}
           onClick={() => {
             const turningOn = overlays.step2CheckMode || !overlays.showFibs;
             setOverlays((previous) => ({
@@ -1413,10 +1443,18 @@ export function LiveMarkingPanel({
             }
           }}
         >
-          Auto Fib
+          <span>Auto Fib</span>
+          {effectiveOverlayStates.autoFib.status !== 'off' && (
+            <span className="ml-1 font-mono text-[10.5px] opacity-90">
+              · {effectiveOverlayStates.autoFib.label}
+            </span>
+          )}
         </button>
         <button
+          type="button"
           aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
+          data-effective-state={effectiveOverlayStates.entrySlTp.status}
+          title={effectiveOverlayStates.entrySlTp.detail}
           onClick={() => {
             const turningOn = overlays.step2CheckMode || !overlays.showSignals;
             setOverlays((previous) => ({
@@ -1441,26 +1479,39 @@ export function LiveMarkingPanel({
             }
           }}
         >
-          Entry / SL / TP
+          <span>Entry / SL / TP</span>
+          {effectiveOverlayStates.entrySlTp.status !== 'off' && (
+            <span className="ml-1 font-mono text-[10.5px] opacity-90">
+              · {effectiveOverlayStates.entrySlTp.label}
+            </span>
+          )}
         </button>
         <label title="Visual-only 10-bar hypothetical scenario (off by default · never fed into engine)"><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>Projection (10-bar visual-only)</label>
       </div>
-      {((!overlays.step2CheckMode && (overlays.showSignals || showProjection)) || panel.multiChart) && (
+      {(overlays.showFibs || overlays.showSignals || showProjection || panel.multiChart) && (
         <div
           className="desk-mode-status"
           title={
-            !overlays.step2CheckMode && overlays.showSignals
-              ? freshPlan
-                ? `${freshPlan.model} ${freshPlan.direction.toUpperCase()} · ${freshPlan.lifecycleReason ?? freshPlan.planReason}`
-                : `No eligible ${selectedTimeframe} model trigger at current cutoff.`
-              : DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.description ?? ''
+            effectiveOverlayStates.entrySlTp.status === 'enabled' && freshPlan
+              ? `${freshPlan.model} ${freshPlan.direction.toUpperCase()} · ${freshPlan.lifecycleReason ?? freshPlan.planReason}`
+              : effectiveOverlayStates.entrySlTp.status !== 'off'
+                ? effectiveOverlayStates.entrySlTp.detail
+                : effectiveOverlayStates.autoFib.status !== 'off'
+                  ? effectiveOverlayStates.autoFib.detail
+                  : DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.description ?? ''
           }
         >
+          {overlays.showFibs && (
+            <span>
+              Auto Fib ({selectedTimeframe}): <strong className="text-ink">{effectiveOverlayStates.autoFib.label}</strong>
+              {(overlays.showSignals || showProjection) && ' · '}
+            </span>
+          )}
           {!overlays.step2CheckMode && (overlays.showSignals || showProjection) ? (
             <>
-              {signalsHiddenBySettings && freshPlan && (
+              {overlays.showSignals && (
                 <span>
-                  Setup ready ({freshPlan.model} {freshPlan.direction.toUpperCase()}) · signal pins hidden by settings ·{' '}
+                  Entry/SL/TP ({selectedTimeframe}): <strong className="text-ink">{effectiveOverlayStates.entrySlTp.label}</strong> ·{' '}
                 </span>
               )}
               {freshPlan ? (
@@ -1483,15 +1534,18 @@ export function LiveMarkingPanel({
                 </>
               ) : (
                 <>
-                  {signalsHiddenBySettings
-                    ? `Signal overlays hidden by settings (${selectedTimeframe}) · `
-                    : `No eligible ${selectedTimeframe} setup at current cutoff · `}
-                  {contextAreas
-                    .map(
-                      (area) =>
-                        `[${area.sourceTf}] ${area.kind === 'BRK' ? 'Area 2 breaker' : 'Area 1 QML'} (${area.status}) ${area.bottom.toLocaleString()}–${area.top.toLocaleString()}`,
-                    )
-                    .join(' · ')}
+                  {effectiveOverlayStates.entrySlTp.status === 'hidden-by-layers'
+                    ? `Signal overlays hidden by Layers (${selectedTimeframe})${visibleContextScenario ? ' · Zone scenario only · no entry' : ''}`
+                    : visibleContextScenario
+                      ? 'Zone scenario only · no entry'
+                      : `No eligible ${selectedTimeframe} setup at current cutoff`}
+                  {contextAreas.length > 0 &&
+                    ` · ${contextAreas
+                      .map(
+                        (area) =>
+                          `[${area.sourceTf}] ${area.kind === 'BRK' ? 'Area 2 breaker' : 'Area 1 QML'} (${area.status}) ${area.bottom.toLocaleString()}–${area.top.toLocaleString()}`,
+                      )
+                      .join(' · ')}`}
                 </>
               )}
               {planContext && (
@@ -1502,12 +1556,16 @@ export function LiveMarkingPanel({
                 </>
               )}
             </>
-          ) : (
+          ) : overlays.step2CheckMode && overlays.showSignals ? (
+            <span>
+              Entry/SL/TP ({selectedTimeframe}): <strong className="text-ink">{effectiveOverlayStates.entrySlTp.label}</strong>
+            </span>
+          ) : !overlays.showFibs ? (
             <span>
               {DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.label} ·{' '}
               {DISPLAY_MODE_CONFIGS.find((c) => c.id === displayMode)?.description}
             </span>
-          )}
+          ) : null}
         </div>
       )}
       {effectiveCompact!=='full' && compactMenu && <div className="desk-bar">

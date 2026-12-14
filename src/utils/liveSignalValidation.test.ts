@@ -1191,5 +1191,230 @@ test('evaluateModel6Context ignores local zones, studyPlanContext tracks cutoff 
   }
 });
 
+test('QML/Breaker labels follow their own layers (independent of Entry/SL/TP), contextScenario uses Zone scenario only · no entry, and 1m/15m keeps anchors exact', () => {
+  const step = 60_000;
+  const candles: LiveCandle[] = Array.from({ length: 12 }, (_, idx) => ({
+    openTime: idx * step,
+    closeTime: (idx + 1) * step - 1,
+    open: 100 + idx,
+    high: 105 + idx,
+    low: 96 + idx,
+    close: 103 + idx,
+    volume: 100,
+    trades: 2,
+    isClosed: true,
+  }));
+  const qmlArea: StructureBoxZone = {
+    id: 'qml-area-1',
+    kind: 'QML',
+    scope: 'parent',
+    sourceTf: '1m',
+    direction: 'bullish',
+    sourcePointLabel: '1',
+    sourceCandleTime: candles[1].openTime,
+    sourceCandleIdx: 1,
+    revealTime: candles[3].closeTime,
+    revealIdx: 3,
+    endTime: null,
+    endIdx: null,
+    top: 104,
+    bottom: 99,
+    status: 'active',
+    rule: { ruleId: 'L04', lecture: 'L04', summary: 'QML Area 1', kind: 'teacher-rule' },
+    evidence: [],
+  };
+  const brkArea: StructureBoxZone = {
+    ...qmlArea,
+    id: 'brk-area-2',
+    kind: 'BRK',
+    sourcePointLabel: '2',
+    sourceCandleTime: candles[2].openTime,
+    sourceCandleIdx: 2,
+    top: 108,
+    bottom: 105,
+  };
+  const manyEvents = Array.from({ length: 8 }, (_, idx) => ({
+    id: `bos-ev-${idx}`,
+    kind: 'BOS' as const,
+    scope: 'parent' as const,
+    sourceTf: '1m' as const,
+    direction: 'bullish' as const,
+    label: `BOS-${idx}`,
+    time: candles[idx].openTime,
+    confirmationTime: candles[idx].closeTime,
+    price: 102 + idx,
+    candleIdx: idx,
+    rule: { ruleId: 'L03', lecture: 'L03', summary: 'BOS', kind: 'teacher-rule' as const },
+    evidence: [],
+  }));
+  const baseStructure = {
+    ...evaluateTimeframeStructure([], '1m'),
+    boxes: [qmlArea, brkArea],
+    events: manyEvents,
+    points: [],
+  };
+  const baseOverlays: LiveOverlayVisibility = {
+    step2CheckMode: false,
+    showParent123: true,
+    showLocalAE: true,
+    showQmlBoxes: true,
+    showBreakerBoxes: true,
+    showHistoricalBoxes: false,
+    showBos: true,
+    showMss: true,
+    showSweepsAndFailedMss: true,
+    showMotherCandles: false,
+    showCrossTfOverlays: false,
+    crossTfSources: [],
+    showSignals: false,
+    showFibs: false,
+  };
+  const runRender = (
+    overlays: LiveOverlayVisibility,
+    appearance = DEFAULT_APPEARANCE,
+    contextScenario?: StructureBoxZone,
+  ) => {
+    const texts: string[] = [];
+    const ctx = new Proxy(
+      {},
+      {
+        get: (_, key) =>
+          key === 'measureText'
+            ? (t: string) => ({ width: t.length * 6 })
+            : key === 'fillText'
+              ? (t: string) => {
+                  texts.push(t);
+                }
+              : () => undefined,
+        set: () => true,
+      },
+    ) as CanvasRenderingContext2D;
+    const priceToY = (p: number) => 420 - ((p - 95) / 25) * 380;
+    const timeToX = (t: number) => 40 + (t / (11 * step)) * 1100;
+    const hits = renderChartMarks({
+      ctx,
+      width: 1200,
+      height: 460,
+      slot: 80,
+      candleWidth: 12,
+      candles,
+      seriesCandles: candles,
+      effectiveCutoff: candles[candles.length - 1].closeTime + 1,
+      activeContextAreas: [qmlArea, brkArea],
+      contextScenario,
+      appearance,
+      overlays,
+      timeframe: '1m',
+      structure: baseStructure,
+      imports: [],
+      signals: [],
+      importedPlans: [],
+      selectedId: null,
+      priceToY,
+      timeToX,
+      formatPrice: String,
+      drawCandles: () => {},
+      fontOffset: 0,
+    });
+    return { texts, hits, priceToY, timeToX };
+  };
+
+  // 1. Entry/SL/TP OFF: QML/Breaker Area labels STILL render when their own layers are ON
+  const signalsOff = runRender({ ...baseOverlays, showSignals: false }, DEFAULT_APPEARANCE, qmlArea);
+  assert.ok(signalsOff.texts.some((t) => t.includes('Area 1 · QML')));
+  assert.ok(signalsOff.texts.some((t) => t.includes('Area 2 · Breaker')));
+  // Context scenario without eligible setup renders 'Zone scenario only · no entry' and never 'filled'
+  assert.ok(signalsOff.texts.some((t) => t === 'Zone scenario only · no entry'));
+  assert.equal(signalsOff.texts.some((t) => /\bfilled\b/i.test(t)), false);
+
+  // 2. Entry/SL/TP ON, but QML & Breaker boxes OFF -> Area labels MUST be hidden
+  const boxesOff = runRender({
+    ...baseOverlays,
+    showSignals: true,
+    showQmlBoxes: false,
+    showBreakerBoxes: false,
+  });
+  assert.equal(boxesOff.texts.some((t) => t.includes('Area 1 · QML')), false);
+  assert.equal(boxesOff.texts.some((t) => t.includes('Area 2 · Breaker')), false);
+
+  // 3. Entry/SL/TP ON, Breaker hidden in Appearance layers -> Area 2 · Breaker hidden, Area 1 · QML kept
+  const breakerLayerOffAppearance = {
+    ...DEFAULT_APPEARANCE,
+    layers: {
+      ...DEFAULT_APPEARANCE.layers,
+      breaker: { ...DEFAULT_APPEARANCE.layers.breaker, visible: false },
+    },
+  };
+  const breakerLayerOff = runRender({ ...baseOverlays, showSignals: true }, breakerLayerOffAppearance);
+  assert.ok(breakerLayerOff.texts.some((t) => t.includes('Area 1 · QML')));
+  assert.equal(breakerLayerOff.texts.some((t) => t.includes('Area 2 · Breaker')), false);
+
+  // 4. 1m dense reduction: older events drop pill badges in favor of exact-coordinate 2px dot hits (priority 3)
+  // while boxes keep interior hits (priority 1) + border-edge hits (priority 4).
+  assert.equal(signalsOff.texts.some((t) => t === 'BOS-0'), false);
+  const olderEventHit = signalsOff.hits.find((h) => h.id === 'bos-ev-0');
+  assert.ok(olderEventHit);
+  assert.equal(olderEventHit.priority, 3);
+  const expectedX = signalsOff.timeToX(manyEvents[0].time);
+  const expectedY = signalsOff.priceToY(manyEvents[0].price);
+  assert.ok(Math.abs((olderEventHit.x1 + olderEventHit.x2) / 2 - expectedX) < 0.01);
+  assert.ok(Math.abs((olderEventHit.y1 + olderEventHit.y2) / 2 - expectedY) < 0.01);
+  assert.ok(signalsOff.hits.some((h) => h.id === `${qmlArea.id}-top-edge` && h.priority === 4));
+  assert.ok(signalsOff.hits.some((h) => h.id === qmlArea.id && h.priority === 1));
+});
+
+test('Preserves H1 Watch status and 5m TP2 pending / TP1 pending parity across StudyTradeSignal helpers', () => {
+  const h1Candles = [mkCandle(0, 100, 105, 95, 104, true), mkCandle(1, 104, 106, 102, 105, true)];
+  const h1WatchPlan: StudyTradeSignal = {
+    id: 'h1-watch-plan',
+    model: 'M2',
+    modelTitle: 'Model 2 · H1 Watch',
+    direction: 'long',
+    timeframe: '1h',
+    htfContextTf: '4h',
+    time: h1Candles[1].openTime,
+    candleIdx: 1,
+    triggerCandleTime: h1Candles[0].openTime,
+    triggerConfirmedAt: h1Candles[0].closeTime + 1,
+    entryPrice: 104,
+    entryZone: [101, 104],
+    stopLoss: 94,
+    tp1: 120,
+    tp1Label: 'TP1',
+    tp2: NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: 1.6,
+    planStatus: 'watch',
+    approvalStatus: 'provisional',
+    newsCaution: false,
+    rule: { ruleId: 'SBT-M2', lecture: 'L07', summary: 'H1 Watch', kind: 'draft' },
+    evidence: [],
+    notes: 'H1 watch parity',
+  };
+  const selectedH1 = selectFreshStudyPlan([h1WatchPlan], h1Candles, h1Candles[1].closeTime);
+  assert.equal(selectedH1?.planStatus, 'watch');
+  assert.equal(selectedH1?.lifecycleState, 'active');
+
+  const m5Candles = [mkCandle(0, 100, 105, 95, 104, true), mkCandle(1, 104, 106, 102, 105, true)];
+  const m5TpPendingPlan: StudyTradeSignal = {
+    ...h1WatchPlan,
+    id: 'm5-tp-pending-plan',
+    timeframe: '5m',
+    tp1: NaN,
+    tp1Label: 'TP1 pending',
+    tp2: NaN,
+    tp2Label: 'TP2 pending',
+    riskReward: null,
+  };
+  const selectedM5 = selectFreshStudyPlan([m5TpPendingPlan], m5Candles, m5Candles[1].closeTime);
+  assert.equal(selectedM5?.tp1Label, 'TP1 pending');
+  assert.equal(selectedM5?.tp2Label, 'TP2 pending');
+  assert.deepEqual(
+    eligibleStudyPlanLines(selectedM5!).map((l) => l.key),
+    ['entry', 'sl'],
+  );
+});
+
+
 
 
