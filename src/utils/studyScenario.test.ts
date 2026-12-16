@@ -1,0 +1,100 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { LiveCandle, StructureBoxZone, StudyTradeSignal } from '../types/liveMarking';
+import { getCoreStructureOverlays, selectContextScenario, sweepKey, visibleContextAreas, visibleImportedMarks } from './chartDisplayModes';
+import type { CrossTfOverlayItem, StructureEventMark } from '../types/liveMarking';
+import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
+import { renderChartMarks } from '../components/chartMarkRenderer';
+import { planScenario } from './studyScenario';
+
+const study = (side: number) => ({
+  direction: side === 1 ? 'long' : 'short', lifecycleState: 'active', planStatus: 'watch',
+  entryPrice: 100, stopLoss: 100 - side * 5, tp1: 100 + side * 10,
+} as StudyTradeSignal);
+const closed = (close: number, span: number) =>
+  ({ open: close, close, high: close + span / 2, low: close - span / 2, isClosed: true } as LiveCandle);
+
+for (const side of [1, -1]) {
+  const name = side > 0 ? 'long' : 'short';
+  test(name + ' study draws only from the last completed close and never through invalidation', () => {
+    const plan = study(side);
+    const start = closed(100 + side * 2, 1);
+    const { bars } = planScenario(plan, [start, { ...closed(150, 100), isClosed: false },
+      { ...closed(20, 200), isPartial: true }]);
+    assert.equal(bars.length, 10);
+    assert.equal(bars[0].open, start.close);
+    assert.equal(bars.at(-1)?.close, plan.tp1);
+    assert.ok(bars.every(b => side > 0 ? b.low > plan.stopLoss : b.high < plan.stopLoss));
+    assert.deepEqual(planScenario(plan, [closed(plan.stopLoss, 1)]).bars, []);
+    assert.deepEqual(planScenario({ ...plan, lifecycleState: 'stopped' }, [start]).bars, []);
+    assert.deepEqual(planScenario({ ...plan, lifecycleState: 'ambiguous' }, [start]).bars, []);
+    const unsafe = planScenario(plan, [closed(100 - side * 4, 6)]);
+    assert.equal(unsafe.bars.length, 0);
+    assert.match(unsafe.reason ?? '', /cross the stop/);
+    const both = planScenario(plan, [closed(100, 75)]);
+    assert.equal(both.bars.length, 0);
+    assert.match(both.reason ?? '', /order unknown/);
+  });
+}
+
+test('stop review and pending P3 block both trade and fallback scenarios without changing prices', () => {
+  const base = study(-1);
+  const review = { ...base, entryPrice: 3614.5, stopLoss: 3614.6, tp1: 3603.1,
+    stopEvidence: { reviewReason: 'Earlier QML tested' } } as StudyTradeSignal;
+  const pending = { ...base, entryPrice: 3604.1, stopLoss: 3628.5, tp1: NaN, tp1Label: 'TP1 pending · P3 confirmation required' };
+  const ctx = { currentPlan: null, atLatest: true, showProjection: true, contextAreas: [
+    { direction: 'bearish', top: 3628.5, bottom: 3612.3 } as StructureBoxZone] };
+  assert.ok(selectContextScenario(ctx));
+  for (const plan of [review, pending]) {
+    const scenario = planScenario(Object.freeze(plan), [closed(3612.9, 1)]);
+    assert.equal(scenario.reason, plan === review ? 'Stop unverified' : pending.tp1Label);
+    assert.deepEqual(scenario.bars, []);
+    assert.equal(selectContextScenario({ ...ctx, currentPlan: plan }), undefined);
+  }
+});
+
+test('sweep grouping preserves references and visibility respects local and imported sources', () => {
+  const sweep = { id: 'a', time: 4, sourceTf: '1h', scope: 'parent', kind: 'SWEEP',
+    label: 'Sweep < P2', direction: 'bearish', price: 3716, referenceTime: 1 } as StructureEventMark;
+  assert.equal(sweepKey(sweep), sweepKey({ ...sweep, id: 'b', time: 5 }));
+  assert.notEqual(sweepKey(sweep), sweepKey({ ...sweep, scope: 'local' }));
+  assert.notEqual(sweepKey(sweep), sweepKey({ ...sweep, referenceTime: 2 }));
+  const core = getCoreStructureOverlays(['1h']);
+  const zone = { scope: 'local', kind: 'QML', sourceTf: '1h' } as StructureBoxZone;
+  assert.equal(visibleContextAreas([zone], core, DEFAULT_APPEARANCE).length, 0);
+  assert.equal(visibleContextAreas([zone], { ...core, showLocalAE: true }, DEFAULT_APPEARANCE).length, 1);
+  const items = [{ sourceTf: '1h', chartLayer: 'qml' }, { sourceTf: '4h', chartLayer: 'qml' },
+    { sourceTf: '1h', chartLayer: 'local' }] as CrossTfOverlayItem[];
+  const enabled = { ...core, showCrossTfOverlays: true };
+  assert.deepEqual(visibleImportedMarks(items, enabled, DEFAULT_APPEARANCE), [items[0]]);
+  assert.deepEqual(visibleImportedMarks(items, { ...enabled, showQmlBoxes: false }, DEFAULT_APPEARANCE), []);
+});
+
+test('mobile and desktop keep M1 and M2 levels inspectable without misleading captions or paths', () => {
+  for (const width of [214, 320, 900]) {
+    for (const pending of [false, true]) {
+      const plan = { ...study(-1), id: 'watch', timeframe: pending ? '30m' : '5m',
+        time: 0, model: pending ? 'M2' : 'M1', entryPrice: pending ? 3604.1 : 3614.5,
+        stopLoss: pending ? 3628.5 : 3614.6, tp1: pending ? NaN : 3603.1,
+        tp1Label: pending ? 'TP1 pending · P3 confirmation required' : 'TP1',
+        stopEvidence: pending ? undefined : { reviewReason: 'Earlier QML tested' } } as StudyTradeSignal;
+      const texts: string[] = [];
+      const ctx = new Proxy({}, { get: (_, key) => {
+        if (key === 'measureText') return (s: string) => ({ width: s.length * 6 });
+        if (key === 'fillText') return (s: string) => texts.push(s);
+        return () => undefined;
+      } }) as CanvasRenderingContext2D;
+      const hits = renderChartMarks({ ctx, width, height: 460, slot: 18, candleWidth: 8,
+        candles: [{ ...closed(3612.9, 2), openTime: 0, closeTime: 299999 }],
+        currentPlan: plan, projection: plan, appearance: DEFAULT_APPEARANCE,
+        overlays: { ...getCoreStructureOverlays([]), showSignals: true }, timeframe: plan.timeframe,
+        structure: null, imports: [], signals: [plan], importedPlans: [], selectedId: null,
+        priceToY: p => (3640 - p) * 8, timeToX: () => 9, formatPrice: String, drawCandles: () => {}, fontOffset: 0 });
+      assert.match(texts.join(' '), pending ? /M2 SHORT.*TP1 pending P3/ : /M1 SHORT.*Stop unverified/);
+      assert.doesNotMatch(texts.join(' '), /114\.00R|no entry|Hypothetical study/);
+      for (const level of ['sl', 'entry']) {
+        assert.ok(hits.some(hit => hit.id === 'watch-' + level && hit.priority === 6 && hit.target?.item === plan));
+      }
+    }
+  }
+});

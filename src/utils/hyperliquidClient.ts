@@ -15,6 +15,7 @@ import {
   detectSeriesDiscontinuities,
   getCloseBoundaryTimeMs,
   getTimeBasisForCapability,
+  getUtcBucketBounds,
   isCandleClosedAt,
   mergeCandlesByOpenTime,
   TIMEFRAME_APPROX_MS,
@@ -99,8 +100,11 @@ export function parseHyperliquidCandle(
   const high = Number(raw.h);
   const low = Number(raw.l);
   const close = Number(raw.c);
-  const volume = Number(raw.v);
-  const trades = Number(raw.n ?? 0);
+  const volume = typeof raw.v === 'number' || (typeof raw.v === 'string' && raw.v.trim() !== '')
+    ? Number(raw.v) : NaN;
+  const trades = raw.n ?? NaN;
+  const validVolume = Number.isFinite(volume) && volume >= 0;
+  const validTrades = Number.isSafeInteger(trades) && trades >= 0;
 
   if (
     !Number.isFinite(openTime) ||
@@ -128,8 +132,9 @@ export function parseHyperliquidCandle(
     high,
     low,
     close,
-    volume: Number.isFinite(volume) && volume >= 0 ? volume : 0,
-    trades: Number.isFinite(trades) && trades >= 0 ? trades : 0,
+    volume: validVolume ? volume : 0,
+    trades: validTrades ? trades : 0,
+    ...(!validVolume || !validTrades ? { activityUnknown: true } : {}),
     isClosed,
     timeBasis,
     firstKnownTime: isClosed ? getCloseBoundaryTimeMs(closeTime) : nowMs,
@@ -434,9 +439,29 @@ export async function probeTimeframeCapabilities(
   return buildTimeframeCapabilities(nativeSupported);
 }
 
-/**
- * Fetches a single `candleSnapshot` range for a native interval.
- */
+// Some history fixtures predate the optional instrument and interval fields.
+// Never relabel a response that explicitly identifies a different series.
+function parseSeriesRow(
+  row: HyperliquidRawCandle,
+  coin: string,
+  interval: LiveTimeframe,
+  nowMs: number,
+): LiveCandle | null {
+  if (!row || (row.s != null && row.s !== coin) || (row.i != null && row.i !== interval)) return null;
+  const bar = parseHyperliquidCandle(row, nowMs);
+  if (!bar || !Number.isSafeInteger(bar.openTime) || !Number.isSafeInteger(bar.closeTime) ||
+      bar.openTime < 0 || bar.openTime > nowMs) return null;
+  const duration = bar.closeTime + 1 - bar.openTime;
+  // Native monthly candles can run for 30 days independently of calendar boundaries.
+  if (duration === TIMEFRAME_APPROX_MS[interval]) return bar;
+  if (interval === '1M') {
+    const month = getUtcBucketBounds(bar.openTime, '1M');
+    if (month.start === bar.openTime && month.endExclusive === bar.closeTime + 1) return bar;
+  }
+  return null;
+}
+
+/** Fetch a single native interval without accepting rows from another series. */
 export async function fetchNativeCandleSnapshot(
   params: {
     coin: string;
@@ -464,8 +489,10 @@ export async function fetchNativeCandleSnapshot(
   if (!Array.isArray(res)) return [];
   const parsed: LiveCandle[] = [];
   for (const row of res as HyperliquidRawCandle[]) {
-    const candle = parseHyperliquidCandle(row, nowMs);
-    if (candle) parsed.push(candle);
+    const candle = parseSeriesRow(row, params.coin, params.interval, nowMs);
+    if (candle && candle.openTime <= params.endTime && candle.closeTime >= params.startTime) {
+      parsed.push(candle);
+    }
   }
   return parsed.sort((a, b) => a.openTime - b.openTime);
 }
@@ -524,7 +551,12 @@ export async function fetchCandleHistoryRange(
   const maxRequests = Math.min(10, Math.max(1, Math.ceil(desiredSourceBars / chunkBars)));
 
   for (let page = 0; page < maxRequests; page++) {
-    const chunkStart = Math.max(0, cursorEnd - chunkBars * sourceStepMs);
+    // Include the complete left bucket before aggregating. Otherwise paging from
+    // its target open skips the missing leading source candles permanently.
+    const requestedStart = Math.max(0, cursorEnd - chunkBars * sourceStepMs);
+    const chunkStart = params.capability.mode === 'aggregated'
+      ? Math.max(0, getUtcBucketBounds(requestedStart, params.targetTimeframe).start)
+      : requestedStart;
     const batch = await fetchNativeCandleSnapshot(
       {
         coin: params.coin,
@@ -675,6 +707,12 @@ export class HyperliquidWsClient {
     this.setStatus('idle');
   }
 
+  public requestCloseRefill(coin: string, interval: LiveTimeframe) {
+    if (!this.disposed && this.status === 'live' && coin === this.coin && interval === this.interval) {
+      this.handlers.onCandleHistoryRefill(coin, interval, 'rollover');
+    }
+  }
+
   private clearTimers() {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
@@ -762,10 +800,9 @@ export class HyperliquidWsClient {
         const rows = Array.isArray(msg.data) ? msg.data : [msg.data];
         const nowMs = Date.now();
         for (const row of rows) {
-          if (row.s && this.coin && row.s !== this.coin) continue;
-          if (row.i && this.interval && row.i !== this.interval) continue;
-          const candle = parseHyperliquidCandle(row, nowMs);
-          if (candle && this.coin && this.interval) {
+          if (!this.coin || !this.interval) continue;
+          const candle = parseSeriesRow(row, this.coin, this.interval, nowMs);
+          if (candle) {
             const prior = this.latestCandle;
             const rolledWithoutClose = prior && !prior.isClosed && candle.openTime > prior.openTime &&
               candle.openTime > prior.closeTime && isCandleClosedAt(prior.closeTime, nowMs);

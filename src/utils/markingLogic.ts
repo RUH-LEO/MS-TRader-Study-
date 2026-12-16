@@ -53,24 +53,67 @@ function hashStringDeterministic(input: string): number {
 
 /**
  * Deterministic version number for the reference answer key of a card.
- * Baseline bundled diagrams start at version 1; imported studyIndex or reference image updates
- * increment cleanly so saved attempts retain their historical referenceKeyVersion.
+ * The bundled baseline stays at 1. Imported references use a content fingerprint,
+ * including the candle labels, without changing any saved attempt snapshots.
  */
 export function getReferenceKeyVersion(
   card: TopicCard,
   lecture: LectureRecord,
 ): number {
   const hasImportedOverrides =
-    Boolean(card.customImageName) || Boolean(lecture.assets.studyIndexRaw);
+    Boolean(card.customImageName || card.customImageUrl || lecture.assets.studyIndexRaw);
   const candleSig = getDiagramVisibleCandles(card)
-    .map((c) => `${c.id}:${c.open}:${c.high}:${c.low}:${c.close}`)
+    .map((c) => JSON.stringify([c.id, c.open, c.high, c.low, c.close, c.label, c.isForming]))
     .join('|');
   const quizSig = `${getMarkingDecisionTimestamp(card)}|${card.quiz?.revealTimestamp ?? ''}`;
   if (!hasImportedOverrides) {
     return 1;
   }
-  const extraSig = `${card.customImageName ?? ''}|${lecture.assets.studyIndexRaw ?? ''}|${candleSig}|${quizSig}`;
-  return 2 + (hashStringDeterministic(extraSig) % 9);
+  const signature = JSON.stringify([lecture.lectureNumber, card.id, card.recordingName,
+    card.customImageName, lecture.assets.studyIndexRaw, candleSig, quizSig]);
+  return 2 + hashStringDeterministic(signature);
+}
+
+// studyLogic retains the bundled diagram when an index or picture is attached.
+// Only independently labelled candles on this imported card can supply a key.
+function importedTeacherPoints(lecture: LectureRecord, card: TopicCard) {
+  const raw = lecture.assets.studyIndexRaw;
+  if (!raw) return;
+  let index: { lectureNumber?: number; topicCards?: Partial<TopicCard>[] };
+  try {
+    index = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(index?.topicCards) ||
+      (index.lectureNumber != null && index.lectureNumber !== lecture.lectureNumber)) return;
+  const matching = index.topicCards.filter(item => item?.id === card.id);
+  if (matching.length !== 1) return;
+  const item = matching[0];
+  const decision = item.quiz?.pauseTimestamp || item.watchExampleTimestamp || item.timestamp;
+  if (decision !== getMarkingDecisionTimestamp(card) || item.timestampVerified === false ||
+      (item.lectureNumber != null && item.lectureNumber !== lecture.lectureNumber) ||
+      (item.recordingName && item.recordingName !== card.recordingName) ||
+      (item.quiz?.cardId && item.quiz.cardId !== card.id)) return;
+  const annotations = item.diagram?.candles;
+  if (!Array.isArray(annotations)) return;
+  const visible = getDiagramVisibleCandles(card);
+  const points: Record<MarkingPointSlot, PointMarking> = createEmptyUserMarks();
+  for (const slot of ['1', '2', '3'] as const) {
+    const matches = annotations.filter(c => c?.label === slot);
+    if (matches.length !== 1) return;
+    const ref = matches[0];
+    if (!ref.id || ref.isFutureInQuiz || ref.isForming ||
+        annotations.filter(c => c?.id === ref.id).length !== 1 ||
+        visible.filter(c => c.id === ref.id).length !== 1) return;
+    const idx = visible.findIndex(c => c.id === ref.id);
+    const candle = visible[idx];
+    if (candle.isForming || (['open', 'high', 'low', 'close'] as const).some(
+      key => ref[key] != null && ref[key] !== candle[key],
+    )) return;
+    points[slot] = { slot, status: 'marked', candleId: ref.id, label: `C${idx + 1}` };
+  }
+  return points;
 }
 
 /**
@@ -82,9 +125,9 @@ export function getReferenceKeyVersion(
 export function verifyTeacher123ClipEvidence(
   lecture: LectureRecord,
   card: TopicCard,
-  rule?: StudyRule,
-): { verified: boolean; reason: string } {
-  if (lecture.lectureNumber !== 3) {
+  _rule?: StudyRule,
+) {
+  if (lecture.lectureNumber !== 3 || card.lectureNumber !== 3) {
     return {
       verified: false,
       reason: 'Check the marking currently supports verified Lecture 03 exercises only.',
@@ -97,7 +140,7 @@ export function verifyTeacher123ClipEvidence(
     decisionTs === '31:55' ||
     card.quiz?.revealTimestamp === '32:08';
 
-  if (isCloseVsWickClip && !lecture.assets.studyIndexRaw?.includes('"1-2-3"')) {
+  if (isCloseVsWickClip) {
     return {
       verified: false,
       reason:
@@ -105,46 +148,8 @@ export function verifyTeacher123ClipEvidence(
     };
   }
 
-  const isBundledDemo =
-    lecture.assets.sourceLabel === 'Bundled Lecture 03 Folder' && !card.customImageUrl;
-  if (isBundledDemo) {
-    return {
-      verified: false,
-      reason:
-        'Demonstration fixture: no real imported annotated Lecture 03 picture or verified 1–2–3 frame is loaded.',
-    };
-  }
-
-  const hasImportedEvidence =
-    Boolean(card.customImageUrl) || Boolean(lecture.assets.studyIndexRaw);
-  if (!hasImportedEvidence) {
-    return {
-      verified: false,
-      reason: 'No verified annotated 1–2–3 frame was imported for this topic.',
-    };
-  }
-
-  const combinedEvidenceText = [
-    card.title,
-    card.shortExplanation,
-    card.visibleNow,
-    card.customImageName ?? '',
-    rule?.title ?? '',
-    rule?.teacherStatement ?? '',
-    lecture.translationLines
-      .slice(0, 200)
-      .map((l) => l.text)
-      .join(' '),
-  ]
-    .join(' ')
-    .toLowerCase();
-
-  const explicitlyLabels123 =
-    /(?:1\s*[-–]\s*2\s*[-–]\s*3|point\s*1[\s\S]{0,80}point\s*2|points?\s*1,\s*2(?:,?\s*and|\s*[-–])\s*3|\bici\b[\s\S]{0,80}\b1\b[\s\S]{0,80}\b2\b)/i.test(
-      combinedEvidenceText,
-    );
-
-  if (!explicitlyLabels123) {
+  const points = importedTeacherPoints(lecture, card);
+  if (!points) {
     return {
       verified: false,
       reason:
@@ -154,6 +159,7 @@ export function verifyTeacher123ClipEvidence(
 
   return {
     verified: true,
+    points,
     reason: 'Verified imported Lecture 03 evidence explicitly labels points 1–2–3.',
   };
 }
@@ -468,54 +474,25 @@ export function buildVerifiedTeacher123Reference(
   lecture: LectureRecord,
   card: TopicCard,
   rule?: StudyRule,
-  botSide?: MarkingComparisonSide,
+  _botSide?: MarkingComparisonSide,
 ): MarkingComparisonSide | undefined {
   const verification = verifyTeacher123ClipEvidence(lecture, card, rule);
-  if (!verification.verified) {
+  if (!verification.verified || !verification.points) {
     return undefined;
   }
 
   const decisionTs = getMarkingDecisionTimestamp(card);
-  const visible = getDiagramVisibleCandles(card);
-
-  // Extract points from verified diagram labels if candles exist, otherwise align with bot or annotated image
-  const points: Record<MarkingPointSlot, PointMarking | null> = {
-    '1': null,
-    '2': null,
-    '3': null,
-  };
-
-  if (visible.length > 0) {
-    for (const slot of ['1', '2', '3'] as const) {
-      const idx = visible.findIndex((c) => c.label === slot);
-      if (idx >= 0) {
-        points[slot] = {
-          slot,
-          status: 'marked',
-          candleId: visible[idx].id,
-          label: `C${idx + 1}`,
-        };
-      } else if (botSide) {
-        points[slot] = botSide.points[slot];
-      }
-    }
-  }
-
   return {
     source: 'teacher',
-    points,
+    points: verification.points,
     summary: verification.reason,
     ruleId: rule?.id ?? card.linkedRuleId,
     timeframeLabel: card.diagram.timeframeLabel || 'Imported frame',
     lectureNumber: lecture.lectureNumber,
     timestamp: decisionTs,
-    pivotCandle: botSide?.pivotCandle,
-    confirmationCandle: botSide?.confirmationCandle,
     referenceImageUrl: card.customImageUrl,
     referenceImageName: card.customImageName,
-    verifiedLabel: card.customImageName
-      ? `Imported topic frame (${card.customImageName})`
-      : 'Verified study index clip',
+    verifiedLabel: 'Imported study index candle labels',
   };
 }
 

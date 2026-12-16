@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { sweepKey } from '../utils/chartDisplayModes';
+import { stopSummary } from '../utils/studyScenario';
+import { requiresStopReview } from '../utils/signalsAndOverlays';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -290,7 +293,7 @@ export function WhyMarkInspectorPanel({
       ...(e.secondCloseTime ? [{ label: '2nd Close Candle', value: formatEvidenceCandleLine(secondEv) ?? formatUtc(e.secondCloseTime) }] : []),
       ...(e.confirmationTime == null ? [] : [{ label: 'Confirmation candle closes', value: formatUtc(e.confirmationTime) }]),
       ...(e.kind === 'HANDOFF' ? [{ label: 'Evidence note', value: 'D-close reference unresolved · short-clip evidence.' }] : []),
-      { label: 'Triggered At', value: formatUtc(e.time) },
+      { label: 'Chart candle opens', value: formatUtc(e.time) },
     ];
   } else if (selectedMark.kind === 'mother') {
     const m = selectedMark.item;
@@ -340,16 +343,26 @@ export function WhyMarkInspectorPanel({
             : 'Observed next open ' + formatUtc(s.time)
           : 'Touch known by candle close ' + formatUtc(s.triggerConfirmedAt) + ' · exact intrabar time unknown' },
       ] : []),
-      { label: 'Entry Price / Zone', value: `${noEntry ? 'No entry · planned zone' : formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
+      { label: 'Entry Price / Zone', value: `${noEntry ? 'No entry · planned zone' : formatPrice(s.entryPrice)} (${s.entryZone[0] === s.entryZone[1] ? 'single level' : formatPrice(s.entryZone[0]) + '–' + formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
+      ...(s.stopEvidence ? [{ label: 'Stop source', value: stopSummary(s) },
+        { label: 'Stop known', value: formatUtc(s.stopEvidence.revealTime) },
+        { label: 'Stop evidence', value: s.stopEvidence.reviewReason ?? s.stopEvidence.statusAtTrigger }] : []),
       { label: 'Pip Setting', value: pipSetting != null ? `${pipSetting} (${pipKey} · ${studySettings?.stopBufferPips ?? 3} pips)` : `Structural stop · ${pipKey} pip not set` },
       { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${tp2 !== undefined ? `${formatPrice(tp2)} (${s.tp2Label})` : 'TP2 pending'}` },
-      { label: 'R:R & HTF', value: noEntry ? `Not scored · Context ${s.htfContextTf}` : s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
+      { label: 'R:R & HTF', value: requiresStopReview(s) ? 'Stop unverified · R withheld' : noEntry ? `Not scored · Context ${s.htfContextTf}` : s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
     ];
   }
 
+  const sweeps = selectedMark.kind === 'event' && selectedMark.item.kind === 'SWEEP'
+    ? recentEvents.filter(e => sweepKey(e) === sweepKey(selectedMark.item)) : [];
   return (
     <div className="rounded-lg border border-ivory-line bg-surface p-4 space-y-3">
+      {sweeps.length > 1 && <div className="flex flex-wrap items-center gap-2 text-xs">
+        <strong>Same reference · sweep opens</strong>
+        {sweeps.map(e => <button key={e.id} type="button" className="rounded border px-2 py-1"
+          aria-pressed={e.id === selectedMark.item.id} onClick={() => onSelectEvent?.(e)}>{formatUtc(e.time)}</button>)}
+      </div>}
       <div className="flex items-start justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
@@ -575,14 +588,10 @@ export function StudySignalsPanel({
             const lifecycleState = sig.lifecycleState ?? 'active';
             const approval = resolveSignalApprovalStatus(sig);
             const isCurrent = currentPlan?.id === sig.id && isSignalCurrentLifecycleState(lifecycleState);
-            const lifecycleLabel =
-              lifecycleState === 'waiting-next-open'
-                ? 'Waiting Next Open'
-                : isCurrent
-                  ? sig.planStatus === 'watch'
-                    ? 'Current · Watch'
-                    : 'Current · Active'
-                  : `Historical · ${lifecycleState}`;
+            const lifecycleLabel = isCurrent
+              ? lifecycleState === 'waiting-next-open' ? 'Waiting Next Open'
+                : sig.planStatus === 'watch' ? 'Current · Watch' : 'Current · Active'
+              : isSignalCurrentLifecycleState(lifecycleState) ? 'Review only' : `Historical · ${lifecycleState}`;
             return (
               <button
                 key={sig.id}
@@ -604,11 +613,11 @@ export function StudySignalsPanel({
                       }`}
                     >
                       {sig.model} {isLong ? 'LONG' : 'SHORT'}
-                      {sig.planStatus === 'invalid' ? ' · INVALID' : sig.planStatus === 'watch' ? ' · WATCH' : ''}
+                      {sig.planStatus === 'invalid' ? ' · INVALID' : isCurrent && sig.planStatus === 'watch' && lifecycleState !== 'waiting-next-open' ? ' · WATCH' : ''}
                     </span>
                     <span
                       className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                        lifecycleState === 'waiting-next-open'
+                        isCurrent && lifecycleState === 'waiting-next-open'
                           ? 'bg-amber-soft text-amber'
                           : isCurrent
                             ? 'bg-teal-soft text-teal'
@@ -659,12 +668,12 @@ export function StudySignalsPanel({
                   <div>
                     <span className="text-ink-muted">TP1 </span>
                     <span className="font-semibold text-teal">
-                      {formatPrice(sig.tp1)}
+                      {Number.isFinite(sig.tp1) ? formatPrice(sig.tp1) : sig.tp1Label || 'TP1 pending'}
                     </span>
                   </div>
                   <div>
                     <span className="text-ink-muted">R:R </span>
-                    <span className="font-semibold text-ink">{sig.riskReward == null ? '—' : `${sig.riskReward}:1`}</span>
+                    <span className="font-semibold text-ink">{requiresStopReview(sig) ? 'Stop unverified' : sig.riskReward == null ? '—' : `${sig.riskReward}:1`}</span>
                   </div>
                 </div>
 
@@ -740,7 +749,8 @@ export function CrossTfMatrixPanel({
               <th className="py-1.5 px-2 font-semibold">A–E</th>
               <th className="py-1.5 px-2 font-semibold">QML / BRK</th>
               <th className="py-1.5 px-2 font-semibold">BOS / MSS / CHoCH</th>
-              <th className="py-1.5 px-2 font-semibold">Sigs</th>
+              <th className="py-1.5 px-2 font-semibold">Study records</th>
+              <th className="py-1.5 pl-2 font-semibold">Last closed UTC</th>
               <th className="py-1.5 pl-2 font-semibold">Latest Event</th>
             </tr>
           </thead>
@@ -799,6 +809,7 @@ export function CrossTfMatrixPanel({
                         }
                       >
                         {res.parentDirection.toUpperCase()}
+                        {res.pendingMss && <span className="block text-amber">{res.pendingMss.direction} MSS pending 1/2</span>}
                       </span>
                     ) : (
                       <span className="text-ink-muted">lazy</span>
@@ -817,6 +828,7 @@ export function CrossTfMatrixPanel({
                   <td className="py-1.5 px-2 font-semibold text-ink">
                     {res ? sigCount : '—'}
                   </td>
+                  <td className="py-1.5 pl-2 text-ink-muted">{res?.lastClosedTime ? formatUtc(res.lastClosedTime) : '—'}</td>
                   <td className="py-1.5 pl-2 text-ink-muted max-w-[200px] truncate">
                     {latestEvt
                       ? `${latestEvt.label} · ${formatPrice(latestEvt.price)}`

@@ -72,6 +72,8 @@ export interface LiveCandle {
   close: number;
   volume: number;
   trades: number;
+  /** One or both activity fields were missing or invalid. A normalized zero is not proof of no trades. */
+  activityUnknown?: boolean;
   isClosed: boolean;
   aggregatedFrom?: LiveTimeframe;
   timeBasis?: TimeBasis;
@@ -323,6 +325,20 @@ export interface TimeframeStructureResult {
   closedCandleCount: number;
   lastClosedTime?: number | null;
   parentDirection: StructureDirection | 'neutral';
+  /** Current parent sequence, including a rolled 3.n acting as P1. */
+  activeParentSequenceId?: number;
+  /** One completed close beyond protected P2. This is not a confirmed event. */
+  pendingMss?: {
+    direction: StructureDirection;
+    sourceTf: LiveTimeframe;
+    price: number;
+    referenceTime: number;
+    firstCloseTime: number;
+    firstCloseCandleOpenTime: number;
+    closePrice: number;
+    count: 1;
+    required: 2;
+  };
   activeParentP1: number | null;
   activeParentP2: number | null;
   activeParentP3: number | null;
@@ -367,6 +383,21 @@ export type StudyApprovalStatus =
   | 'study-setting'
   | 'unresolved';
 
+/** Stop provenance frozen at the trigger close. The next open can only supply the distance. */
+export interface StudyStopEvidence {
+  entrySourceId: string;
+  sourceId: string;
+  sourceKind: StructureBoxZone['kind'] | 'sweep';
+  sourceTf: LiveTimeframe;
+  scope: StructureScope;
+  sourceTime: number;
+  revealTime: number;
+  touchedAt?: number;
+  statusAtTrigger: 'untested' | 'first-touch' | 'tested' | 'sweep';
+  distance: number | null;
+  reviewReason?: string;
+}
+
 export interface StudyTradeSignal {
   id: string;
   model: StudySignalModel;
@@ -384,6 +415,7 @@ export interface StudyTradeSignal {
   entryTiming?: 'touch' | 'next-open';
   entryZone: [number, number];
   stopLoss: number;
+  stopEvidence?: StudyStopEvidence;
   tp1: number;
   tp1Label: string;
   tp2: number;

@@ -103,6 +103,16 @@ export function isCandleClosedAt(closeTimeMs: number, nowMs: number = Date.now()
   return nowMs > closeTimeMs;
 }
 
+function hasKnownActivity(c: LiveCandle): boolean {
+  return !c.activityUnknown && Number.isFinite(c.volume) && c.volume >= 0 &&
+    Number.isSafeInteger(c.trades) && c.trades >= 0;
+}
+
+function isCarryForward(c: LiveCandle): boolean {
+  return c.volume === 0 && c.trades === 0 && !c.activityUnknown &&
+    c.open === c.high && c.high === c.low && c.low === c.close;
+}
+
 /**
  * Aggregates smaller-timeframe candles into UTC-aligned buckets for `targetTf`.
  * Preserves causal accuracy:
@@ -161,10 +171,18 @@ export function aggregateCandlesUtc(
     const items = bucket.items;
     const first = items[0];
     const last = items[items.length - 1];
-    let high = first.high;
-    let low = first.low;
+    // A flat, explicitly empty interval carries the prior price. It covers
+    // time but cannot supply a trade price in a bucket that has real trades.
+    // For wholly empty windows retain the provider's original price path.
+    const hasTrades = items.some(c => (Number.isSafeInteger(c.trades) && c.trades > 0) ||
+      (Number.isFinite(c.volume) && c.volume > 0));
+    let firstPrice: LiveCandle | undefined;
+    let lastPrice: LiveCandle | undefined;
+    let high = -Infinity;
+    let low = Infinity;
     let volume = 0;
     let trades = 0;
+    let activityUnknown = false;
     let hasInteriorGap = false;
     let anyOpenConstituent = false;
     let anyPartialConstituent = false;
@@ -173,10 +191,15 @@ export function aggregateCandlesUtc(
 
     for (let idx = 0; idx < items.length; idx += 1) {
       const c = items[idx];
-      if (c.high > high) high = c.high;
-      if (c.low < low) low = c.low;
-      volume += c.volume;
-      trades += c.trades;
+      if (!hasTrades || !isCarryForward(c)) {
+        firstPrice ??= c;
+        lastPrice = c;
+        if (c.high > high) high = c.high;
+        if (c.low < low) low = c.low;
+      }
+      if (!hasKnownActivity(c)) activityUnknown = true;
+      if (Number.isFinite(c.volume) && c.volume >= 0) volume += c.volume;
+      if (Number.isSafeInteger(c.trades) && c.trades >= 0) trades += c.trades;
       if (!c.isClosed) {
         anyOpenConstituent = true;
       }
@@ -218,12 +241,13 @@ export function aggregateCandlesUtc(
     out.push({
       openTime: bucket.start,
       closeTime,
-      open: first.open,
+      open: (firstPrice ?? first).open,
       high,
       low,
-      close: last.close,
+      close: (lastPrice ?? last).close,
       volume,
       trades,
+      ...(activityUnknown ? { activityUnknown: true } : {}),
       isClosed: closed,
       aggregatedFrom: sourceTf,
       timeBasis: 'calendar-resampled',
@@ -353,6 +377,10 @@ export function mergeCandlesByOpenTime(
       return;
     }
     if (!isClosed && previous?.isClosed) return;
+    // REST snapshots are stamped when requested. A delayed response may fill
+    // gaps, but must not rewind a forming candle observed later on the stream.
+    if (!isClosed && previous?.firstKnownTime != null && c.firstKnownTime != null &&
+        previous.firstKnownTime > c.firstKnownTime) return;
     map.set(c.openTime, {
       ...c,
       isClosed,
@@ -383,4 +411,20 @@ export function mergeCandlesByOpenTime(
     }
   }
   return sorted;
+}
+
+/** Recheck the provider once after the close boundary, even if the market is quiet. */
+export function scheduleCloseRefill(closeTime: number, refill: () => void): () => void {
+  const boundary = getCloseBoundaryTimeMs(closeTime);
+  let timer: number;
+  const arm = () => {
+    // A native monthly interval can exceed the browser's signed 32-bit timer.
+    const delay = Math.min(2_147_483_647, Math.max(0, boundary - Date.now()));
+    timer = window.setTimeout(() => {
+      if (Date.now() < boundary) arm();
+      else refill();
+    }, delay);
+  };
+  arm();
+  return () => window.clearTimeout(timer);
 }

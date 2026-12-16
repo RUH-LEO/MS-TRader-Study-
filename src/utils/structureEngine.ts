@@ -978,7 +978,10 @@ export function evaluateTimeframeStructure(
         const beyondFar = dz.direction === 'bullish'
           ? curr.close > dz.top
           : curr.close < dz.bottom;
-        const streak = beyondFar ? (doubleReturnBeyondCloses.get(dz.id) ?? 0) + 1 : 0;
+        // Filtering a missing or partial candle must not join two separate runs.
+        const contiguous = i > 0 && areContiguousStudyEvidenceBars(closedCandles[i - 1], curr);
+        const previous = contiguous ? doubleReturnBeyondCloses.get(dz.id) ?? 0 : 0;
+        const streak = beyondFar && isCompleteStudyEvidenceBar(curr) ? previous + 1 : 0;
         doubleReturnBeyondCloses.set(dz.id, streak);
         if (streak >= 2) {
           dz.status = 'historical';
@@ -2053,9 +2056,10 @@ export function evaluateTimeframeStructure(
             direction,
             label: isBull ? 'Sweep < P2' : 'Sweep > P2',
             price: rawP2,
-          markedReferencePrice: p2Price,
-          referenceTime: closedCandles[p2Idx].openTime,
+            markedReferencePrice: p2Price,
+            referenceTime: closedCandles[p2Idx].openTime,
             time: curr.openTime,
+            confirmationTime: getCloseBoundaryTime(curr),
             candleIdx: i,
             rule: makeRule('L04-SWEEP', 'Lecture 04 / L13', 'Wick traded past protected P2 and closed back inside — sweep only, not MSS.', 'teacher-rule', codebookRules),
             evidence: [toEvidence('Protected P2', closedCandles[p2Idx]), toEvidence('Sweep Candle', curr)],
@@ -2226,8 +2230,10 @@ export function evaluateTimeframeStructure(
           markedReferencePrice: p2Price,
           referenceTime: closedCandles[p2Idx].openTime,
           time: curr.openTime,
+          confirmationTime: getCloseBoundaryTime(curr),
           candleIdx: i,
           firstCloseTime: closedCandles[mssFirstCloseIdx].openTime,
+          secondCloseTime: curr.openTime,
           rule: makeRule(
             'L04-FAILED-MSS',
             'Lecture 04 / L10',
@@ -2904,6 +2910,8 @@ export function evaluateTimeframeStructure(
     fvgs.push(fvg);
   }
 
+  const pendingClose = mssFirstCloseIdx === closedCandles.length - 1 ? closedCandles.at(-1) : undefined;
+  const protectedP2 = p2Idx == null ? undefined : closedCandles[p2Idx];
   return {
     feed,
     instrument,
@@ -2916,6 +2924,20 @@ export function evaluateTimeframeStructure(
     courseDoubleReturns,
     fvgs,
     parentDirection: confirmedParentPoints > 0 ? direction : 'neutral',
+    activeParentSequenceId: sequenceId,
+    ...(pendingClose && protectedP2 ? {
+      pendingMss: {
+        direction: direction === 'bullish' ? 'bearish' : 'bullish',
+        sourceTf: timeframe,
+        price: direction === 'bullish' ? protectedP2.low : protectedP2.high,
+        referenceTime: protectedP2.openTime,
+        firstCloseCandleOpenTime: pendingClose.openTime,
+        firstCloseTime: getCloseBoundaryTime(pendingClose),
+        closePrice: pendingClose.close,
+        count: 1,
+        required: 2,
+      },
+    } : {}),
     activeParentP1: p1Price,
     activeParentP2: p2Price,
     activeParentP3: p3Price,

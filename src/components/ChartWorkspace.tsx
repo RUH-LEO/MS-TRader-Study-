@@ -158,7 +158,9 @@ export function ChartWorkspace(props: LiveMarkingViewProps) {
     setCount(n);
   };
   const activateTeachingPreset = () => {
-    setPanels((old) => applyTeachingLayout(old, old[active]?.coin ?? 'BTC'));
+    setPanels((old) => applyTeachingLayout(
+      old, old[active]?.coin ?? 'BTC', sync.replay ? old[active]?.replay : undefined,
+    ));
     setActive(0);
     setCount(4);
   };

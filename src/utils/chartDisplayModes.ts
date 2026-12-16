@@ -1,6 +1,8 @@
 import type { ChartAppearance } from '../components/chartAppearance';
 import type {
   AutoFib,
+  CrossTfOverlayItem,
+  StructureEventMark,
   LiveDisplayMode,
   LiveOverlayVisibility,
   LiveStudySettings,
@@ -12,7 +14,7 @@ import type {
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
 import { selectFreshAutoFib } from './autoFibs';
-import { eligibleStudyPlanLines, hasNoStudyEntry, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
+import { eligibleStudyPlanLines, hasNoStudyEntry, requiresStopReview, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
   id: LiveDisplayMode;
@@ -487,6 +489,7 @@ export function classifyMarkForInspector(
   if (tp2 === undefined) {
     incompleteConditions.push('TP2 pending · confirmed extension and structure overlap required.');
   }
+  if (requiresStopReview(sig)) incompleteConditions.push('Stop unverified · ' + sig.stopEvidence?.reviewReason);
   if (sig.ambiguousOrderReason) {
     incompleteConditions.push(sig.ambiguousOrderReason);
   }
@@ -504,7 +507,7 @@ export function classifyMarkForInspector(
     confirmationUtc: fmtUtc(sig.triggerConfirmedAt ?? sig.time),
     groundedLectureRef,
     validityStatus: `${sig.lifecycleState ?? 'active'} · ${approvalStatus}${pipSetting != null ? ` · ${pipKey} pip ${pipSetting}` : ''}`,
-    invalidationCondition: `Study stop invalidation at ${fmtNum(sig.stopLoss)}.`,
+    invalidationCondition: requiresStopReview(sig) ? 'Stop unverified · inspect source before using this level.' : `Study stop invalidation at ${fmtNum(sig.stopLoss)}.`,
     incompleteConditions,
   };
 }
@@ -577,12 +580,14 @@ export type EffectiveOverlayStatus =
   | 'off'
   | 'enabled'
   | 'hidden-by-layers'
+  | 'no-trigger'
+  | 'waiting-next-open'
   | 'waiting-for-anchors'
   | 'outside-viewport';
 
 export interface EffectiveOverlayDescriptor {
   status: EffectiveOverlayStatus;
-  label: 'off' | 'enabled' | 'hidden by Layers' | 'waiting for anchors' | 'outside viewport';
+  label: 'off' | 'enabled' | 'hidden by Layers' | 'waiting for anchors' | 'no current trigger' | 'waiting next open' | 'levels pending' | 'outside viewport';
   detail: string;
 }
 
@@ -718,34 +723,62 @@ export function resolveEffectiveOverlayStates(params: {
           ? `Hidden while Step 2 check mode (Parent only) is active on ${timeframe}.`
           : `Hidden by Layers (${timeframe} Model entries or Entry/SL/TP layer/source disabled).`,
       };
+    } else if (freshPlan?.lifecycleState === 'waiting-next-open') {
+      entrySlTp = {
+        status: 'waiting-next-open', label: 'waiting next open',
+        detail: 'The trigger closed. Waiting for the contiguous next open.',
+      };
     } else if (freshPlan && eligibleStudyPlanLines(freshPlan).some(
       ({ key }) => appearance.layers[key].visible && appearance.layers[key].sources.includes(timeframe),
     )) {
-      const stateTag =
-        freshPlan.lifecycleState === 'waiting-next-open'
-          ? 'Waiting Next Open'
-          : freshPlan.planStatus === 'watch'
-            ? 'Watch'
-            : 'Active';
+      const stateTag = freshPlan.planStatus === 'watch' ? 'Watch' : 'Active';
       entrySlTp = {
         status: 'enabled',
         label: 'enabled',
-        detail: `${timeframe} ${freshPlan.model} ${freshPlan.direction.toUpperCase()} (${stateTag}) active.`,
+        detail: `${timeframe} ${freshPlan.model} ${freshPlan.direction.toUpperCase()} (${stateTag}) · study only.`,
       };
     } else {
-      entrySlTp = {
+      entrySlTp = freshPlan ? {
         status: 'waiting-for-anchors',
-        label: 'waiting for anchors',
-        detail: freshPlan?.lifecycleState === 'waiting-next-open'
-          ? 'Waiting for the contiguous next open; no eligible price lines yet.'
-          : freshPlan
-            ? `No eligible ${timeframe} prices for the enabled Entry/SL/TP layers yet.`
-            : `Waiting for eligible ${timeframe} model trigger & anchors at current cutoff.`,
+        label: 'levels pending',
+        detail: `No eligible ${timeframe} prices for the selected layers yet.`,
+      } : {
+        status: 'no-trigger',
+        label: 'no current trigger',
+        detail: `No current ${timeframe} setup meets the study display criteria at this cutoff.`,
       };
     }
   }
 
   return { autoFib, entrySlTp };
+}
+
+// A shared price alone cannot identify the owner of a sweep.
+export function sweepKey(e: StructureEventMark) {
+  return [e.kind, e.sourceTf, e.scope, e.direction, e.price, e.label, e.referenceTime ?? e.id].join('|');
+}
+
+export function visibleImportedMarks(items: CrossTfOverlayItem[], overlays: LiveOverlayVisibility, appearance: ChartAppearance) {
+  if (overlays.step2CheckMode || !overlays.showCrossTfOverlays || !appearance.layers.imports.visible) return [];
+  const visible = { parent: overlays.showParent123, local: overlays.showLocalAE, bos: overlays.showBos,
+    mss: overlays.showMss, choch: true, sweep: overlays.showSweepsAndFailedMss,
+    qml: overlays.showQmlBoxes, breaker: overlays.showBreakerBoxes };
+  return items.filter(({ sourceTf, chartLayer, status }) =>
+    overlays.crossTfSources.includes(sourceTf) && appearance.layers.imports.sources.includes(sourceTf) &&
+    (status !== 'historical' || (overlays.showHistoricalBoxes && appearance.layers.historical.visible &&
+      appearance.layers.historical.sources.includes(sourceTf))) &&
+    (!chartLayer || (visible[chartLayer] && appearance.layers[chartLayer].visible &&
+      appearance.layers[chartLayer].sources.includes(sourceTf))));
+}
+
+export function visibleContextAreas(areas: StructureBoxZone[], overlays: LiveOverlayVisibility, appearance: ChartAppearance) {
+  return areas.filter(area => {
+    const layer = appearance.layers[area.kind === 'QML' ? 'qml' : 'breaker'];
+    const local = appearance.layers.local;
+    return layer.visible && layer.sources.includes(area.sourceTf) &&
+      (area.kind === 'QML' ? overlays.showQmlBoxes : overlays.showBreakerBoxes) &&
+      (area.scope !== 'local' || (overlays.showLocalAE && local.visible && local.sources.includes(area.sourceTf)));
+  });
 }
 
 export function selectContextScenario(params: {
@@ -767,14 +800,9 @@ export function selectContextScenario(params: {
     lastPrice,
   } = params;
   if (!showProjection || !atLatest || step2CheckMode) return undefined;
-  if (currentPlan && Number.isFinite(currentPlan.tp1)) return undefined;
-  const expectedDir = currentPlan
-    ? currentPlan.direction === 'long'
-      ? 'bullish'
-      : 'bearish'
-    : parentDirection && parentDirection !== 'neutral'
-      ? parentDirection
-      : undefined;
+  // A watch owns its scenario even while TP1 is pending or its stop is under review.
+  if (currentPlan) return undefined;
+  const expectedDir = parentDirection && parentDirection !== 'neutral' ? parentDirection : undefined;
   const price = lastPrice ?? 0;
   return [...contextAreas]
     .filter((area) => !expectedDir || area.direction === expectedDir)

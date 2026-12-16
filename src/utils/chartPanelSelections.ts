@@ -23,12 +23,13 @@ export function initialPanelSelections(input: unknown = []): PanelSelection[] {
 export function applyTeachingLayout(
   panels: readonly PanelSelection[],
   activeCoin: string,
+  linkedReplay?: ReplayPosition,
 ): PanelSelection[] {
   const coin = activeCoin || 'BTC';
   return TEACHING_TIMEFRAMES.map((tf, index) => ({
     coin,
     tf,
-    replay: panels[index]?.replay ?? { active: false, cutoff: 0 },
+    replay: linkedReplay ?? panels[index]?.replay ?? { active: false, cutoff: 0 },
   }));
 }
 

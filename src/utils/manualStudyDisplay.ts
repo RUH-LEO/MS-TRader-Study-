@@ -1,7 +1,7 @@
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import type { LiveCandle, LiveTimeframe, SeriesContinuityReport, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
 import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
-import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, validatedStudyTp2 } from './signalsAndOverlays';
+import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, requiresStopReview, validatedStudyTp2 } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
 
@@ -38,8 +38,10 @@ export function manualStudyCandidates(
       signal.time > cutoff ? null : price(signal.entryPrice);
     const stop = price(signal.stopLoss), tp1 = price(signal.tp1), tp2 = validatedStudyTp2(signal) ?? null;
     const sign = signal.direction === 'long' ? 1 : -1;
-    const geometry = assessStudyPlan(signal.direction,entry ?? NaN,stop ?? NaN,tp1 ?? NaN);
-    const rr = (target: number | null) => entry != null && stop != null && target != null &&
+    const review = requiresStopReview(signal);
+    const assessed = assessStudyPlan(signal.direction,entry ?? NaN,stop ?? NaN,tp1 ?? NaN);
+    const geometry = review ? {...assessed, ratio:null} : assessed;
+    const rr = (target: number | null) => !review && entry != null && stop != null && target != null &&
       (entry-stop)*sign>0 && (target-entry)*sign>0 ? (target-entry)/(entry-stop) : null;
     const rows = [
       {label:'Entry',price:entry,ratio:null,note:rejectedBeforeEntry ? 'No entry' : lifecycle.state === 'waiting-next-open' ? 'Next open pending' : 'Pending'},
@@ -48,6 +50,8 @@ export function manualStudyCandidates(
       {label:'TP2',price:tp2,ratio:rr(tp2),note:Number.isFinite(signal.tp2) && tp2 == null ? 'Check target evidence' : 'Pending / not defined'},
     ] as const;
     const observed = {...signal,entryPrice:entry ?? NaN,lifecycleState:lifecycle.state,lifecycleReason:lifecycle.reason,
+      stopEvidence:entry == null && signal.stopEvidence ? {...signal.stopEvidence, distance:null} : signal.stopEvidence,
+      riskReward:review ? null : signal.riskReward,
       resolvedAt:lifecycle.resolvedAt,resolvedCandleTime:lifecycle.resolvedCandleTime,expectedNextOpenTime:lifecycle.expectedNextOpenTime,ambiguousOrderReason:lifecycle.ambiguousOrderReason};
     return {signal:observed,isCurrent,rows,geometry};
   });
@@ -66,23 +70,33 @@ export function manualStudyStructureLinks(
     const structure = structures[tf];
     const role = LIVE_TIMEFRAMES.indexOf(tf) > index ? 'Top-down' : 'Bottom-up';
     const closedKnown = structure?.lastClosedTime != null && structure.lastClosedTime <= cutoff;
-    const active = closedKnown
-      ? [structure.activeParentP1,structure.activeParentP2,structure.activeParentP3]
-          .map((level,i)=> level == null ? undefined : structure.points.reduce<StructurePointMark | undefined>((latest,point)=>
-            point.sourceTf === tf && point.scope === 'parent' && point.pointKey === String(i+1) &&
-            point.direction === structure.parentDirection && point.price === level && point.confirmTime != null &&
-            point.confirmTime <= cutoff && point.extremeTime <= cutoff && (!latest || point.confirmTime >= latest.confirmTime!)
-            ? point : latest, undefined))
-          .filter((point): point is StructurePointMark => point != null)
-      : [];
-    const p2 = active.find(p=>p.pointKey === '2');
+    const active: StructurePointMark[] = [];
+    if (closedKnown) {
+      const levels = [structure.activeParentP1, structure.activeParentP2, structure.activeParentP3];
+      // A 3.n roll takes the P1 role but keeps the original wick, key and decision time.
+      // The active sequence outranks a matching price on an older leg.
+      for (const point of structure.points) {
+        if (point.sourceTf !== tf || point.scope !== 'parent' || point.direction !== structure.parentDirection ||
+            point.status !== 'confirmed' || point.confirmTime == null || point.confirmTime > cutoff ||
+            point.extremeTime > cutoff || (structure.activeParentSequenceId != null &&
+              point.sequenceId !== structure.activeParentSequenceId)) continue;
+        const rolled = point.pointKey.startsWith('3.');
+        const slot = rolled ? 0 : ['1', '2', '3'].indexOf(point.pointKey);
+        if (slot < 0 || levels[slot] == null) continue;
+        // The native roll marker uses the original wick even with a filtered active price.
+        if (point.price !== levels[slot] && !(rolled && structure.activeParentSequenceId != null)) continue;
+        if (!active[slot] || active[slot].confirmTime! <= point.confirmTime) active[slot] = point;
+      }
+    }
+    const points = active.filter(Boolean);
+    const p2 = points.find(p=>p.pointKey === '2');
     const status = capabilities[tf]?.mode === 'unavailable' ? 'Unavailable' :
       !structure || structure.closedCandleCount === 0 ? 'Not loaded' :
       !closedKnown ? 'No comparable snapshot at this cutoff' :
       !p2 || structure.parentDirection === 'neutral' ? 'Structure pending' :
       direction == null || direction === 'neutral' ? 'Structure available' :
       structure.parentDirection === direction ? 'Aligned structure' : 'Conflicting structure';
-    return {tf,role,status,points:capabilities[tf]?.mode === 'unavailable' ? [] : active,lastClosed:closedKnown ? structure.lastClosedTime : null};
+    return {tf,role,status,points:capabilities[tf]?.mode === 'unavailable' ? [] : points,lastClosed:closedKnown ? structure.lastClosedTime : null};
   });
 }
 
@@ -135,10 +149,12 @@ export function manualStudyEvidenceStatus(input: {
     : { code:'no-data', label:'No closed candle data available' };
   if (visible.some(({signal}) => signal.lifecycleState === 'waiting-next-open'))
     return { code:'next-open', label:'Waiting for the contiguous next open' };
+  if (visible.some(({signal}) => requiresStopReview(signal)))
+    return { code:'stop-review', label:'Stop needs review · R and target projection withheld' };
   if (visible.some(({rows}) => rows[0].price != null && rows[1].price != null && rows[2].price != null))
     return { code:'watch', label:'Study Watch · no order' };
   if (visible.length) return { code:'waiting-confirmation', label:'Waiting for confirmation or study anchors' };
-  if (current.some(({rows}) => rows[2].ratio != null && rows[2].ratio < MS_STUDY_MIN_TP1_R - 1e-10))
+  if (current.some(({signal}) => !passesManualStudyFloor(signal)))
     return { code:'below-floor', label:'Current setup hidden by the 0.5R TP1 display floor' };
   if (lifecycleGap || continuity?.discontinuities.some(gap => gap.nextOpenTime === last.openTime) ||
       closed.at(-1)?.hasGap)

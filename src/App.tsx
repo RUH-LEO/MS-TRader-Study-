@@ -807,12 +807,10 @@ export default function App() {
             activeLecture.lectureNumber,
           )
         : undefined;
-    const teacherSnapshot = buildVerifiedTeacher123Reference(
-      activeLecture,
-      effectiveMarkingCard,
-      markingRule,
-      botSnapshot,
-    );
+    // Candle IDs on a diagram cannot grade coordinates on a still frame.
+    const teacherSnapshot = markingSurfaceMode === 'diagram'
+      ? buildVerifiedTeacher123Reference(activeLecture, effectiveMarkingCard, markingRule)
+      : undefined;
     const firstDisagreement = findFirstMarkingDisagreement(
       markingUserMarks,
       teacherSnapshot,
@@ -1697,7 +1695,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-ivory text-ink">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-ivory-line bg-ivory/95 backdrop-blur-xs">
+      <header className={`${currentView === 'live-marking' ? 'relative' : 'sticky top-0'} z-30 border-b border-ivory-line bg-ivory/95 backdrop-blur-xs`}>
         <div className="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-4">
             <button
@@ -2089,11 +2087,9 @@ export default function App() {
                   markingRevealed={markingRevealed}
                   activeAttempt={markingActiveAttempt}
                   teacherVerificationReason={
-                    verifyTeacher123ClipEvidence(
-                      activeLecture,
-                      effectiveMarkingCard,
-                      markingRule,
-                    ).reason
+                    markingSurfaceMode === 'diagram'
+                      ? verifyTeacher123ClipEvidence(activeLecture, effectiveMarkingCard, markingRule).reason
+                      : 'Still-frame marks require a separate reference with verified frame coordinates.'
                   }
                   onWatchEvidence={(ts) => handleWatchExample(ts)}
                   onSaveOpenQuestion={handleSaveMarkingOpenQuestion}

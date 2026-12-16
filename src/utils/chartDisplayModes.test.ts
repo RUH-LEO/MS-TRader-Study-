@@ -514,7 +514,7 @@ test('resolveEffectiveOverlayStates resolves off, hidden by Layers, waiting for 
   assert.equal(checkMode.autoFib.label, 'hidden by Layers');
   assert.equal(checkMode.entrySlTp.label, 'hidden by Layers');
 
-  // 4. Switch 15m -> 1m with Layers allowing 1m, but no Fib anchors and no fresh plan -> 'waiting for anchors'
+  // 4. No Fib anchors and no fresh model are independent conditions.
   const s1m = evaluateTimeframeStructure([], '1m');
   const waiting1m = resolveEffectiveOverlayStates({
     overlays: baseOverlays,
@@ -527,8 +527,12 @@ test('resolveEffectiveOverlayStates resolves off, hidden by Layers, waiting for 
   });
   assert.equal(waiting1m.autoFib.status, 'waiting-for-anchors');
   assert.equal(waiting1m.autoFib.label, 'waiting for anchors');
-  assert.equal(waiting1m.entrySlTp.status, 'waiting-for-anchors');
-  assert.equal(waiting1m.entrySlTp.label, 'waiting for anchors');
+  assert.equal(waiting1m.entrySlTp.status, 'no-trigger');
+  assert.equal(waiting1m.entrySlTp.label, 'no current trigger');
+  const anchored = effective({appearance:baseAppearance, freshPlan:null});
+  assert.equal(anchored.autoFib.status, 'enabled');
+  assert.equal(anchored.entrySlTp.status, 'no-trigger');
+  assert.equal(effective({freshPlan:samplePlan('1h', {lifecycleState:'waiting-next-open'})}).entrySlTp.label, 'waiting next open');
 
   // 5. Turned OFF in Mode bar -> 'off'
   const offState = resolveEffectiveOverlayStates({

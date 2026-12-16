@@ -343,9 +343,8 @@ test('Batch 1 §1: Renderer draws outline, shaded open-to-far band, dashed near 
   assert.match(inspHtml, /\[App wording — not a lecture rule\]/);
 });
 
-test('Batch 1 §2: All 18 rows of example-candles JSON, exact Decision 4 boundaries, no revival, forming bar isolation & mirrors', () => {
-  const examplesPath = resolve(process.cwd(), 'public/assets/aistudio/example-candles_40b637b5.json');
-  if (existsSync(examplesPath)) {
+const examplesPath = process.env.MS_EXAMPLES_FIXTURE_PATH ?? resolve(process.cwd(), 'public/assets/aistudio/example-candles_40b637b5.json');
+test('Batch 1 §2: 18 example candles from the private attachment', { skip: !existsSync(examplesPath) && 'Set MS_EXAMPLES_FIXTURE_PATH to run the examples' }, () => {
     const examplesJson = JSON.parse(readFileSync(examplesPath, 'utf8')) as {
       examples: {
         sheet: number;
@@ -388,8 +387,9 @@ test('Batch 1 §2: All 18 rows of example-candles JSON, exact Decision 4 boundar
       if (ex.illustrated === 'UNRESOLVED (a)') assert.equal(stepDec.subcase, 'a');
       if (ex.illustrated === 'UNRESOLVED (b)') assert.equal(stepDec.subcase, 'b');
     }
-  }
+});
 
+test('Batch 1 §2: exact Decision 4 boundaries, no revival, forming bar isolation & mirrors', () => {
   // Exact boundary checks & mirrors
   const redMother = makeBar(1, 110, 111, 106, 107);
   // Wick < 106 with close back inside (106.5) -> pending
@@ -455,9 +455,8 @@ test('Batch 1 §2: All 18 rows of example-candles JSON, exact Decision 4 boundar
   assert.equal(mAWins.subcase, 'a');
 });
 
-test('Batch 1 §3: Engine replay cases, T2-04(e) predicate vs production tracker, and Fixture A mirror', () => {
-  const replayPath = resolve(process.cwd(), 'public/assets/aistudio/engine-replay-cases_cbf8de41.json');
-  if (existsSync(replayPath)) {
+const replayPath = process.env.MS_REPLAY_FIXTURE_PATH ?? resolve(process.cwd(), 'public/assets/aistudio/engine-replay-cases_cbf8de41.json');
+test('Batch 1 §3: private engine replay cases', { skip: !existsSync(replayPath) && 'Set MS_REPLAY_FIXTURE_PATH to run replay cases' }, () => {
     const replayJson = JSON.parse(readFileSync(replayPath, 'utf8')) as {
       cases: {
         scenario: string;
@@ -490,8 +489,9 @@ test('Batch 1 §3: Engine replay cases, T2-04(e) predicate vs production tracker
       assert.equal(p1.price, c.observed_confirmed_P1);
       assert.equal(p1.rule.ruleId, c.rule);
     }
-  }
+});
 
+test('Batch 1 §3: T2-04(e) predicate vs production tracker and Fixture A mirror', () => {
   // T2-04(e) check: Mother O110/H111/L106/C107 + Decision O109/H111.5/L104/C105.5
   const impulse = makeBar(0, 100, 110.5, 99.5, 110);
   const motherE = makeBar(1, 110, 111, 106, 107);
@@ -528,7 +528,7 @@ test('Batch 1 §3: Engine replay cases, T2-04(e) predicate vs production tracker
 });
 
 test('Batch 1 / Zeela 1h BTC regression cases (cutoff 2026-12-10T22:00Z) + symmetric mirrors', (t) => {
-  const zeelaPath = resolve(process.cwd(), 'public/assets/aistudio/zeela-BTC-HL-1h-at-20261210T2200Z_1d6eb0f0.json');
+  const zeelaPath = process.env.MS_H1_FIXTURE_PATH ?? resolve(process.cwd(), 'public/assets/aistudio/zeela-BTC-HL-1h-at-20261210T2200Z_1d6eb0f0.json');
   if (!existsSync(zeelaPath)) {
     t.skip('Optional attachment zeela-BTC-HL-1h-at-20261210T2200Z_1d6eb0f0.json removed from public/assets');
     return;

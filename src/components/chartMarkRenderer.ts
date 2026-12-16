@@ -11,9 +11,11 @@ import type {
   WhyMarkTarget,
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan, validatedStudyTp2 } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
+import { buildHypotheticalScenarioBars, planScenario, recentRange, type HypotheticalScenarioBar } from '../utils/studyScenario';
+export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
-import { autoFibIntersectsViewport, selectNativeAutoFib } from '../utils/chartDisplayModes';
+import { autoFibIntersectsViewport, selectNativeAutoFib, sweepKey } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
 import { placePriceRail } from './priceRail';
@@ -35,6 +37,7 @@ interface Scene {
   width: number;
   height: number;
   slot: number;
+  labelGutter?: number;
   candleWidth: number;
   candles: readonly LiveCandle[];
   nextOpenTime?: number;
@@ -120,47 +123,7 @@ interface Label {
   painted?: boolean;
   parts?: Label[];
 }
-export interface HypotheticalScenarioBar {
-  bar: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-}
 
-export function buildHypotheticalScenarioBars(
-  waypoints: readonly { bar: number; price: number }[],
-  avgBarSpan: number,
-): HypotheticalScenarioBar[] {
-  const safeSpan = Math.max(1e-6, avgBarSpan);
-  const bars: HypotheticalScenarioBar[] = [];
-  let open = waypoints[0].price;
-  let segment = 1;
-  for (let bar = 1; bar <= 10; bar++) {
-    while (segment < waypoints.length - 1 && bar > waypoints[segment].bar) segment++;
-    const previous = waypoints[segment - 1];
-    const next = waypoints[segment];
-    const fraction = (bar - previous.bar) / Math.max(1, next.bar - previous.bar);
-    const progress = fraction * fraction * (3 - 2 * fraction);
-    const baseClose = previous.price + (next.price - previous.price) * progress;
-    // Slight deterministic counter-bar wiggle so hypothetical bars read as individual candlesticks, never a flat line
-    const pullbackTick = bar % 3 === 0 ? -Math.sign(next.price - previous.price || 1) * safeSpan * 0.22 : 0;
-    const minBody = Math.max(safeSpan * 0.14, Math.abs(next.price - previous.price) * 0.03);
-    let close = baseClose + pullbackTick;
-    if (bar === 10) {
-      close = next.price;
-    } else if (Math.abs(close - open) < minBody) {
-      const dir = next.price >= open ? 1 : -1;
-      close = open + dir * minBody;
-    }
-    const wickPad = Math.max(safeSpan * 0.28, Math.abs(close - open) * 0.35);
-    const high = Math.max(open, close) + wickPad * (bar % 2 === 0 ? 1.05 : 0.72);
-    const low = Math.min(open, close) - wickPad * (bar % 2 === 1 ? 1.05 : 0.72);
-    bars.push({ bar, open, high, low, close });
-    open = close;
-  }
-  return bars;
-}
 
 export function renderChartMarks(s: Scene): ChartHit[] {
   const { ctx, priceToY, timeToX, width, height, appearance, overlays } = s;
@@ -171,7 +134,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   const first = s.candles[0].openTime,
     last = s.candles[s.candles.length - 1].closeTime;
   const check = overlays.step2CheckMode;
-  const isDenseIntraday = s.timeframe === '1m' || s.timeframe === '15m';
+  // Keep the ten hypothetical candles clear of level captions and their leaders.
+  const scenarioStart = timeToX(s.candles.at(-1)!.openTime) + s.slot / 2;
+  const gutter = s.labelGutter ?? 0;
+  const labelRight = !gutter && !check && (s.projection || s.contextScenario)
+    ? Math.max(40, Math.min(width, scenarioStart - 4)) : width;
+  const sourceDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const isDenseIntraday = ['1m', '5m', '15m', '30m'].includes(s.timeframe);
   const reduceDenseBadges = !check && !overlays.showHistoricalBoxes && isDenseIntraday;
   const hits: ChartHit[] = [];
   const pushZoneHits = (
@@ -191,6 +160,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     hits.push({ id: `${id}-left-edge`, x1: x1 - 3, x2: x1 + 3, y1: top, y2: bottom, priority: 4, target });
   };
   // Pre-reserve top-left Draw overlay control area so chart badges never paint beneath it.
+  const narrow = width < 550;
   const occupied: Rect[] = [{ x1: 0, y1: 0, x2: 80, y2: 42 }];
   const plane = (key: ChartLayer, tf: LiveTimeframe = s.timeframe) =>
     appearance.layers[key].visible && appearance.layers[key].sources.includes(tf);
@@ -337,40 +307,49 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     y1: priceToY(c.high) - 3,
     y2: priceToY(c.low) + 3,
   }));
+  // All leaders go underneath the finished badges, including those placed on the price rail.
+  const paintBadges: (() => void)[] = [];
   function paintLabel(l: Label, showCaption: boolean, railTop?: number): boolean {
     const st = appearance.layers[l.layer],
       textSize = clamp(st.textSize + s.fontOffset, 8, 24);
     ctx.save();
     ctx.font = `600 ${textSize}px ui-monospace, monospace`;
-    const w = Math.min(Math.max(1, width - (railTop === undefined ? 4 : 26)), Math.max(18, ctx.measureText(l.text).width + 8)),
+    const mobileEdge = Math.min(188, width * 0.58);
+    const maxLabelWidth = narrow && railTop != null ? mobileEdge + 24
+      : gutter && l.edge ? gutter : labelRight;
+    const w = Math.min(Math.max(1, maxLabelWidth - (railTop === undefined ? 4 : 26)), Math.max(18, ctx.measureText(l.text).width + 8)),
       h = textSize + 6;
-    const reserve = l.id === 'scenario-caption' ? 4 : Math.min(100, Math.max(0, width * 0.16)),
-      anchor = l.edge ? width - 2 - w : clamp(l.x - w / 2, 2, Math.max(2, width - reserve - w));
-    let rect: Rect | undefined = railTop === undefined ? undefined :
-      { x1: width - 24 - w, x2: width - 24, y1: railTop, y2: railTop + h };
+    const reserve = l.id === 'scenario-caption' && !gutter ? 4 : Math.max(gutter, Math.min(100, labelRight * 0.16)),
+      anchor = l.edge ? labelRight - 2 - w : clamp(l.x - w / 2, 2, Math.max(2, labelRight - reserve - w));
+    // On a phone the newest candles need the right side. Keep the compact scale on the left.
+    let rect: Rect | undefined = railTop === undefined ? undefined : narrow
+      ? { x1: 3, x2: 3 + w, y1: railTop, y2: railTop + h }
+      : { x1: labelRight - 24 - w, x2: labelRight - 24, y1: railTop, y2: railTop + h };
+    const mobileWatch = narrow && l.layer === 'signals' && l.target?.kind === 'signal' && l.id === s.currentPlan?.id;
+    if (mobileWatch) rect = { x1: 3, x2: 3 + w, y1: 43, y2: 43 + h };
     const shifts = l.edge
-      ? [0]
+      ? narrow ? [0, -w * 0.3, -w * 0.6, -w] : [0]
       : l.id === 'scenario-caption'
         ? [0, -w * 0.35, -w * 0.7]
         : reduceDenseBadges
           ? [0, -w * 0.65, w * 0.65, -w * 1.2, w * 1.2]
           : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35, w * 2.1, -w * 2.1];
-    const maxLanes = l.edge ? (reduceDenseBadges ? 16 : 40) : (reduceDenseBadges ? 8 : 18);
+    const maxLanes = l.edge ? (reduceDenseBadges && !narrow ? 16 : 40) : (reduceDenseBadges ? 8 : 18);
     for (let lane = 0; showCaption && lane < maxLanes && !rect; lane++) {
       const distance = (Math.floor(lane / 2) + 1) * (h + 3),
         sign = (lane % 2 === 0 ? -1 : 1) * (l.high === false ? -1 : 1);
       const top = clamp(l.y + sign * distance - h / 2, 2, Math.max(2, height - h - 2));
       for (const dx of shifts) {
-        const left = clamp(anchor + dx, 2, Math.max(2, (l.edge ? width : width - reserve) - w - 2));
+        const left = clamp(anchor + dx, 2, Math.max(2, (l.edge ? labelRight : labelRight - reserve) - w - 2));
         const candidate = { x1: left, x2: left + w, y1: top, y2: top + h };
         if (!occupied.some((r) => intersects(r, candidate)) &&
-          (l.edge || !candleClearance.some((r) => intersects(r, candidate)))) {
+          ((l.edge && !narrow) || !candleClearance.some((r) => intersects(r, candidate)))) {
           rect = candidate;
           break;
         }
       }
     }
-    const selected = s.selectedId === l.id || s.selectedId === l.target?.item.id;
+    const selected = s.selectedId != null && (s.selectedId === l.id || s.selectedId === l.target?.item.id);
     const ink = l.color ?? st.color;
     ctx.fillStyle = ink;
     ctx.beginPath();
@@ -391,12 +370,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       return false;
     }
     occupied.push(rect);
-    if (railTop !== undefined) {
+    if (railTop !== undefined && narrow) {
       const mid = rect.y1 + h / 2;
-      line(l.x - 1, l.y, width - 7, l.y, ink, 1, 'solid');
-      line(width - 7, l.y, width - 22, mid, ink, 1, 'solid');
-      line(width - 22, mid, rect.x2, mid, ink, 1, 'solid');
-    } else line(
+      line(rect.x2, mid, mobileEdge + 4, mid, ink, 1, 'solid');
+      line(mobileEdge + 4, mid, mobileEdge + 13, l.y, ink, 1, 'solid');
+      line(mobileEdge + 13, l.y, Math.max(mobileEdge + 13, Math.min(l.x, labelRight)), l.y, ink, 0.75, 'dotted');
+    } else if (railTop !== undefined) {
+      const mid = rect.y1 + h / 2;
+      line(Math.min(l.x - 1, labelRight), l.y, labelRight - 7, l.y, ink, 1, 'solid');
+      line(labelRight - 7, l.y, labelRight - 22, mid, ink, 1, 'solid');
+      line(labelRight - 22, mid, rect.x2, mid, ink, 1, 'solid');
+    } else if (!mobileWatch) line(
       l.x,
       l.y,
       clamp(l.x, rect.x1, rect.x2),
@@ -405,44 +389,55 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       Math.min(1, st.width),
       'solid',
     );
-    let fill = st.badgeColor;
-    if (st.badgeMode === 'layer') fill = st.color;
-    if (st.badgeMode === 'extreme') fill = l.high ? st.highColor : st.lowColor;
-    if (st.badgeMode === 'direction') fill = l.up === false ? st.downColor : st.upColor;
-    if (st.badgeMode === 'timeframe') fill = tfColors[LIVE_TIMEFRAMES.indexOf(l.tf ?? s.timeframe)];
-    if (st.badgeMode === 'status')
-      fill =
-        l.status === 'historical'
-          ? '#4c5563'
-          : l.status === 'developing' || l.status === 'watch'
-            ? '#715e3d'
-            : '#315d54';
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = selected ? 'white' : ink;
-    ctx.lineWidth = selected ? 2 : 1;
-    ctx.beginPath();
-    ctx.roundRect(rect.x1, rect.y1, w, h, 3);
-    ctx.globalAlpha = st.badgeOpacity * (l.status === 'developing' || l.status === 'historical' ? 0.74 : 1);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    ctx.stroke();
-    ctx.fillStyle = l.color ?? st.textColor;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    if (l.parts) {
-      const measured = ctx.measureText(l.text).width;
-      const ratio = Math.min(1, (w - 5) / measured);
-      let left = rect.x1 + (w - measured * ratio) / 2;
-      ctx.textAlign = 'left';
-      for (const [index, part] of l.parts.entries()) {
-        const word = (index ? ' / ' : '') + part.text;
-        const segment = ctx.measureText(word).width * ratio;
-        ctx.fillStyle = part.color ?? appearance.layers[part.layer].textColor;
-        ctx.fillText(word, left, rect.y1 + h / 2, segment);
-        left += segment;
-      }
-    } else ctx.fillText(l.text, rect.x1 + w / 2, rect.y1 + h / 2, w - 5);
     ctx.restore();
+    const box = rect;
+    paintBadges.push(() => {
+      ctx.save();
+      ctx.font = `600 ${textSize}px ui-monospace, monospace`;
+      let fill = st.badgeColor;
+      if (st.badgeMode === 'layer') fill = st.color;
+      if (st.badgeMode === 'extreme') fill = l.high ? st.highColor : st.lowColor;
+      if (st.badgeMode === 'direction') fill = l.up === false ? st.downColor : st.upColor;
+      if (st.badgeMode === 'timeframe') fill = tfColors[LIVE_TIMEFRAMES.indexOf(l.tf ?? s.timeframe)];
+      if (st.badgeMode === 'status')
+        fill =
+          l.status === 'historical'
+            ? '#4c5563'
+            : l.status === 'developing' || l.status === 'watch'
+              ? '#715e3d'
+              : '#315d54';
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = selected ? 'white' : ink;
+      ctx.lineWidth = selected ? 2 : 1;
+      ctx.beginPath();
+      ctx.roundRect(box.x1, box.y1, w, h, 3);
+      if (st.badgeOpacity > 0) {
+        ctx.fillStyle = appearance.background;
+        ctx.fill();
+        ctx.fillStyle = fill;
+      }
+      ctx.globalAlpha = st.badgeOpacity * (l.status === 'developing' || l.status === 'historical' ? 0.74 : 1);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.stroke();
+      ctx.fillStyle = l.color ?? st.textColor;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (l.parts) {
+        const measured = ctx.measureText(l.text).width;
+        const ratio = Math.min(1, (w - 5) / measured);
+        let left = box.x1 + (w - measured * ratio) / 2;
+        ctx.textAlign = 'left';
+        for (const [index, part] of l.parts.entries()) {
+          const word = (index ? ' / ' : '') + part.text;
+          const segment = ctx.measureText(word).width * ratio;
+          ctx.fillStyle = part.color ?? appearance.layers[part.layer].textColor;
+          ctx.fillText(word, left, box.y1 + h / 2, segment);
+          left += segment;
+        }
+      } else ctx.fillText(l.text, box.x1 + w / 2, box.y1 + h / 2, w - 5);
+      ctx.restore();
+    });
     if (l.target || l.imports)
       hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
     return true;
@@ -496,6 +491,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     )
       continue;
     if (
+      (b.scope === 'local' && (!overlays.showLocalAE || !plane('local'))) ||
       (check && b.scope !== 'parent') ||
       (!check && b.status === 'historical' && !overlays.showHistoricalBoxes)
     )
@@ -513,9 +509,27 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         : end;
     const y1 = priceToY(b.top),
       y2 = priceToY(b.bottom);
-    queue(key, () => borderBox(key, x1, x2, b.top, b.bottom, b.direction));
+    // Show the original bounds as guides until the close that revealed the area.
+    const knownX = b.revealTime <= first ? x1 : b.revealTime > last
+      ? scenarioStart : timeToX(b.revealTime) - s.slot / 2;
+    const from = clamp(knownX, x1, x2);
+    queue(key, () => {
+      const st = appearance.layers[key];
+      if (from > x1) {
+        line(x1, y1, from, y1, st.color, 1, 'dotted');
+        if (b.top !== b.bottom) line(x1, y2, from, y2, st.color, 1, 'dotted');
+      }
+      if (from < x2) {
+        if (b.top === b.bottom) line(from, y1, x2, y1, st.color, st.width, st.dash);
+        else borderBox(key, from, x2, b.top, b.bottom, b.direction);
+      }
+    });
     const target: WhyMarkTarget = { kind: 'box', item: b };
-    pushZoneHits(b.id, x1, x2, y1, y2, 1, target);
+    if (from < x2) pushZoneHits(b.id, from, x2, y1, y2, 1, target);
+    if (from > x1) {
+      pushZoneHits(b.id + '-source', x1, from, y1, y1, 1, target);
+      if (y1 !== y2) pushZoneHits(b.id + '-base', x1, from, y2, y2, 1, target);
+    }
     const star = fibConfluence(
       currentFibs.filter((f) => f.sourceTf === b.sourceTf),
       b,
@@ -526,7 +540,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       addLabel({
         id: b.id,
         layer: key,
-        text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}${b.oversizedOverrideApplied ? ' · research bounds' : ''}`,
+        text: `${b.scope === 'local' ? b.revealTime < latestRegimeStart ? 'Prior local ' : 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])}${b.top === b.bottom ? ' level' : ''} · ${b.status}${star} · ${sourceDate(b.sourceCandleTime)}${b.oversizedOverrideApplied ? ' · research bounds' : ''}`,
         x: Math.min(width, x1 + 2),
         y: y1,
         status: b.status,
@@ -609,7 +623,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         addLabel({
           id: dz.id,
           layer: 'doubleReturn',
-          text: `${dz.direction === 'bullish' ? 'Double top' : 'Double bottom'}${dz.bigCandleApplied ? ' · big candle' : ''}${dz.status === 'historical' ? ' · historical' : ''}`,
+          text: `${dz.direction === 'bullish' ? 'Double top' : 'Double bottom'} return${dz.bigCandleApplied ? ' · big candle' : ''} · ${dz.status} · ${sourceDate(dz.sourceCandleTime)}`,
           x: Math.min(width, x1 + 2),
           y: y1,
           status: dz.status,
@@ -767,9 +781,19 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       });
     }
   }
+  const pending = s.structure?.pendingMss;
+  if (pending && !check && overlays.showMss && plane('mss') &&
+      visibleTime(pending.firstCloseCandleOpenTime) && pending.firstCloseTime <= (s.effectiveCutoff ?? last + 1)) {
+    const bearish = pending.direction === 'bearish';
+    addLabel({
+      id: 'mss-pending', layer: 'mss', edge: true, high: !bearish, up: !bearish,
+      x: timeToX(pending.firstCloseCandleOpenTime), y: priceToY(pending.price),
+      text: `${bearish ? 'Bearish' : 'Bullish'} MSS pending 1/2`, color: '#e8a43c',
+    });
+  }
   const visibleEvents = (s.structure?.events ?? []).filter((e) => !check && visibleTime(e.time));
   const latestRegimeAnchorEvent = visibleEvents
-    .filter((e) => e.time >= latestRegimeStart && (e.kind === 'MSS' || e.kind === 'HANDOFF'))
+    .filter((e) => (e.confirmationTime ?? e.time) >= latestRegimeStart && (e.kind === 'MSS' || e.kind === 'HANDOFF'))
     .slice(-1);
   const focusedEventIds = reduceDenseBadges
     ? new Set<string>([
@@ -778,9 +802,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ...visibleEvents.slice(-3).map((e) => e.id),
       ])
     : new Set<string>([
-        ...visibleEvents.filter((e) => e.id === s.selectedId || e.time >= latestRegimeStart).map((e) => e.id),
+        ...visibleEvents.filter((e) => e.id === s.selectedId || (e.confirmationTime ?? e.time) >= latestRegimeStart).map((e) => e.id),
         ...visibleEvents.slice(-6).map((e) => e.id),
       ]);
+  const sweeps = new Map<string, typeof visibleEvents>();
+  for (const e of visibleEvents) {
+    if (e.kind !== 'SWEEP') continue;
+    const key = sweepKey(e);
+    const group = sweeps.get(key) ?? [];
+    group.push(e);
+    sweeps.set(key, group);
+  }
   for (const e of visibleEvents) {
     const key: ChartLayer =
       e.kind === 'BOS'
@@ -815,7 +847,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       ),
     );
     const target: WhyMarkTarget = { kind: 'event', item: e };
-    if (overlays.showHistoricalBoxes || focusedEventIds.has(e.id)) {
+    // Keep each wick clickable. A shared badge opens the individual times in the inspector.
+    const group = e.kind === 'SWEEP' ? sweeps.get(sweepKey(e)) : undefined;
+    const owner = group?.find(item => item.id === s.selectedId) ?? group?.at(-1);
+    if ((!owner || owner === e) && (overlays.showHistoricalBoxes || focusedEventIds.has(e.id))) {
       addLabel({
         id: e.id,
         layer: key,
@@ -823,7 +858,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           ? `${displayPointLabels([e.label])} (${e.assumption})`
           : !check && (e.kind === 'FAILED_MSS' || e.kind === 'HANDOFF' || (e.kind === 'BOS' && e.scope === 'local'))
             ? `${displayPointLabels([e.label])} · ${e.scope === 'parent' ? 'P' : 'L'}${e.sequenceId == null ? '' : '#' + e.sequenceId}`
-            : displayPointLabels([e.label]),
+            : displayPointLabels([e.label]) + (group && group.length > 1 ? ' ×' + group.length : ''),
         x,
         y,
         up: e.direction === 'bullish',
@@ -1072,7 +1107,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         addLabel({
           id: fib.id + '-' + level.ratio,
           layer: 'fib',
-          text: `[${fib.sourceTf}] ${fib.scope} ${fib.kind} ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`,
+          text: labelRight < 360
+            ? `${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`
+            : labelRight < 520
+            ? `${fib.sourceTf} · ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`
+            : `[${fib.sourceTf}] ${fib.scope} ${fib.kind} ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`,
           x: end,
           y,
           edge: true,
@@ -1135,15 +1174,18 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const up = sig.direction === 'long';
       const statusSuffix = sig.lifecycleState === 'waiting-next-open'
         ? 'WAITING NEXT OPEN'
-        : sig.planStatus === 'watch'
-          ? 'WATCH · Provisional'
-          : sig.planStatus
-            ? sig.planStatus.toUpperCase()
-            : '';
+        : requiresStopReview(sig) ? 'WATCH · Stop unverified'
+        : !Number.isFinite(sig.tp1) ? 'WATCH · ' + (sig.tp1Label?.includes('P3') ? 'TP1 pending P3' : sig.tp1Label || 'TP1 pending')
+        : sig.planStatus === 'watch' ? 'WATCH · Provisional' : sig.planStatus?.toUpperCase() ?? '';
+      const compactWatch = sig.lifecycleState === 'waiting-next-open' ? 'Waiting next open'
+        : requiresStopReview(sig) ? 'WATCH · Stop unverified'
+        : !Number.isFinite(sig.tp1) ? (sig.tp1Label?.includes('P3') ? 'WATCH · TP1 pending P3' : 'WATCH · TP1 pending')
+        : 'Study watch';
       addLabel({
         id: sig.id,
         layer: 'signals',
-        text: `[${sig.timeframe}] ${sig.model} ${up ? 'LONG' : 'SHORT'}${statusSuffix ? ' · ' + statusSuffix : ''}`,
+        text: narrow ? `${sig.model} ${up ? 'LONG' : 'SHORT'} · ${compactWatch}`
+          : `[${sig.timeframe}] ${sig.model} ${up ? 'LONG' : 'SHORT'}${statusSuffix ? ' · ' + statusSuffix : ''}`,
         x: sig.lifecycleState === 'waiting-next-open' ? Math.min(width - 4, timeToX(s.candles.at(-1)!.openTime) + s.slot * 0.5) : timeToX(sig.time),
         y: priceToY(candle ? (up ? candle.low : candle.high) : sig.entryPrice),
         high: !up,
@@ -1173,14 +1215,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           color = st.color;
         const risk = Math.abs(plan.entryPrice - plan.stopLoss);
         const ratio = Math.abs(level.price - plan.entryPrice) / risk;
-        const targetR = (level.key === 'tp1' || level.key === 'tp2') && risk > 0 && Number.isFinite(ratio)
+        const targetR = (level.key === 'tp1' || level.key === 'tp2') && risk > 0 && Number.isFinite(ratio) && !requiresStopReview(plan)
           ? ` · ${ratio.toFixed(2)}R` : '';
         queue(level.key, () => line(start, y, width, y, currentLine ? color : '#94a3b8', st.width,
           currentLine ? st.dash : 'dashed'));
         addLabel({
           id: `${plan.id}-${level.key}`,
           layer: level.key,
-          text: `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${targetR}${currentLine ? ' · Watch' : ' · Review ' + plan.model}`,
+          text: narrow && (requiresStopReview(plan) || !Number.isFinite(plan.tp1)) ? `${currentLine ? '' : 'Review '}${level.key.toUpperCase()} ${s.formatPrice(level.price)}` :
+            `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${targetR}${currentLine ? level.key === 'sl' && requiresStopReview(plan) ? ' · Stop unverified' : ' · Watch' : ' · Review ' + plan.model}`,
           x: width,
           y,
           edge: true,
@@ -1191,19 +1234,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
   }
   // Hypothetical bodies exist only in the paint pass. They have no OHLC, hit regions, or engine inputs.
-  function drawScenario(x: number, waypoints: {bar:number;price:number}[], caption: string, stop?: number) {
+  function drawScenario(x: number, waypoints: {bar:number;price:number}[], caption: string,
+    stop?: number, planBars?: HypotheticalScenarioBar[]) {
     const color = appearance.layers.signals.color;
-    const recent = s.candles.slice(-14);
-    const avgBarSpan = Math.max(
-      1e-6,
-      recent.reduce((sum, c) => sum + (c.high - c.low), 0) / Math.max(1, recent.length),
-    );
-    const bars = buildHypotheticalScenarioBars(waypoints, avgBarSpan);
+    const bars = planBars ?? buildHypotheticalScenarioBars(waypoints, recentRange(s.seriesCandles ?? s.candles));
     if (!bars.length) return;
     queue('signals', () => {
-      const candleW = Math.max(3, s.candleWidth * 0.68);
+      const spacing = Math.max(s.slot, Math.min(7.5, (width - gutter - scenarioStart - 2) / 10));
+      const xAt = (bar: number) => bar === 0 ? x : scenarioStart + (bar - 0.5) * spacing;
+      const candleW = Math.max(1.5, Math.min(spacing * 0.64, 12));
       for (const bar of bars) {
-        const center = x + bar.bar * s.slot;
+        const center = xAt(bar.bar);
         const openY = priceToY(bar.open);
         const closeY = priceToY(bar.close);
         const highY = priceToY(bar.high);
@@ -1230,7 +1271,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         // Hypothetical hollow dashed candlestick body
         ctx.globalAlpha = 0.16;
         ctx.fillRect(center - candleW / 2, bodyTop, candleW, bodyH);
-        ctx.globalAlpha = 0.58;
+        ctx.globalAlpha = 0.84;
         ctx.setLineDash([2, 2]);
         ctx.strokeRect(center - candleW / 2, bodyTop, candleW, bodyH);
         ctx.restore();
@@ -1241,17 +1282,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ctx.save();
         ctx.fillStyle = '#8798c9';
         ctx.globalAlpha = 0.08;
-        ctx.fillRect(boundary, 0, Math.min(10 * s.slot, width - boundary), height);
+        ctx.fillRect(boundary, 0, Math.min(10 * spacing, width - gutter - boundary), height);
         ctx.restore();
         line(boundary, 0, boundary, height, '#aab8df', 1.25, 'dashed');
       }
       let prev = waypoints[0];
       for (const bar of bars) {
-        line(x + prev.bar * s.slot, priceToY(prev.price), x + bar.bar * s.slot, priceToY(bar.close), color, 0.8, 'dotted');
+        line(xAt(prev.bar), priceToY(prev.price), xAt(bar.bar), priceToY(bar.close), color, 1.4, 'dotted');
         prev = {bar:bar.bar, price:bar.close};
       }
       if (stop != null && Number.isFinite(stop)) {
-        line(x, priceToY(stop), x + 10 * s.slot, priceToY(stop), appearance.layers.sl.color, 1, 'dashed');
+        line(x, priceToY(stop), xAt(10), priceToY(stop), appearance.layers.sl.color, 1, 'dashed');
       }
     });
     const lastBar = bars[bars.length - 1];
@@ -1261,7 +1302,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     addLabel({
       id: 'scenario-caption',
       layer: 'signals',
-      text: caption,
+      text: labelRight < 250 ? 'Scenario only' : caption,
+      edge: true,
       x: clamp(x + centerBar * s.slot, 4, width - 4),
       y: priceToY(scenExtreme),
       high: scenBull,
@@ -1274,7 +1316,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const areas = s.activeContextAreas ?? selectContextAreas(s.structure, s.seriesCandles ?? s.candles, last + 1);
     for (const area of areas) {
       const key = area.kind === 'QML' ? 'qml' : 'breaker';
-      if (!plane(key) || !enabledLayer(key)) continue;
+      if (!plane(key) || !enabledLayer(key) ||
+          (area.scope === 'local' && (!plane('local') || !overlays.showLocalAE))) continue;
+      const level = area.top === area.bottom ? ' level' : '';
       addLabel({
         id: 'context-' + area.id,
         layer: key,
@@ -1282,11 +1326,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         x: width,
         y: priceToY((area.top + area.bottom) / 2),
         target: { kind: 'box', item: area },
-        text: `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope} · ${area.status}${area.oversizedOverrideApplied ? ' · research bounds' : ''}`,
+        text: narrow ? `${area.sourceTf} ${area.kind}${level} · ${area.status}` : gutter
+          ? `${area.sourceTf} ${area.scope} ${area.kind}${level} · ${area.status}${area.oversizedOverrideApplied ? ' · research' : ''} · known ${sourceDate(area.revealTime).slice(5)}`
+          : `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'}${level} · ${area.scope} · ${area.status} · known ${sourceDate(area.revealTime)}${area.oversizedOverrideApplied ? ' · research bounds' : ''}`,
       });
     }
   }
-  if (!check && s.contextScenario && !s.projection) {
+  if (!check && s.contextScenario && !s.currentPlan && !s.projection) {
     const area = s.contextScenario;
     const candle = s.candles.at(-1)!;
     const x = timeToX(candle.openTime);
@@ -1308,17 +1354,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   if (s.projection && !check) {
     const plan = s.projection;
     const candle = s.candles.at(-1)!;
-    const x = timeToX(candle.openTime);
-    const start = candle.close;
-    const tp2 = validatedStudyTp2(plan);
-    const points = [{bar:0,price:start}];
-    const entryAhead = plan.direction === 'long' ? start > plan.entryPrice : start < plan.entryPrice;
-    if (entryAhead) points.push({bar:3,price:plan.entryPrice});
-    points.push({bar:tp2 !== undefined ? 7 : 10,price:plan.tp1});
-    if (tp2 !== undefined) points.push({bar:10,price:tp2});
-    if (eligibleStudyPlanLines(plan).some(level => level.key === 'tp1')) {
-      drawScenario(x, points, 'Hypothetical study · 10 bars', plan.stopLoss);
-    }
+    const { bars } = planScenario(plan, s.seriesCandles ?? s.candles);
+    if (bars.length) drawScenario(timeToX(candle.openTime), [{ bar: 0, price: candle.close }],
+      'Hypothetical study · 10 bars', plan.stopLoss, bars);
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();
@@ -1353,7 +1391,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   // Place foreground/actionable labels first so imported history cannot displace Entry/SL/TP or selected pivots.
   const labelPriority = (l: Label) => {
     if (l.layer === 'entry' || l.layer === 'sl' || l.layer === 'tp1' || l.layer === 'tp2' || l.layer === 'signals') return 0;
-    if (l.id === 'scenario-caption' || l.id.startsWith('context-')) return 1;
+    if (l.id === 'mss-pending' || l.id === 'scenario-caption') return 0;
+    if (l.id.startsWith('context-')) return 1;
     if (l.layer === 'parent' && l.status !== 'historical') return 2;
     if ((l.layer === 'qml' || l.layer === 'breaker') && l.status === 'active') return 2;
     if (l.layer === 'fib') return 2;
@@ -1376,20 +1415,24 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   const orderedRail = !check ? labels.filter(label => label.edge &&
     (['entry', 'sl', 'tp1', 'tp2'].includes(label.layer) || (label.layer === 'fib' && label.tf != null))) : [];
   const railHeights = orderedRail.map(label => clamp(appearance.layers[label.layer].textSize + s.fontOffset, 8, 24) + 6);
-  const rail = placePriceRail(orderedRail.map((label, index) => ({ index, y: label.y, height: railHeights[index] })),
-    height, width < 550 ? Math.max(8, Math.floor(height / 35)) : Infinity);
-  // Draw price-ordered badges and their leaders first. Other captions avoid the reserved rows.
-  for (const row of rail) paintLabel(orderedRail[row.index], true, row.top);
+  const railStart = narrow ? (s.currentPlan && overlays.showSignals ? 78 : 44) : 0;
+  const rail = placePriceRail(orderedRail.map((label, index) => ({
+    index, y: Math.max(0, label.y - railStart), height: railHeights[index],
+  })), height - railStart, narrow ? Math.max(8, Math.floor(height / 35)) : Infinity);
+  // Reserve the ordered rows before placing any other captions.
+  for (const row of rail) paintLabel(orderedRail[row.index], true, row.top + railStart);
   const railLabels = new Set(orderedRail);
   let optionalCaptions = 0;
   for (const label of labels) {
     if (railLabels.has(label)) continue;
     const zone = label.target?.kind === 'box' ? label.target.item : undefined;
     if (zone && captionsByZone.get(zone.sourceTf + ':' + zone.id) !== label) continue;
-    const essential = label.id === s.selectedId || label.target?.item.id === s.selectedId ||
+    if (narrow && s.currentPlan && label.layer === 'fib' && !label.edge) continue;
+    const essential = (s.selectedId != null && (label.id === s.selectedId || label.target?.item.id === s.selectedId)) ||
       labelPriority(label) <= 1;
     const optional = compactCaptions && !essential;
     if (paintLabel(label, !optional || optionalCaptions < optionalCaptionLimit) && optional) optionalCaptions++;
   }
+  for (const drawBadge of paintBadges) drawBadge();
   return hits;
 }

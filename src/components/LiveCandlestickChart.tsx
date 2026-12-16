@@ -1,10 +1,12 @@
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
 import { selectFreshAutoFib } from '../utils/autoFibs';
-import { selectContextScenario, type OverlayViewport } from '../utils/chartDisplayModes';
+import { selectContextScenario, visibleContextAreas, visibleImportedMarks, type OverlayViewport } from '../utils/chartDisplayModes';
+import { planScenario } from '../utils/studyScenario';
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -46,6 +48,7 @@ interface LiveCandlestickChartProps {
   fitRequest?: number;
   toolsRequest?: number;
   coinLabel: string;
+  modeLabel?: string;
   quote?: number;
   nextOpenTime?: number;
   showProjection?: boolean;
@@ -142,6 +145,7 @@ export function LiveCandlestickChart({
   fitRequest = 0,
   toolsRequest = 0,
   coinLabel,
+  modeLabel,
   quote,
   nextOpenTime,
   showProjection = false,
@@ -184,19 +188,22 @@ export function LiveCandlestickChart({
   const [scaleLocked, setScaleLocked] = useState(false);
   const [futureBars, setFutureBars] = useState(0);
   const [expandedImports, setExpandedImports] = useState<CrossTfOverlayItem[]>([]);
-  // Resolve the open counter against this frame again when the replay cursor, layers or series change.
-  const activeImports =
-    overlays.step2CheckMode || !overlays.showCrossTfOverlays || !appearance.layers.imports.visible
-      ? []
-      : crossTfOverlays.filter(
-          (item) =>
-            overlays.crossTfSources.includes(item.sourceTf) &&
-            appearance.layers.imports.sources.includes(item.sourceTf) &&
-            (!item.chartLayer ||
-              (appearance.layers[item.chartLayer].visible &&
-                appearance.layers[item.chartLayer].sources.includes(item.sourceTf))) &&
-            expandedImports.some((open) => open.id === item.id),
-        );
+  const [showAllImports, setShowAllImports] = useState(false);
+  const availableImports = useMemo(() => visibleImportedMarks(crossTfOverlays, overlays, appearance),
+    [crossTfOverlays, overlays, appearance]);
+  const activeImports = availableImports.filter(item => expandedImports.some(open => open.id === item.id));
+  const groupedImports = availableImports.length > 6 && compact !== 'chart';
+  // Large collections are browsed by source. Keep the newest zone of each type per source on the chart.
+  const chartImports = useMemo(() => {
+    if (!groupedImports || showAllImports) return availableImports;
+    const newest = new Map<string, CrossTfOverlayItem>();
+    for (const item of availableImports) {
+      if (item.category !== 'box' || item.status === 'historical') continue;
+      const key = item.sourceTf + ':' + item.chartLayer;
+      if ((newest.get(key)?.time ?? -Infinity) < item.time) newest.set(key, item);
+    }
+    return [...newest.values()];
+  }, [availableImports, groupedImports, showAllImports]);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
   const [hoveredBoxInfo, setHoveredBoxInfo] = useState<{
     x: number;
@@ -221,6 +228,7 @@ export function LiveCandlestickChart({
     setManualRange(null);
     setScaleLocked(false);
     setExpandedImports([]);
+    setShowAllImports(false);
     setHoverPos(null);
     setHoveredBoxInfo(null);
     autoOlderRequestedForLenRef.current = 0;
@@ -313,12 +321,14 @@ export function LiveCandlestickChart({
     () => (manualRange ? { ...manualRange, maxVol: autoRange.maxVol } : autoRange),
     [autoRange, manualRange],
   );
-  const rightAxisWidth = Math.min(86, Math.max(55, size.width * 0.145));
+  const axisDigits = Math.max(...[priceRange.min, priceRange.max, quote ?? 0].map(p => formatPriceSmart(p).length));
+  const rightAxisWidth = Math.min(size.width * 0.33, Math.max(72,
+    Math.ceil(axisDigits * FONT_PX_BY_SCALE[settings.labelScale] * 0.65 + 14)));
   const bottomAxisHeight = 28;
   const plotWidth = Math.max(10, size.width - rightAxisWidth);
   const plotHeight = Math.max(10, size.height - bottomAxisHeight);
 
-  const candlePlotWidth = Math.max(10, plotWidth - 3);
+
   const resolvedCutoff = effectiveCutoff ?? nextOpenTime ?? candles.at(-1)?.closeTime;
   const canonicalCurrentPlan = useMemo<StudyTradeSignal | null | undefined>(() => {
     if (currentPlan !== undefined) {
@@ -336,11 +346,12 @@ export function LiveCandlestickChart({
       ? null
       : { firstOpen: firstViewOpen, lastClose: lastViewClose, atLatest });
   }, [atLatest, firstViewOpen, lastViewClose, timeframe, coinLabel, onOverlayViewportChange]);
-  const projection = showProjection && endIdx === total && canonicalCurrentPlan &&
-    eligibleStudyPlanLines(canonicalCurrentPlan).some(level => level.key === 'tp1') ? canonicalCurrentPlan : undefined;
+  const scenario = showProjection && !overlays.step2CheckMode && atLatest && canonicalCurrentPlan
+    ? planScenario(canonicalCurrentPlan, candles) : null;
+  const projection = scenario?.bars.length && canonicalCurrentPlan ? canonicalCurrentPlan : undefined;
   const resolvedContextAreas = useMemo(
-    () => activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0),
-    [activeContextAreas, candles, resolvedCutoff, structure],
+    () => visibleContextAreas(activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0), overlays, appearance),
+    [activeContextAreas, candles, resolvedCutoff, structure, overlays, appearance],
   );
   const contextScenario = useMemo(
     () =>
@@ -363,7 +374,15 @@ export function LiveCandlestickChart({
       structure?.parentDirection,
     ],
   );
-  const slotWidth = candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, projection || contextScenario ? 10 : 0));
+  const hasScenario = Boolean(projection || contextScenario);
+  // Leave the newest candles and illustrative bars clear of the right-hand price labels.
+  const hasRail = !overlays.step2CheckMode && (overlays.showFibs || (overlays.showSignals && canonicalCurrentPlan) || resolvedContextAreas.length);
+  const labelGutter = hasRail && plotWidth >= 740 ? Math.min(256, Math.floor(plotWidth * 0.26)) : 0;
+  const candlePlotWidth = Math.max(10, plotWidth - labelGutter - 3);
+  const slotWidth = Math.min(
+    candlePlotWidth / Math.max(1, visibleCandles.length + Math.max(futureBars, hasScenario ? 10 : 0)),
+    (candlePlotWidth - (hasScenario ? Math.min(78, candlePlotWidth * 0.31) : 0)) / Math.max(1, visibleCandles.length),
+  );
   const hoveredCandle = useMemo(() => {
     if (!hoverPos || visibleCandles.length === 0) return null;
     if (hoverPos.x < 0 || hoverPos.x > plotWidth) return null;
@@ -401,9 +420,26 @@ export function LiveCandlestickChart({
     const axisTextInk = lightCanvas ? '#555c63' : '#8b95a5';
     const axisBorderInk = lightCanvas ? '#d5cbb9' : '#252f3d';
 
+    // A linked panel may have no candles at the pinned cutoff. Never draw a dummy price scale.
+    if (!visibleCandles.length) {
+      hitRegionsRef.current = [];
+      const width = Math.max(1, size.width - 30);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = lightCanvas ? '#174b52' : '#9ad9d7';
+      ctx.font = '600 14px system-ui, sans-serif';
+      ctx.fillText(timeframe + (replayActive ? ' replay pending' : ' chart pending'), size.width / 2, size.height / 2 - 13, width);
+      ctx.fillStyle = axisTextInk;
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.fillText(replayActive ? 'No bars available at this replay time.' : 'Waiting for candle data.', size.width / 2, size.height / 2 + 12, width);
+      return;
+    }
+
     // Grid & right scale
     ctx.font = `500 ${fontPx}px "JetBrains Mono", ui-monospace, monospace`;
     ctx.lineWidth = 1;
+    const axisClose = !replayActive && Number.isFinite(quote) ? quote : visibleCandles.at(-1)?.close;
+    const axisTagY = axisClose == null ? -100 : priceToY(axisClose);
     const gridRows = 6;
     for (let i = 0; i <= gridRows; i += 1) {
       const ratio = i / gridRows;
@@ -415,11 +451,11 @@ export function LiveCandlestickChart({
       ctx.stroke();
 
       const priceVal = priceRange.max - ratio * span;
-      if (i > 0 && i < gridRows) {
+      if (i > 0 && i < gridRows && Math.abs(y - axisTagY) > 18 && (!hoverPos || Math.abs(y - hoverPos.y) > 18)) {
         ctx.fillStyle = axisTextInk;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(formatPriceSmart(priceVal), plotWidth + 8, y);
+        ctx.fillText(formatPriceSmart(priceVal), plotWidth + 6, y, Math.max(1, rightAxisWidth - 10));
       }
     }
 
@@ -430,11 +466,6 @@ export function LiveCandlestickChart({
     ctx.moveTo(0, plotHeight + 0.5);
     ctx.lineTo(size.width, plotHeight + 0.5);
     ctx.stroke();
-
-    if (visibleCandles.length === 0) {
-      hitRegionsRef.current = [];
-      return;
-    }
 
     const count = visibleCandles.length;
     const slotW = slotWidth;
@@ -449,7 +480,9 @@ export function LiveCandlestickChart({
     };
 
     // Vertical time ticks
-    const tickStride = Math.max(1, Math.ceil(count / 7));
+    const tickWidth = ctx.measureText(formatAxisTime(firstVisTime, timeframe, settings.showUtcTimestamps)).width;
+    const tickStride = Math.max(1, Math.ceil(count / 7), Math.ceil((tickWidth + 15) / slotW));
+    let previousTickRight = -Infinity;
     for (let i = 0; i < count; i += tickStride) {
       const cx = Math.round(i * slotW + slotW / 2) + 0.5;
       ctx.strokeStyle = appearance.grid;
@@ -462,7 +495,12 @@ export function LiveCandlestickChart({
       ctx.fillStyle = axisTextInk;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, cx, plotHeight + bottomAxisHeight / 2);
+      const half = ctx.measureText(label).width / 2;
+      const center = Math.max(half + 3, Math.min(cx, plotWidth - half - 3));
+      if (center - half > previousTickRight + 10) {
+        ctx.fillText(label, center, plotHeight + bottomAxisHeight / 2, Math.max(1, plotWidth - 4));
+        previousTickRight = center + half;
+      }
     }
 
     // Clip to plot area for overlays & candles
@@ -470,6 +508,18 @@ export function LiveCandlestickChart({
     ctx.beginPath();
     ctx.rect(0, 0, plotWidth, plotHeight);
     ctx.clip();
+    if (axisClose != null && Number.isFinite(axisClose)) {
+      const up = visibleCandles.at(-1)!.close >= visibleCandles.at(-1)!.open;
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = up ? appearance.candleUp : appearance.candleDown;
+      ctx.globalAlpha = 0.65;
+      ctx.beginPath();
+      ctx.moveTo(0, axisTagY);
+      ctx.lineTo(plotWidth, axisTagY);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     const drawCandles = () => {
       // 5. Volume Histogram
@@ -567,6 +617,7 @@ export function LiveCandlestickChart({
     const hits = renderChartMarks({
       ctx,
       width: plotWidth,
+      labelGutter,
       height: plotHeight,
       slot: slotW,
       candleWidth: bodyW,
@@ -575,7 +626,7 @@ export function LiveCandlestickChart({
       effectiveCutoff: resolvedCutoff,
       currentPlan: canonicalCurrentPlan,
       manualReviewPlan,
-      activeContextAreas,
+      activeContextAreas: resolvedContextAreas,
       projection,
       contextScenario,
       nextOpenTime: endIdx === total ? nextOpenTime : undefined,
@@ -583,7 +634,7 @@ export function LiveCandlestickChart({
       overlays,
       timeframe,
       structure,
-      imports: crossTfOverlays,
+      imports: chartImports,
       signals,
       importedPlans,
       importedFibs,
@@ -604,15 +655,7 @@ export function LiveCandlestickChart({
       const yLast = priceToY(quotePrice);
       const isBull = latest.close >= latest.open;
       const lineColor = isBull ? appearance.candleUp : appearance.candleDown;
-      ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = lineColor;
-      ctx.globalAlpha = 0.65;
-      ctx.beginPath();
-      ctx.moveTo(0, yLast);
-      ctx.lineTo(plotWidth, yLast);
-      ctx.stroke();
-      ctx.restore();
+
 
       const tagH = 20;
       const tagY = Math.max(tagH / 2, Math.min(plotHeight - tagH / 2, yLast));
@@ -622,7 +665,7 @@ export function LiveCandlestickChart({
       ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPriceSmart(quotePrice), plotWidth + 7, tagY);
+      ctx.fillText(formatPriceSmart(quotePrice), plotWidth + 6, tagY, Math.max(1, rightAxisWidth - 10));
     }
 
     if (!hoverPos && crosshairTime != null && crosshairTime >= firstVisTime && crosshairTime <= lastVisTime) {
@@ -664,7 +707,7 @@ export function LiveCandlestickChart({
       ctx.fillStyle = '#f8fafc';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPriceSmart(hoverPrice), plotWidth + 7, hTagY);
+      ctx.fillText(formatPriceSmart(hoverPrice), plotWidth + 6, hTagY, Math.max(1, rightAxisWidth - 10));
 
       if (hoveredCandle) {
         const tLabel = formatFullTimestamp(hoveredCandle.candle.openTime, settings.showUtcTimestamps);
@@ -688,12 +731,13 @@ export function LiveCandlestickChart({
     crosshairTime,
     slotWidth,
     bottomAxisHeight,
-    crossTfOverlays,
+    chartImports,
     hoverPos,
     hoveredCandle,
     overlays,
     plotHeight,
     plotWidth,
+    labelGutter,
     priceRange,
     rightAxisWidth,
     selectedMarkId,
@@ -708,7 +752,7 @@ export function LiveCandlestickChart({
     resolvedCutoff,
     canonicalCurrentPlan,
     manualReviewPlan,
-    activeContextAreas,
+    resolvedContextAreas,
     projection,
     contextScenario,
     endIdx,
@@ -717,11 +761,8 @@ export function LiveCandlestickChart({
     visibleCandles,
   ]);
 
-  useEffect(() => {
-    const chartWindow = canvasRef.current?.ownerDocument.defaultView ?? window;
-    const id = chartWindow.requestAnimationFrame(drawChart);
-    return () => chartWindow.cancelAnimationFrame(id);
-  }, [drawChart]);
+  // Commit the crosshair, candle readout and export canvas in the same frame.
+  useLayoutEffect(drawChart, [drawChart]);
 
   function findHit(x: number, y: number) {
     let best: ChartHit | undefined;
@@ -852,21 +893,13 @@ export function LiveCandlestickChart({
     const hit = rawHit && (!isDenseIntraday || rawHit.priority >= 3) ? rawHit : undefined;
     if (hit?.target?.kind === 'box') {
       const box = hit.target.item;
-      const lines = isDenseIntraday
-        ? [
-            `[${box.sourceTf}] ${box.scope} ${box.kind} (${box.sourcePointLabel}) · ${box.status}`,
-            `${formatPriceSmart(box.bottom)} – ${formatPriceSmart(box.top)} · ${formatFullTimestamp(box.sourceCandleTime, settings.showUtcTimestamps)}`,
-          ]
-        : [
-            `[${box.sourceTf}] ${box.scope} ${box.kind} (${box.sourcePointLabel}) · ${box.status}`,
-            `Source: ${formatFullTimestamp(box.sourceCandleTime, settings.showUtcTimestamps)} · Bounds: ${formatPriceSmart(box.bottom)} – ${formatPriceSmart(box.top)}`,
-            ...(box.oversizedOverrideApplied && box.ordinaryBounds
-              ? [`2× narrowed · Ordinary open→wick: ${formatPriceSmart(box.ordinaryBounds.bottom)} – ${formatPriceSmart(box.ordinaryBounds.top)}`]
-              : []),
-            ...(box.touchedAt ? [`First touch: ${formatFullTimestamp(box.touchedAt, settings.showUtcTimestamps)}`] : []),
-            ...(box.invalidatedAt ? [`Retired: ${formatFullTimestamp(box.invalidatedAt, settings.showUtcTimestamps)}`] : []),
-            box.rule.ruleId,
-          ];
+      const price = box.top === box.bottom ? 'level ' + formatPriceSmart(box.top)
+        : formatPriceSmart(box.bottom) + ' – ' + formatPriceSmart(box.top);
+      const utc = (ms: number) => new Date(ms).toISOString().slice(5, 16).replace('T', ' ');
+      const lines = [
+        `[${box.sourceTf}] ${box.scope} ${box.kind} · ${box.status} · ${price}`,
+        `Source ${utc(box.sourceCandleTime)} → known ${utc(box.revealTime)} UTC`,
+      ];
       setHoveredBoxInfo({ x, y, lines });
     } else if (hit?.target?.kind === 'doubleReturn') {
       const dz = hit.target.item;
@@ -954,16 +987,12 @@ export function LiveCandlestickChart({
       setHoveredBoxInfo({ x, y, lines });
     } else if (hit?.target?.kind === 'signal') {
       const sig = hit.target.item;
-      const lines = isDenseIntraday
-        ? [
-            `[${sig.timeframe}] ${sig.model} ${sig.direction.toUpperCase()} · ${sig.lifecycleState ?? 'active'}`,
-            `Entry ${Number.isFinite(sig.entryPrice) ? formatPriceSmart(sig.entryPrice) : 'Pending'} · SL ${formatPriceSmart(sig.stopLoss)} · TP1 ${Number.isFinite(sig.tp1) ? formatPriceSmart(sig.tp1) : 'Pending'}`,
-          ]
-        : [
-            `[${sig.timeframe}] ${sig.model} ${sig.direction.toUpperCase()} · ${sig.lifecycleState ?? 'active'}`,
-            `Entry ${Number.isFinite(sig.entryPrice) ? formatPriceSmart(sig.entryPrice) : 'Pending'} · SL ${formatPriceSmart(sig.stopLoss)} · TP1 ${Number.isFinite(sig.tp1) ? formatPriceSmart(sig.tp1) : 'Pending'}`,
-            sig.lifecycleReason ?? sig.planReason ?? sig.rule.summary,
-          ];
+      const state = sig.stopEvidence?.reviewReason ? 'Stop unverified'
+        : sig.lifecycleState === 'active' ? 'Watch' : sig.lifecycleState ?? 'Study';
+      const lines = [
+        `[${sig.timeframe}] ${sig.model} ${sig.direction.toUpperCase()} · ${state}`,
+        `Entry ${Number.isFinite(sig.entryPrice) ? formatPriceSmart(sig.entryPrice) : 'Pending'} · SL ${formatPriceSmart(sig.stopLoss)} · ${Number.isFinite(sig.tp1) ? 'TP1 ' + formatPriceSmart(sig.tp1) : sig.tp1Label || 'TP1 pending'}`,
+      ];
       setHoveredBoxInfo({ x, y, lines });
     } else setHoveredBoxInfo(null);
   };
@@ -1084,9 +1113,12 @@ export function LiveCandlestickChart({
               </span>
             </>
           )}
+          {replayActive && candles.length > 0 && (
+            <span className="text-amber-300">Replay close {formatPriceSmart(candles.at(-1)!.close)}</span>
+          )}
           {compact === 'full' && readoutCandle && (
             <>
-              <span className="text-slate-500">·</span>
+              <span className="text-slate-300">{hoveredCandle ? 'Hover' : atLatest ? 'Latest' : 'View'} · candle open</span>
               <span className="text-slate-400">
                 O <strong className="text-slate-100">{formatPriceSmart(readoutCandle.open)}</strong>
               </span>
@@ -1138,6 +1170,20 @@ export function LiveCandlestickChart({
           <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`} onClick={fitPrice}>
             Fit Price
           </button>
+          {manualRange && visibleCandles.some(c => c.high > priceRange.max || c.low < priceRange.min) && (
+            <span className="text-amber-300">Candles outside scale · Fit Price to restore</span>
+          )}
+          {groupedImports && <>
+            <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`}
+              aria-expanded={activeImports.length > 0}
+              onClick={() => setExpandedImports(activeImports.length ? [] : availableImports)}>
+              Imports by timeframe ({availableImports.length})
+            </button>
+            <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`}
+              aria-pressed={showAllImports} onClick={() => setShowAllImports(v => !v)}>
+              {showAllImports ? 'Group imports' : 'Plot all imports'}
+            </button>
+          </>}
           {!overlays.step2CheckMode && (overlays.showSignals || overlays.showFibs) && (
             <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`} onClick={fitStudyLevels}>
               Fit study levels
@@ -1200,7 +1246,18 @@ export function LiveCandlestickChart({
               const canvas = canvasRef.current;
               if (!canvas) return;
               const exportCanvas = canvas.ownerDocument.createElement('canvas');
-              const hdrH = 34;
+              const mode = overlays.step2CheckMode ? 'Step 2 check' : modeLabel ?? 'Study';
+              const close = candles.filter(c => c.isClosed && !c.isPartial);
+              const utc = (ms?: number) => ms == null ? '—' : new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+              const header = [
+                [coinLabel, timeframe, mode, replayActive ? 'Replay' : 'Chart'].join(' · '),
+                `${close.length} closed · ${utc(close.length ? close.at(-1)!.closeTime + 1 : undefined)}`,
+                ...(replayActive ? ['Pinned ' + utc(effectiveCutoff)] : []),
+                ...(projection || contextScenario ? ['Illustrative scenario · no order'] : []),
+                ...(scenario?.reason ? ['Scenario paused · ' + scenario.reason] : []),
+                ...(structure?.pendingMss && !overlays.step2CheckMode && overlays.showMss && appearance.layers.mss.visible && appearance.layers.mss.sources.includes(timeframe) ? [`${structure.pendingMss.direction} MSS pending 1/2 · P2 ${formatPriceSmart(structure.pendingMss.price)}`] : []),
+              ];
+              const hdrH = 14 + header.length * 18;
               exportCanvas.width = canvas.width;
               exportCanvas.height = canvas.height + hdrH;
               const ectx = exportCanvas.getContext('2d');
@@ -1210,14 +1267,7 @@ export function LiveCandlestickChart({
               ectx.fillStyle = '#e2e8f0';
               ectx.font = 'bold 13px "JetBrains Mono", ui-monospace, monospace';
               ectx.textBaseline = 'middle';
-              const modeStr = overlays.step2CheckMode
-                ? 'Step 2 Check Mode (Parent 1-2-3 + QML/BRK)'
-                : 'Full Multi-Layer';
-              ectx.fillText(
-                `${coinLabel} · ${timeframe} · ${modeStr} · Closed bars: ${candles.filter((c) => c.isClosed).length}`,
-                12,
-                hdrH / 2,
-              );
+              header.forEach((text, i) => ectx.fillText(text, 9, 16 + i * 18, Math.max(1, canvas.width - 18)));
               ectx.drawImage(canvas, 0, hdrH);
               const svg = containerRef.current?.querySelector<SVGSVGElement>('svg[data-study-drawings]');
               if (svg) {
@@ -1282,7 +1332,7 @@ export function LiveCandlestickChart({
           replayTime={replayActive ? candles.at(-1)?.closeTime : undefined}
         />
         {activeImports.length > 0 && (
-          <div className="absolute right-2 top-10 z-30 max-h-56 max-w-xs overflow-auto rounded border border-slate-600 bg-slate-950 p-2 text-xs">
+          <div className="absolute left-2 top-10 z-30 max-h-[60%] w-80 max-w-[94%] overflow-auto rounded border border-slate-600 bg-slate-950 p-2 text-xs text-slate-100">
             <button
               className="float-right px-2"
               onClick={() => setExpandedImports([])}
@@ -1291,12 +1341,18 @@ export function LiveCandlestickChart({
               ×
             </button>
             <strong>Imported marks</strong>
-            {activeImports.map((item) => (
-              <p key={item.id} className="mt-1">
-                {item.label} · {formatFullTimestamp(item.time, settings.showUtcTimestamps)} ·{' '}
-                {formatPriceSmart(item.price ?? item.top ?? 0)}
-              </p>
-            ))}
+            {[...new Set(activeImports.map(i => i.sourceTf))].map(tf => {
+              const records = activeImports.filter(i => i.sourceTf === tf).sort((a,b) => b.time - a.time);
+              return <details key={tf} open className="mt-2 border-t border-slate-700 pt-1">
+                <summary className="cursor-pointer font-semibold text-cyan-300">{tf} · {records.length} marks</summary>
+                {records.map(item => <p key={item.id} className="mt-2" data-source-record={item.id}>
+                  {item.label} · {item.status}<br />
+                  {formatFullTimestamp(item.time, true)} · {item.price != null ? formatPriceSmart(item.price)
+                    : item.bottom != null && item.top != null ? formatPriceSmart(item.bottom) +
+                      (item.bottom === item.top ? ' level' : '–' + formatPriceSmart(item.top)) : '—'}
+                </p>)}
+              </details>;
+            })}
           </div>
         )}
 

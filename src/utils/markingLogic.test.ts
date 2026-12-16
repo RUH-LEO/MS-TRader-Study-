@@ -100,12 +100,43 @@ test('buildVerifiedTeacher123Reference succeeds only when real imported Lecture 
   };
 
   const bot = evaluateBot123Marking(importedC02, r04, 3);
-  const teacher = buildVerifiedTeacher123Reference(importedLec3, importedC02, r04, bot);
+  // An image filename and a matching card ID are not an answer key. Bundled C8 is hidden.
+  assert.equal(buildVerifiedTeacher123Reference(importedLec3, importedC02, r04, bot), undefined);
+  const withLabels = (points: string[], timestamp = getMarkingDecisionTimestamp(c02)) => ({
+    ...importedLec3,
+    assets: {
+      ...importedLec3.assets,
+      studyIndexRaw: JSON.stringify({ lectureNumber: 3, topicCards: [{
+        id: c02.id, timestamp,
+        diagram: { candles: points.map((id, i) => ({ id, label: String(i + 1) })) },
+      }] }),
+    },
+  });
+  for (const invalid of [
+    withLabels(['c2', 'c5']),
+    withLabels(['c2', 'c5', 'c8']),
+    withLabels(['c2', 'c5', 'c5']),
+    withLabels(['c2', 'c5', 'c7'], '00:01'),
+  ]) {
+    assert.equal(buildVerifiedTeacher123Reference(invalid, importedC02, r04, bot), undefined);
+  }
+  const imported = withLabels(['c2', 'c5', 'c7']);
+  const teacher = buildVerifiedTeacher123Reference(imported, importedC02, r04, bot);
   assert.ok(teacher);
   assert.equal(teacher.source, 'teacher');
   assert.equal(teacher.points['1']?.candleId, 'c2');
   assert.equal(teacher.points['2']?.candleId, 'c5');
+  assert.equal(teacher.points['3']?.candleId, 'c7');
+  assert.equal(bot?.points['3']?.status, 'unconfirmed');
+  assert.equal(teacher.pivotCandle, undefined);
+  assert.equal(teacher.confirmationCandle, undefined);
   assert.equal(teacher.referenceImageName, '02_tracing_1_2_3_sequence.jpg');
+  const relabelled = { ...importedC02, diagram: { ...c02.diagram,
+    candles: c02.diagram.candles.map(c => c.id === 'c2' ? { ...c, label: 'changed' } : c),
+  } };
+  assert.notEqual(getReferenceKeyVersion(importedC02, imported), getReferenceKeyVersion(relabelled, imported));
+  assert.notEqual(getReferenceKeyVersion(importedC02, imported),
+    getReferenceKeyVersion(importedC02, withLabels(['c2', 'c6', 'c7'])));
 });
 
 test('findFirstMarkingDisagreement identifies the earliest mismatching slot across diagram candles and still-frame coordinates', () => {
