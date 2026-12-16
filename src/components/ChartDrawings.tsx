@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { LiveTimeframe } from '../types/liveMarking';
-import { DRAWING_TOOLS, parseDrawings, readDrawingPoint, reverseChanges, serializeDrawings, visibleDrawings,
+import { DRAWING_TOOLS, drawingAccess, parseDrawings, readDrawingPoint, reverseChanges, serializeDrawings,
   type DrawingAnchor, type DrawingAxes, type DrawingChange, type DrawingTool, type ManualDrawing } from '../utils/chartDrawings';
 import { loadDrawings, saveDrawingChanges, watchDrawings } from '../utils/chartDrawingStore';
 import { ManualDrawingShape } from './ManualDrawingShape';
@@ -55,8 +55,24 @@ export function ChartDrawings(props: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const previousRequest = useRef(toolsRequest);
-  const selected = records.find(d => d.id === selection);
-  const drawings = visibleDrawings(records, symbol, timeframe, across, replayTime);
+  const available = ready && candles.length > 0 && (replayTime === undefined || Number.isFinite(replayTime));
+  const access = useMemo(() => drawingAccess(records, symbol, timeframe, across, replayTime, available),
+    [records, symbol, timeframe, across, replayTime, available]);
+  const latestAccess = useRef(access);
+  const drawings = access.visible;
+  const selected = drawings.find(d => d.id === selection);
+  const canUndo = access.allows(undo.at(-1)), canRedo = access.allows(redo.at(-1));
+  useLayoutEffect(() => {
+    latestAccess.current = access;
+    // A clear confirmation only authorizes the list that was previewed.
+    setConfirmClear(false);
+    if (!available) setMode('cursor');
+    setDrag(null); setPreview(null); setAnchors(old => old.length ? [] : old);
+  }, [access, available]);
+  useLayoutEffect(() => {
+    if (selection && !selected) setSelection(null);
+    setNote(selected?.text ?? '');
+  }, [selection, selected, replayTime]);
   const isDrawing = mode !== 'cursor' && mode !== 'edit' && mode !== 'eraser';
   const isEditing = mode === 'edit' || mode === 'eraser';
   const resetDraft = () => { setAnchors([]); setPreview(null); setDrag(null); };
@@ -95,7 +111,7 @@ export function ChartDrawings(props: Props) {
   }, [symbol, timeframe]);
 
   const changeRecords = useCallback(async (changes: DrawingChange[], action: 'edit' | 'undo' | 'redo' = 'edit') => {
-    if (!ready || busy.current || !changes.length) return;
+    if (busy.current || access !== latestAccess.current || !access.allows(changes)) return;
     busy.current = true;
     const revision = generation.current;
     try {
@@ -113,9 +129,9 @@ export function ChartDrawings(props: Props) {
       setStatus(explain(error));
       try { const latest = await loadDrawings(symbol); if (revision === generation.current) setRecords(latest); } catch { /* The error is already visible. */ }
     } finally { busy.current = false; }
-  }, [symbol, ready]);
-  const undoOne = () => { if (undo.length) void changeRecords(reverseChanges(undo[undo.length - 1]), 'undo'); };
-  const redoOne = () => { if (redo.length) void changeRecords(redo[redo.length - 1], 'redo'); };
+  }, [symbol, access]);
+  const undoOne = () => { if (canUndo) void changeRecords(reverseChanges(undo[undo.length - 1]), 'undo'); };
+  const redoOne = () => { if (canRedo) void changeRecords(redo[redo.length - 1], 'redo'); };
   const applySelection = (patch: Partial<ManualDrawing>) => {
     if (selected && (!selected.locked || 'locked' in patch))
       void changeRecords([{ before: selected, after: { ...selected, ...patch } }]);
@@ -123,14 +139,15 @@ export function ChartDrawings(props: Props) {
   const pointAt = (event: PointerEvent<SVGElement>) => {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect || !rect.width || !rect.height) return null;
-    return readDrawingPoint((event.clientX - rect.left) * plotWidth / rect.width,
+    const point = readDrawingPoint((event.clientX - rect.left) * plotWidth / rect.width,
       (event.clientY - rect.top) * plotHeight / rect.height, props, snap);
+    return point && (replayTime === undefined || point.time <= replayTime) ? point : null;
   };
   function makeDrawing(tool: DrawingTool, points: DrawingAnchor[], id: string): ManualDrawing {
     return { id, symbol, timeframe, tool, points, text: tool === 'note' ? note.trim() : '', color, width, dashed, locked: false };
   }
   function addAnchor(event: PointerEvent<SVGSVGElement>) {
-    if (event.button !== 0 || !event.isPrimary || !ready || !isDrawing || busy.current) return;
+    if (event.button !== 0 || !event.isPrimary || !available || !isDrawing || busy.current) return;
     event.stopPropagation();
     const point = pointAt(event);
     if (!point) return;
@@ -142,7 +159,7 @@ export function ChartDrawings(props: Props) {
     choose('cursor');
   }
   function grab(event: PointerEvent<SVGElement>, drawing: ManualDrawing, index: number | null) {
-    if (!event.isPrimary || event.button !== 0 || busy.current) return;
+    if (!event.isPrimary || event.button !== 0 || busy.current || !access.eligible(drawing)) return;
     setSelection(drawing.id);
     if (mode === 'eraser') {
       if (drawing.locked) setStatus('Unlock this drawing in Edit to erase it.');
@@ -163,7 +180,8 @@ export function ChartDrawings(props: Props) {
         if (drag.index !== null) return index === drag.index ? point : p;
         return { time: p.time + point.time - drag.origin.time, price: p.price + point.price - drag.origin.price };
       });
-      setDrag({ ...drag, edited: { ...drag.original, points } });
+      const edited = { ...drag.original, points };
+      if (access.eligible(edited)) setDrag({ ...drag, edited });
     } else if (isDrawing && anchors.length) setPreview(point);
   }
   function endDrag(event: PointerEvent<SVGSVGElement>) {
@@ -175,6 +193,7 @@ export function ChartDrawings(props: Props) {
     setDrag(null);
   }
   function exportFile() {
+    if (!drawings.length) return;
     const url = URL.createObjectURL(new Blob([serializeDrawings(drawings, symbol)], { type: 'application/json' }));
     try {
       const link = document.createElement('a'); link.href = url;
@@ -182,15 +201,19 @@ export function ChartDrawings(props: Props) {
     } finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
   }
   async function importFile(file?: File) {
-    if (!file) return;
+    if (!file || !available) return;
     const revision = generation.current;
     try {
       if (file.size > 4_000_000) throw Error('Drawing file exceeds 4 MB.');
       const imported = parseDrawings(await file.text(), symbol);
-      if (revision !== generation.current) return;
+      if (revision !== generation.current || access !== latestAccess.current) return;
       const existing = new Set(records.map(d => d.id));
       const additions = imported.filter(d => !existing.has(d.id));
       if (!additions.length) { setStatus('These drawings are already stored or the file is empty.'); return; }
+      if (!additions.every(access.eligible)) {
+        setStatus('Import cancelled. Some drawings are outside this timeframe or replay time.');
+        return;
+      }
       await changeRecords(additions.map(after => ({ before: null, after })));
     } catch (error) { if (revision === generation.current) setStatus(explain(error)); }
   }
@@ -209,7 +232,7 @@ export function ChartDrawings(props: Props) {
       {drawings.map(d => <ManualDrawingShape key={d.id} drawing={drag?.original.id === d.id ? drag.edited : d} axes={props}
         plotWidth={plotWidth} selected={mode === 'edit' && d.id === selection} editing={isEditing}
         onGrab={(e, index) => grab(e, d, index)} />)}
-      {draft && <ManualDrawingShape drawing={draft} axes={props} plotWidth={plotWidth} pending />}
+      {draft && access.eligible(draft) && <ManualDrawingShape drawing={draft} axes={props} plotWidth={plotWidth} pending />}
     </svg>
     <div data-chart-input="" className="absolute left-2 top-2 z-20 max-w-[calc(100%-1rem)] text-[11px] text-ink"
       onDoubleClick={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}
@@ -222,15 +245,15 @@ export function ChartDrawings(props: Props) {
       </div>
       {panel && <section aria-label="Manual drawing settings" className="mt-1 grid max-h-[min(60vh,320px)] w-64 max-w-full gap-2 overflow-auto rounded border border-ivory-line bg-surface p-2 text-ink shadow-lg">
         <div className="grid grid-cols-2 gap-1">
-          {Object.entries(DRAWING_TOOLS).map(([key, data]) => <button key={key} type="button" disabled={!ready || !candles.length}
+          {Object.entries(DRAWING_TOOLS).map(([key, data]) => <button key={key} type="button" disabled={!available}
             className={mode === key ? current : button} onClick={() => choose(key as DrawingTool)}>{data[0]}</button>)}
           <button type="button" className={button} onClick={stop}>Cursor</button>
         </div>
         <div className="flex flex-wrap gap-1">
-          <button type="button" className={mode === 'edit' ? current : button} onClick={() => choose('edit')}>Edit / move</button>
-          <button type="button" className={mode === 'eraser' ? current : button} onClick={() => choose('eraser')}>Eraser</button>
-          <button type="button" className={button} disabled={!undo.length} onClick={undoOne}>Undo</button>
-          <button type="button" className={button} disabled={!redo.length} onClick={redoOne}>Redo</button>
+          <button type="button" disabled={!drawings.length} className={mode === 'edit' ? current : button} onClick={() => choose('edit')}>Edit / move</button>
+          <button type="button" disabled={!drawings.length} className={mode === 'eraser' ? current : button} onClick={() => choose('eraser')}>Eraser</button>
+          <button type="button" className={button} disabled={!canUndo} onClick={undoOne}>Undo</button>
+          <button type="button" className={button} disabled={!canRedo} onClick={redoOne}>Redo</button>
         </div>
         <label><input type="checkbox" checked={snap} onChange={e => setSnap(e.target.checked)} /> Snap to nearest OHLC</label>
         <label><input type="checkbox" checked={across} onChange={e => {
@@ -256,14 +279,14 @@ export function ChartDrawings(props: Props) {
         {selected && <div className="flex items-center gap-2"><span>{DRAWING_TOOLS[selected.tool][0]} · {selected.timeframe}</span>
           <button className={button} type="button" onClick={() => applySelection({ locked: !selected.locked })}>{selected.locked ? 'Unlock' : 'Lock'}</button></div>}
         <div className="flex flex-wrap gap-1">
-          <button type="button" className={button} onClick={exportFile} disabled={!ready}>Export JSON</button>
-          <button type="button" className={button} onClick={() => fileRef.current?.click()} disabled={!ready}>Import JSON</button>
+          <button type="button" className={button} onClick={exportFile} disabled={!drawings.length}>Export JSON</button>
+          <button type="button" className={button} onClick={() => fileRef.current?.click()} disabled={!available}>Import JSON</button>
           <input type="file" ref={fileRef} hidden accept=".json,application/json" onChange={e => { void importFile(e.target.files?.[0]); e.target.value = ''; }} />
-          <button type="button" className={button} disabled={drawings.every(d => d.locked)} onClick={() => {
+          <button type="button" className={button} disabled={!access.clear.length} onClick={() => {
             if (!confirmClear) { setConfirmClear(true); return; }
-            void changeRecords(drawings.filter(d => !d.locked).map(before => ({ before, after: null })));
+            void changeRecords(access.clear);
             setConfirmClear(false); setSelection(null);
-          }}>{confirmClear ? 'Confirm clear visible unlocked' : 'Clear all…'}</button>
+          }}>{confirmClear ? 'Confirm clear ' + access.clear.length + ' visible unlocked' : 'Clear visible…'}</button>
         </div>
       </section>}
       {status && <p role="status" className="mt-1 max-w-64 rounded border border-amber/35 bg-amber-soft px-2 py-1 text-amber">{status}</p>}

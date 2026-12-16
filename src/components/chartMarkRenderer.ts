@@ -1,3 +1,4 @@
+import { returnView, returnName } from '../utils/returnDisplay';
 import type {
   AutoFib,
   CrossTfOverlayItem,
@@ -15,7 +16,10 @@ import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFr
 import { planScenario, type HypotheticalScenarioBar } from '../utils/studyScenario';
 export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
-import { autoFibIntersectsViewport, selectNativeAutoFib, sweepKey, describeZoneReference, lastReferenceCandle } from '../utils/chartDisplayModes';
+import {
+  autoFibIntersectsViewport, selectNativeAutoFib, sweepKey, describeZoneReference, displayStructureText,
+  lastReferenceCandle, fibOverlap, overlapSource, zoneHistory,
+} from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
 import { placePriceRail } from './priceRail';
@@ -29,6 +33,7 @@ interface Rect {
 export interface ChartHit extends Rect {
   id: string;
   priority: number;
+  members?: WhyMarkTarget[];
   target?: WhyMarkTarget;
   imports?: CrossTfOverlayItem[];
 }
@@ -123,6 +128,8 @@ interface Label {
   imports?: CrossTfOverlayItem[];
   painted?: boolean;
   parts?: Label[];
+  members?: WhyMarkTarget[];
+  latest?: boolean;
 }
 
 
@@ -187,11 +194,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         return true;
     }
   };
-  const nativeFibs = s.structure?.autoFibs ?? [];
+  const limited = s.structure?.history?.limited;
+  const nativeFibs = limited ? [] : s.structure?.autoFibs ?? [];
+  const frameCutoff = Math.min(last + 1, s.effectiveCutoff ?? Infinity);
   const currentFib = !check && overlays.showFibs && plane('fib')
-    ? selectNativeAutoFib(nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, last, last + 1)
+    ? selectNativeAutoFib(nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, last, frameCutoff)
     : undefined;
-  const currentFibs = currentFib ? [currentFib] : [];
+  const currentFibs = currentFib && autoFibIntersectsViewport(currentFib, first, appearance.fibExtend) ? [currentFib] : [];
   if (
     !check &&
     overlays.showFibs &&
@@ -298,6 +307,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   };
   const addLabel = (label: Label) => {
     if (label.y < 0 || label.y > height || label.x < 0 || label.x > width) return;
+    if (limited && ['parent', 'bos', 'mss', 'qml', 'breaker', 'historical'].includes(label.layer))
+      label.text = displayStructureText(label.text, true);
     if (appearance.layers[label.layer].textSize > 0) labels.push(label);
   };
   const intersects = (a: Rect, b: Rect) =>
@@ -310,6 +321,32 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }));
   // All leaders go underneath the finished badges, including those placed on the price rail.
   const paintBadges: (() => void)[] = [];
+  // A leader should reach its own badge without crossing a nearer one. Test
+  // both elbows and, if necessary, detour just outside the blocking badge.
+  function pointLeader(l: Label, box: Rect, color: string, weight: number) {
+    type XY = [number, number];
+    const start: XY = [l.x, l.y];
+    const end: XY = [clamp(l.x, box.x1, box.x2), clamp(l.y, box.y1, box.y2)];
+    const obstacles = occupied.filter(r => r !== box);
+    const blocked = ([x, y]: XY, [u, v]: XY) => obstacles.find(r =>
+      intersects(r, { x1: Math.min(x, u), x2: Math.max(x, u), y1: Math.min(y, v), y2: Math.max(y, v) }));
+    const obstacle = blocked(start, end);
+    if (obstacle) {
+      const paths: XY[][] = [
+        [start, [l.x, end[1]], end], [start, [end[0], l.y], end],
+        ...[obstacle.x1 - 4, obstacle.x2 + 4].map((x): XY[] => [start, [x, l.y], [x, end[1]], end]),
+        ...[obstacle.y1 - 4, obstacle.y2 + 4].map((y): XY[] => [start, [l.x, y], [end[0], y], end]),
+      ];
+      const route = paths.find(path => path.every(([x, y], i) => x >= 0 && x <= width && y >= 0 && y <= height &&
+        (i === 0 || !blocked(path[i - 1], path[i]))));
+      if (route) {
+        for (let i = 1; i < route.length; i++) line(...route[i - 1], ...route[i], color, weight, 'solid');
+        return;
+      }
+    }
+    // When surrounded, draw beneath the opaque badge masks.
+    line(...start, ...end, color, weight, 'solid');
+  }
   function paintLabel(l: Label, showCaption: boolean, railTop?: number): boolean {
     const st = appearance.layers[l.layer],
       textSize = clamp(st.textSize + s.fontOffset, 8, 24);
@@ -335,7 +372,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         : reduceDenseBadges
           ? [0, -w * 0.65, w * 0.65, -w * 1.2, w * 1.2]
           : [0, -w * 0.75, w * 0.75, -w * 1.35, w * 1.35, w * 2.1, -w * 2.1];
-    const maxLanes = l.edge ? (reduceDenseBadges && !narrow ? 16 : 40) : (reduceDenseBadges ? 8 : 18);
+    const maxLanes = l.latest || l.members || (l.target?.kind === 'point' && l.target.item.pointKey === 'E') ? Math.ceil(height * 2 / (h + 3)) : l.edge ? (reduceDenseBadges && !narrow ? 16 : 40) : (reduceDenseBadges ? 8 : 18);
     for (let lane = 0; showCaption && lane < maxLanes && !rect; lane++) {
       const distance = (Math.floor(lane / 2) + 1) * (h + 3),
         sign = (lane % 2 === 0 ? -1 : 1) * (l.high === false ? -1 : 1);
@@ -350,12 +387,22 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         }
       }
     }
+    // Even when every candle spans the plot, a visible shift must keep a caption.
+    if (!rect && showCaption && (l.latest || l.id === 'older-marks')) {
+      for (let top = 3; top + h < height; top += h + 3) {
+        const left = Math.max(2, labelRight - w - 3);
+        const box = { x1: left, x2: left + w, y1: top, y2: top + h };
+        if (!occupied.some(r => intersects(r, box))) { rect = box; break; }
+      }
+    }
     const selected = s.selectedId != null && (s.selectedId === l.id || s.selectedId === l.target?.item.id);
     const ink = l.color ?? st.color;
-    ctx.fillStyle = ink;
-    ctx.beginPath();
-    ctx.arc(l.x, l.y, selected ? 3 : 2, 0, Math.PI * 2);
-    ctx.fill();
+    if (l.id !== 'older-marks') {
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(l.x, l.y, selected ? 3 : 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
     if (l.target)
       hits.push({
         id: l.id,
@@ -365,6 +412,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         y2: l.y + 4,
         priority: 3,
         target: l.target,
+        members: l.members,
       });
     if (!rect) {
       ctx.restore();
@@ -381,15 +429,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       line(Math.min(l.x - 1, labelRight), l.y, labelRight - 7, l.y, ink, 1, 'solid');
       line(labelRight - 7, l.y, labelRight - 22, mid, ink, 1, 'solid');
       line(labelRight - 22, mid, rect.x2, mid, ink, 1, 'solid');
-    } else if (!mobileWatch) line(
-      l.x,
-      l.y,
-      clamp(l.x, rect.x1, rect.x2),
-      clamp(l.y, rect.y1, rect.y2),
-      ink,
-      Math.min(1, st.width),
-      'solid',
-    );
+    } else if (!mobileWatch && l.id !== 'older-marks') {
+      pointLeader(l, rect, ink, Math.min(1, st.width));
+    }
     ctx.restore();
     const box = rect;
     paintBadges.push(() => {
@@ -412,7 +454,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       ctx.lineWidth = selected ? 2 : 1;
       ctx.beginPath();
       ctx.roundRect(box.x1, box.y1, w, h, 3);
-      if (st.badgeOpacity > 0) {
+      if (st.badgeOpacity > 0 || l.latest || l.target?.kind === 'point') {
         ctx.fillStyle = appearance.background;
         ctx.fill();
         ctx.fillStyle = fill;
@@ -439,15 +481,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       } else ctx.fillText(l.text, box.x1 + w / 2, box.y1 + h / 2, w - 5);
       ctx.restore();
     });
-    if (l.target || l.imports)
-      hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports });
+    if (l.target || l.imports || l.members)
+      hits.push({ ...rect, id: l.id, priority: 6, target: l.target, imports: l.imports, members: l.members });
     return true;
   }
 
   const sortedBoxes = [...(s.structure?.boxes ?? [])].sort(
     (a, b) => Number(a.status !== 'historical') - Number(b.status !== 'historical'),
   );
-  const latestRegimeStart = parentRegimeStart(s.structure, last + 1) ?? -Infinity;
+  const latestRegimeStart = parentRegimeStart(s.structure, frameCutoff) ?? -Infinity;
   const contextAreaIds = new Set((s.activeContextAreas ?? []).map((a) => a.id));
   const activeBoxPool = sortedBoxes.filter(
     (b) =>
@@ -541,7 +583,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       addLabel({
         id: b.id,
         layer: key,
-        text: `${b.scope === 'local' ? b.revealTime < latestRegimeStart ? 'Prior local ' : 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])}${b.top === b.bottom ? ' level' : ''} · ${b.status}${star} · ${sourceDate(b.sourceCandleTime)}${b.oversizedOverrideApplied ? ' · research bounds' : ''}`,
+        text: `${b.revealTime < latestRegimeStart && b.status !== 'historical' ? 'Prior cycle · ' : ''}${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])}${b.top === b.bottom ? ' level' : ''} · ${b.status}${star} · ${sourceDate(b.revealTime)}${b.oversizedOverrideApplied ? ' · research bounds' : ''}`,
         x: Math.min(width, x1 + 2),
         y: y1,
         status: b.status,
@@ -610,21 +652,26 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       }
     }
     if (plane('doubleReturn')) {
-      for (const dz of s.structure?.courseDoubleReturns ?? []) {
+      const returns = s.structure?.courseReturnGroups
+        ? returnView(s.structure,last + 1,overlays.showHistoricalBoxes).flatMap(g =>
+            g.areas.map(item => ({kind:'returnArea' as const,item})))
+        : (s.structure?.courseDoubleReturns ?? []).map(item => ({kind:'doubleReturn' as const,item}));
+      for (const target of returns) {
+        const dz = target.item;
         if (dz.revealTime > last + 1) continue;
         if (dz.status === 'historical' && !overlays.showHistoricalBoxes) continue;
         if (dz.sourceCandleTime > last || (dz.endTime !== null && dz.endTime < first)) continue;
-        const x1 = dz.sourceCandleTime < first ? 0 : timeToX(dz.sourceCandleTime);
+        const x1 = dz.revealTime <= first ? 0 : dz.revealTime > last ? scenarioStart : timeToX(dz.revealTime) - s.slot / 2;
         const endRaw = dz.endTime == null || dz.endTime > last ? width : Math.min(width, timeToX(dz.endTime) + s.slot * 0.35);
-        const x2 = appearance.zoneBars && dz.sourceCandleTime >= first ? Math.min(endRaw, x1 + s.slot * appearance.zoneBars) : endRaw;
+        const x2 = endRaw;
         const y1 = priceToY(dz.top), y2 = priceToY(dz.bottom);
-        const target: WhyMarkTarget = { kind: 'doubleReturn', item: dz };
         queue('doubleReturn', () => borderBox('doubleReturn', x1, x2, dz.top, dz.bottom));
         pushZoneHits(dz.id, x1, x2, y1, y2, 1, target);
+        if (dz.status === 'historical' && dz.id !== s.selectedId && target !== returns.at(-1)) continue;
         addLabel({
           id: dz.id,
           layer: 'doubleReturn',
-          text: `${dz.direction === 'bullish' ? 'Double top' : 'Double bottom'} return${dz.bigCandleApplied ? ' · big candle' : ''} · ${dz.status} · ${sourceDate(dz.sourceCandleTime)}`,
+          text: `${target.kind === 'returnArea' ? returnName(target.item) : dz.direction === 'bullish' ? 'Double top' : 'Double bottom'} return · ${dz.status} · ${sourceDate(dz.revealTime)}`,
           x: Math.min(width, x1 + 2),
           y: y1,
           status: dz.status,
@@ -792,7 +839,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       text: `${bearish ? 'Bearish' : 'Bullish'} MSS pending 1/2`, color: '#e8a43c',
     });
   }
-  const visibleEvents = (s.structure?.events ?? []).filter((e) => !check && visibleTime(e.time));
+  // BOS records may use the close boundary, which is one millisecond beyond the last bar.
+  const visibleEvents = (s.structure?.events ?? []).filter((e) =>
+    !check && e.time >= first && e.time <= frameCutoff && (e.confirmationTime ?? e.time) <= frameCutoff);
+  const recentBreak = visibleEvents.filter(e => (e.kind === 'MSS' && overlays.showMss && plane('mss')) ||
+    (e.kind === 'BOS' && overlays.showBos && plane('bos'))).at(-1);
   const latestRegimeAnchorEvent = visibleEvents
     .filter((e) => (e.confirmationTime ?? e.time) >= latestRegimeStart && (e.kind === 'MSS' || e.kind === 'HANDOFF'))
     .slice(-1);
@@ -833,7 +884,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       (key === 'local' && !overlays.showLocalAE)
     )
       continue;
-    const x = timeToX(e.time),
+    const x = e.time > last ? clamp(scenarioStart, 0, width) : timeToX(e.time),
       y = priceToY(e.price),
       st = appearance.layers[key];
     queue(key, () =>
@@ -851,14 +902,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     // Keep each wick clickable. A shared badge opens the individual times in the inspector.
     const group = e.kind === 'SWEEP' ? sweeps.get(sweepKey(e)) : undefined;
     const owner = group?.find(item => item.id === s.selectedId) ?? group?.at(-1);
-    if ((!owner || owner === e) && (overlays.showHistoricalBoxes || focusedEventIds.has(e.id))) {
+    if ((!owner || owner === e) && (overlays.showHistoricalBoxes || focusedEventIds.has(e.id) || e === recentBreak)) {
       addLabel({
         id: e.id,
         layer: key,
+        latest: e === recentBreak,
         text: e.kind === 'CHoCH' && e.assumption
           ? `${displayPointLabels([e.label])} (${e.assumption})`
           : !check && (e.kind === 'FAILED_MSS' || e.kind === 'HANDOFF' || (e.kind === 'BOS' && e.scope === 'local'))
-            ? `${displayPointLabels([e.label])} · ${e.scope === 'parent' ? 'P' : 'L'}${e.sequenceId == null ? '' : '#' + e.sequenceId}`
+            ? `${displayPointLabels([e.label])} · ${e.scope === 'parent' ? 'P' : 'L'}`
             : displayPointLabels([e.label]) + (group && group.length > 1 ? ' ×' + group.length : ''),
         x,
         y,
@@ -884,7 +936,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       (!check || ['1', '2', '3', '3?'].includes(p.pointKey)),
   );
   const seen = new Map<string, StructurePointMark>();
-  const merged = new Map<string, { p: StructurePointMark; labels: string[] }>();
+  const merged = new Map<string, { p: StructurePointMark; labels: string[]; records: StructurePointMark[] }>();
   for (const p of pts) {
     const path = p.scope + '-' + p.sequenceId + '-' + p.direction,
       prev = seen.get(path);
@@ -909,9 +961,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
     seen.set(path, p);
     if (!visibleTime(p.extremeTime)) continue;
-    const group = [p.scope, p.sourceTf, p.sequenceId, p.direction, p.extremeTime, p.price].join(':');
-    const g = merged.get(group) ?? { p, labels: [] };
-    g.labels.push(p.pointKey === 'E' && p.status === 'confirmed' ? `Local E #${p.sequenceId}` : p.label);
+    // Only the old P3 and its promoted role span two sequences at one wick.
+    const sharedP3 = p.scope === 'parent' && (p.pointKey === '3' || p.pointKey.startsWith('3.'));
+    const group = [p.scope, p.sourceTf, sharedP3 ? 'P3' : p.sequenceId, p.direction, p.extremeTime, p.price].join(':');
+    const g = merged.get(group) ?? { p, labels: [], records: [] };
+    g.records.push(p);
+    if (p.pointKey === 'E' && p.status === 'confirmed') {
+      const localDate = new Date(p.extremeTime);
+      const day = localDate.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+      g.labels.push(`Local E · ${day} ${localDate.toISOString().slice(11, 16)} UTC`);
+    } else g.labels.push(p.label);
     if (
       p.id === s.selectedId ||
       (g.p.id !== s.selectedId &&
@@ -936,7 +995,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ...pivots.filter(({ p }) => p.scope === 'parent').slice(-6).map(({ p }) => p.id),
         ...pivots.filter(({ p }) => p.scope === 'local').slice(-6).map(({ p }) => p.id),
       ]);
-  for (const { p, labels: names } of pivots) {
+  for (const { p, labels: names, records } of pivots) {
+    const members = records.length > 1 ? records.map(item => ({ kind: 'point' as const, item })) : undefined;
+    const rolled = records.find(r => r.pointKey.startsWith('3.'));
+    const shared = rolled && records.some(r => r.pointKey === '3');
     const px = timeToX(p.extremeTime);
     const py = priceToY(p.price);
     if (!check && !overlays.showHistoricalBoxes && !focusedPivotIds.has(p.id)) {
@@ -950,14 +1012,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           ctx.fill();
           ctx.restore();
         });
-        hits.push({ id: p.id, x1: px - 4, x2: px + 4, y1: py - 4, y2: py + 4, priority: 3, target: { kind: 'point', item: p } });
+        hits.push({ id: p.id, x1: px - 4, x2: px + 4, y1: py - 4, y2: py + 4, priority: 3, target: { kind: 'point', item: p }, members });
       }
       continue;
     }
     addLabel({
       id: p.id,
       layer: p.scope,
-      text: displayPointLabels(names),
+      text: shared ? `3 → ${rolled.pointKey}` : displayPointLabels(names),
+      members,
       x: px,
       y: py,
       tf: p.sourceTf,
@@ -1074,7 +1137,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         if (previous && visibleTime(previous.time)) queue('fib', () =>
           line(timeToX(previous.time), priceToY(previous.price), x, y, st.color, st.width, 'dotted'));
         addLabel({id:fib.id + '-anchor-' + index, layer:'fib',
-          text:`Fib ${index + 1} · ${s.formatPrice(anchor.price)}`, x, y, status:fib.status});
+          text:`${fib.historical ? 'Historical ' : ''}Fib ${index + 1} · ${s.formatPrice(anchor.price)}`, x, y, status:fib.status});
       }
       const anchorInfo = anchors.map((a) => s.formatPrice(a.price)).join(' → ');
       if (appearance.fibBands && anchors.length === 2) {
@@ -1088,10 +1151,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           const [a, b] = levels.map(level => priceToY(level.price));
           const bottom = Math.min(...levels.map(level => level.price));
           const top = Math.max(...levels.map(level => level.price));
-          const contextOverlap = s.structure?.boxes.some(box => box.status !== 'historical' &&
-            box.direction === fib.direction && box.top >= bottom && box.bottom <= top);
+          const contextOverlap = fibOverlap(fib, s.structure?.boxes ?? [], bottom, top, frameCutoff);
           addLabel({id:fib.id + '-reaction-' + band.ratios[0],layer:'fib',
-            text:contextOverlap && fib.status === 'confirmed' ? 'Fib reaction zone · structure overlap' : 'Fib retracement watch',
+            text:contextOverlap ? 'Overlap · ' + overlapSource(contextOverlap)
+              : fib.historical ? 'Historical Fib retracement' : 'Fib retracement watch',
             x:end,y:(a + b)/2,edge:true,status:fib.status});
           queue('fib', () => {
             ctx.save();
@@ -1113,7 +1176,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         addLabel({
           id: fib.id + '-' + level.ratio,
           layer: 'fib',
-          text: labelRight < 360
+          text: fib.historical ? `Historical ${fib.kind} · ${level.ratio} · ${s.formatPrice(level.price)}` : labelRight < 360
             ? `${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`
             : labelRight < 520
             ? `${fib.sourceTf} · ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`
@@ -1128,7 +1191,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       addLabel({
         id: fib.id,
         layer: 'fib',
-        text: anchorInfo,
+        text: `${fib.historical ? 'Historical · ' : ''}${fib.direction} · ${sourceDate(fib.triggerTime)} · ${anchorInfo}`,
         x: start,
         y: priceToY(anchors[0].price),
         status: fib.status,
@@ -1139,20 +1202,25 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const noFibKinds = (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).length === 0;
       const seriesLast = s.seriesCandles?.at(-1)?.closeTime ?? last;
       const fullFib = selectNativeAutoFib(
-        nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, seriesLast, seriesLast + 1,
+        nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, seriesLast, Math.min(seriesLast + 1, s.effectiveCutoff ?? Infinity),
+      );
+      const archivedOnly = !overlays.showHistoricalBoxes && selectNativeAutoFib(
+        nativeFibs, s.timeframe, appearance, true, seriesLast, Math.min(seriesLast + 1, s.effectiveCutoff ?? Infinity),
       );
       const reason =
         fibDisabledInLayers || noFibKinds
           ? `Auto Fib (${s.timeframe}) · hidden by Layers`
           : fullFib
             ? `Auto Fib (${s.timeframe}) · outside viewport`
+            : limited ? 'Auto Fib · limited history'
+            : archivedOnly ? 'No current Fib · history hidden'
             : `Auto Fib (${s.timeframe}) · waiting for anchors`;
       queue('fib', () => {
         ctx.save();
         ctx.font = '11px ui-monospace, monospace';
         ctx.fillStyle = st.textColor;
         ctx.textAlign = 'left';
-        ctx.fillText(reason, 8, height - 8);
+        ctx.fillText(reason, 8, height - 8, Math.max(1, width - 16));
         ctx.restore();
       });
     }
@@ -1331,16 +1399,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         x: width,
         y: priceToY((area.top + area.bottom) / 2),
         target: { kind: 'box', item: area },
-        text: narrow ? `${area.sourceTf} ${area.kind}${level} · ${area.status}` : gutter
-          ? `${area.sourceTf} ${area.scope} ${area.kind}${level} · ${area.status}${area.oversizedOverrideApplied ? ' · research' : ''} · known ${sourceDate(area.revealTime).slice(5)}`
-          : `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'}${level} · ${area.scope} · ${area.status} · known ${sourceDate(area.revealTime)}${area.oversizedOverrideApplied ? ' · research bounds' : ''}`,
+        text: narrow || gutter
+          ? `${area.sourceTf} ${area.kind}${level} · ${area.revealTime < latestRegimeStart ? 'Prior cycle · ' : ''}${sourceDate(area.revealTime)}`
+          : `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'}${level} · ${area.scope} · ${area.status} · ${zoneHistory(area, latestRegimeStart)}`,
       });
     }
   }
   if (!check && s.contextScenario && !s.currentPlan && !s.projection) {
     const area = s.contextScenario;
     const candle = lastReferenceCandle(s.seriesCandles ?? s.candles, s.effectiveCutoff);
-    const ref = describeZoneReference(area, candle);
+    const ref = describeZoneReference(area, candle, latestRegimeStart);
     if (ref) {
       const y = priceToY(ref.price);
       const color = appearance.layers[area.kind === 'QML' ? 'qml' : 'breaker'].color;
@@ -1389,8 +1457,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       captionsByZone.set(key, label);
     }
   }
-  // Place foreground/actionable labels first so imported history cannot displace Entry/SL/TP or selected pivots.
+  // Keep the most recent structural decision and its wick owners ahead of older history.
+  const markTime = (l: Label) => l.target?.kind === 'point' ? l.target.item.confirmTime ?? l.target.item.extremeTime
+    : l.target?.kind === 'event' ? l.target.item.confirmationTime ?? l.target.item.time : 0;
   const labelPriority = (l: Label) => {
+    if (l.latest) return -1;
+    if (l.target?.kind === 'point' && (l.target.item.pointKey === 'E' || l.text.includes('3 → '))) return 1;
+    if (l.target?.kind === 'point' && l.target.item.pointKey === 'A') return 2;
     if (l.layer === 'entry' || l.layer === 'sl' || l.layer === 'tp1' || l.layer === 'tp2' || l.layer === 'signals') return 0;
     if (l.id === 'mss-pending' || l.id === 'scenario-caption') return 0;
     if (l.id.startsWith('context-')) return 1;
@@ -1403,16 +1476,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   };
   labels.sort(
     (a, b) =>
+      Number(!!b.latest) - Number(!!a.latest) ||
       Number(b.id === s.selectedId) - Number(a.id === s.selectedId) ||
       labelPriority(a) - labelPriority(b) ||
-      Number(Boolean(b.edge)) - Number(Boolean(a.edge)),
+      Number(Boolean(b.edge)) - Number(Boolean(a.edge)) || markTime(b) - markTime(a),
   );
   for (const front of [false, true]) {
     if (front) s.drawCandles();
     for (const item of drawQueue) if (item.front === front) item.run();
   }
   const compactCaptions = !check && (isDenseIntraday || width < 550);
-  const optionalCaptionLimit = Math.max(4, Math.floor(width / 110));
+  const optionalCaptionLimit = Math.max(4, Math.floor(width / (compactCaptions ? 110 : 72)));
   const orderedRail = !check ? labels.filter(label => label.edge &&
     (['entry', 'sl', 'tp1', 'tp2'].includes(label.layer) || (label.layer === 'fib' && label.tf != null))) : [];
   const railHeights = orderedRail.map(label => clamp(appearance.layers[label.layer].textSize + s.fontOffset, 8, 24) + 6);
@@ -1423,6 +1497,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   // Reserve the ordered rows before placing any other captions.
   for (const row of rail) paintLabel(orderedRail[row.index], true, row.top + railStart);
   const railLabels = new Set(orderedRail);
+  // Fold older captions into an inspectable list, preserving exact wick and zone hits.
+  const older: WhyMarkTarget[] = [];
+  let olderLayer: ChartLayer = 'parent';
+  const keepRecent = Math.max(3, Math.floor(width / 150));
+  let eventCount = 0, pivotCount = 0;
   let optionalCaptions = 0;
   for (const label of labels) {
     if (railLabels.has(label)) continue;
@@ -1431,14 +1510,27 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (narrow && s.currentPlan && label.layer === 'fib' && !label.edge) continue;
     const essential = (s.selectedId != null && (label.id === s.selectedId || label.target?.item.id === s.selectedId)) ||
       labelPriority(label) <= 1;
-    const optional = (compactCaptions || s.reduceHistoryLabels) && !essential;
+    const optional = !check && (compactCaptions || s.reduceHistoryLabels || overlays.showHistoricalBoxes) && !essential;
     const olderThan = s.candles.at(-81)?.openTime;
     const quietHistory = !check && s.reduceHistoryLabels && !essential &&
       (label.status === 'historical' || label.layer === 'historical' ||
         (olderThan != null && !label.edge &&
           ['parent', 'local', 'events', 'imports', 'qml', 'breaker'].includes(label.layer) &&
           label.x < timeToX(olderThan)));
-    if (paintLabel(label, !quietHistory && (!optional || optionalCaptions < optionalCaptionLimit)) && optional) optionalCaptions++;
+    const fold = !check && !essential && overlays.showHistoricalBoxes &&
+      (label.target?.kind === 'event' ? ++eventCount > keepRecent
+        : label.target?.kind === 'point' ? ++pivotCount > keepRecent : false);
+    const painted = paintLabel(label, !fold && !quietHistory && (!optional || optionalCaptions < optionalCaptionLimit));
+    if (painted && optional) optionalCaptions++;
+    if (!check && !painted && label.target && label.target.kind !== 'signal') {
+      if (!older.length) olderLayer = label.layer;
+      older.push(...(label.members ?? [label.target]));
+    }
+  }
+  if (older.length > 1) {
+    const members = [...new Map(older.map(m => [m.item.id, m])).values()];
+    paintLabel({ id: 'older-marks', layer: olderLayer,
+      text: `+${members.length} marks`, edge: true, x: labelRight, y: 7, members }, true);
   }
   for (const drawBadge of paintBadges) drawBadge();
   return hits;

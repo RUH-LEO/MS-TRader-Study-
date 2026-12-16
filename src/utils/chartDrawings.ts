@@ -86,9 +86,23 @@ export function readDrawingPoint(x: number, y: number, axes: DrawingAxes, snap: 
   return { time: Math.round(bar.openTime + (index - base) * step), price };
 }
 
-export function visibleDrawings(drawings: readonly ManualDrawing[], symbol: string, tf: LiveTimeframe, allTf: boolean, cutoff?: number) {
-  return drawings.filter(d => d.symbol === symbol && (d.timeframe === tf || allTf) &&
-    (cutoff === undefined || d.points.every(p => p.time <= cutoff)));
+/** The same scope governs the SVG, JSON, selection and both sides of each write.
+ * Reject mixed batches atomically so an undo cannot partially restore a hidden edit. */
+export function drawingAccess(drawings: readonly ManualDrawing[], symbol: string, tf: LiveTimeframe,
+  allTf: boolean, cutoff: number | undefined, hasEvidence: boolean) {
+  const eligible = (d: ManualDrawing) => hasEvidence && d.symbol === symbol && (d.timeframe === tf || allTf) &&
+    (cutoff === undefined || d.points.every(p => p.time <= cutoff));
+  const visible = drawings.filter(eligible);
+  const clear = visible.filter(d => !d.locked).map(before => ({ before, after: null }));
+  const allows = (changes?: readonly DrawingChange[]) => !!changes?.length &&
+    changes.every(({before, after}) => !!(before || after) &&
+      (!before || eligible(before)) && (!after || eligible(after)));
+  return { visible, clear, eligible, allows };
+}
+
+export function visibleDrawings(drawings: readonly ManualDrawing[], symbol: string, tf: LiveTimeframe,
+  allTf: boolean, cutoff?: number, hasEvidence = true) {
+  return drawingAccess(drawings, symbol, tf, allTf, cutoff, hasEvidence).visible;
 }
 
 export function serializeDrawings(drawings: readonly ManualDrawing[], symbol: string) {

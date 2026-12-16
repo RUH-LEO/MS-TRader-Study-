@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { sweepKey } from '../utils/chartDisplayModes';
+import { displayStructureText, sweepKey } from '../utils/chartDisplayModes';
 import { stopSummary } from '../utils/studyScenario';
 import { requiresStopReview } from '../utils/signalsAndOverlays';
 import {
@@ -62,6 +62,7 @@ export interface WhyMarkInspectorPanelProps {
   selectedMark: WhyMarkTarget | null;
   codebookRules: readonly StudyRule[];
   recentEvents?: readonly StructureEventMark[];
+  limitedHistory?: boolean;
   studySettings?: LiveStudySettings;
   selectedCoin?: string;
   onClearSelection: () => void;
@@ -73,6 +74,7 @@ export function WhyMarkInspectorPanel({
   selectedMark,
   codebookRules,
   recentEvents = [],
+  limitedHistory,
   studySettings,
   selectedCoin,
   onClearSelection,
@@ -99,7 +101,7 @@ export function WhyMarkInspectorPanel({
         <p className="text-xs leading-relaxed text-ink-muted">
           Click any <span className="font-mono text-ink">1-2-3</span>,{' '}
           <span className="font-mono text-ink">A–E</span>,{' '}
-          <span className="font-mono text-ink">3·1</span>,{' '}
+          <span className="font-mono text-ink">{limitedHistory ? 'roll' : '3·1'}</span>,{' '}
           <span className="font-mono text-ink">QML</span>,{' '}
           <span className="font-mono text-ink">Breaker</span>,{' '}
           <span className="font-mono text-ink">Double top/bottom</span>,{' '}
@@ -117,7 +119,7 @@ export function WhyMarkInspectorPanel({
                 className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] hover:bg-ivory"
               >
                 <span className="font-semibold text-ink">
-                  [{evt.sourceTf}] {evt.label} ({evt.kind})
+                  [{evt.sourceTf}] {displayStructureText(evt.label, limitedHistory)} ({evt.kind})
                 </span>
                 <span className="text-ink-muted tabular-nums">
                   {formatPrice(evt.price)} · {formatUtc(evt.confirmationTime ?? evt.time)}
@@ -230,12 +232,15 @@ export function WhyMarkInspectorPanel({
           (b.invalidationReason ? ' · ' + b.invalidationReason : ''),
       }] : []),
     ];
-  } else if (selectedMark.kind === 'doubleReturn') {
+  } else if (selectedMark.kind === 'returnArea' || selectedMark.kind === 'doubleReturn') {
     const dz = selectedMark.item;
+    const origin = selectedMark.kind === 'returnArea' ? selectedMark.item.sourcePointLabel : 'P3';
     sourceTf = dz.sourceTf;
     scopeLabel = 'parent-return';
     statusLabel = dz.status;
-    title = `Course ${dz.direction === 'bullish' ? 'Double Top' : 'Double Bottom'} Return Zone`;
+    const name = selectedMark.kind === 'returnArea' && selectedMark.item.kind !== 'DBL' ?
+      selectedMark.item.kind === 'BRK' ? 'Breaker' : 'QML' : dz.direction === 'bullish' ? 'Double top' : 'Double bottom';
+    title = origin + ' ' + name + ' return · study only';
     const srcLine = formatEvidenceCandleLine(evidence.find(ev => ev.openTime === dz.sourceCandleTime)) ?? formatUtc(dz.sourceCandleTime);
     detailRows = [
       { label: 'Source TF / Scope', value: `${dz.sourceTf} · parent (post-MSS)` },
@@ -244,12 +249,13 @@ export function WhyMarkInspectorPanel({
       ...(dz.bigCandleApplied && dz.ordinaryBounds
         ? [{ label: 'Ordinary Open→Wick', value: `${formatPrice(dz.ordinaryBounds.bottom)} – ${formatPrice(dz.ordinaryBounds.top)}` }]
         : []),
-      { label: 'Bounds Rule', value: dz.bigCandleApplied ? '2× 20-bar narrowing (close → wick)' : 'Standard P3 return (open → wick)' },
-      { label: 'Source P3 Candle', value: srcLine },
+      { label: 'Bounds Rule', value: dz.bigCandleApplied ? '2× 20-bar narrowing (close → wick)' : 'Source ' + origin + ' bounds' },
+      { label: 'Source ' + origin + ' Candle', value: srcLine },
+      ...(dz.touchedAt ? [{label:'First touch',value:formatUtc(dz.touchedAt)}] : []),
       { label: 'Revealed At MSS', value: formatUtc(dz.revealTime) },
       ...(dz.invalidatedAt ? [{
         label: 'Stopped / Cancelled',
-        value: `Closes ${formatUtc(dz.invalidatedAt)} · ${dz.invalidationReason ?? '2 closes beyond zone'}`,
+        value: `${formatUtc(dz.invalidatedAt)} · ${dz.invalidationReason ?? 'Retired'}`,
       }] : []),
     ];
   } else if (selectedMark.kind === 'fvg') {
@@ -390,8 +396,9 @@ export function WhyMarkInspectorPanel({
             </span>
           </div>
           <h3 className="mt-1 font-display text-sm font-semibold text-ink">
-            {title}
+            {displayStructureText(title, limitedHistory)}
           </h3>
+          {limitedHistory && <p className="text-xs text-amber">Limited history · roll count unavailable</p>}
         </div>
         <button
           type="button"
@@ -404,18 +411,18 @@ export function WhyMarkInspectorPanel({
       </div>
 
       <p className="rounded border border-ivory-line bg-ivory/70 px-3 py-2 text-xs leading-relaxed text-ink">
-        {rule.summary}
+        {displayStructureText(rule.summary, limitedHistory)}
       </p>
 
       {/* §5 Grounded Why-This-Mark Structure */}
       <div className="grid grid-cols-1 gap-1.5 rounded-md border border-ivory-line/80 bg-ivory/40 p-2.5 text-xs sm:grid-cols-2">
         <div className="sm:col-span-2">
           <span className="font-semibold text-ink-muted">Meaning &amp; Trigger: </span>
-          <span className="text-ink">{classified.meaning} {classified.triggerReason}</span>
+          <span className="text-ink">{displayStructureText(classified.meaning, limitedHistory)} {displayStructureText(classified.triggerReason, limitedHistory)}</span>
         </div>
         <div>
           <span className="font-semibold text-ink-muted">Origin: </span>
-          <span className="font-mono text-[11px] text-ink">{classified.originDescription}</span>
+          <span className="font-mono text-[11px] text-ink">{displayStructureText(classified.originDescription, limitedHistory)}</span>
         </div>
         <div>
           <span className="font-semibold text-ink-muted">Exact Bounds: </span>
@@ -472,7 +479,7 @@ export function WhyMarkInspectorPanel({
                 className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-mono tabular-nums"
               >
                 <div>
-                  <span className="font-semibold text-ink">{ev.role}</span>{' '}
+                  <span className="font-semibold text-ink">{displayStructureText(ev.role, limitedHistory)}</span>{' '}
                   <span className="text-ink-muted">{formatUtc(ev.openTime)}</span>
                 </div>
                 <div className="text-ink-muted">
@@ -813,6 +820,7 @@ export function CrossTfMatrixPanel({
                         }
                       >
                         {res.parentDirection.toUpperCase()}
+                        {res.history?.limited && <span className="block text-amber">Limited history</span>}
                         {res.pendingMss && <span className="block text-amber">{res.pendingMss.direction} MSS pending 1/2</span>}
                       </span>
                     ) : (
@@ -835,7 +843,7 @@ export function CrossTfMatrixPanel({
                   <td className="py-1.5 pl-2 text-ink-muted">{res?.lastClosedTime ? formatUtc(res.lastClosedTime) : '—'}</td>
                   <td className="py-1.5 pl-2 text-ink-muted max-w-[200px] truncate">
                     {latestEvt
-                      ? `${latestEvt.label} · ${formatPrice(latestEvt.price)}`
+                      ? `${displayStructureText(latestEvt.label, res?.history?.limited)} · ${formatPrice(latestEvt.price)}`
                       : res?.emptyReason ?? (res ? 'No events yet' : 'Click TF to load')}
                   </td>
                 </tr>

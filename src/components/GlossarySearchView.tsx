@@ -112,7 +112,8 @@ export function GlossarySearchView({
                         <span>·</span>
                         <span>L{String(item.lectureNumber).padStart(2, '0')}</span>
                         <span>·</span>
-                        <span>{item.timestamp}</span>
+                        {item.recordingName && <span className="break-all">{item.recordingName}</span>}
+                        <span>{item.timestampVerified === false ? 'Time unverified' : item.timestamp}</span>
                       </div>
                       <p className="mt-1 text-sm font-semibold text-ink">
                         {item.title}

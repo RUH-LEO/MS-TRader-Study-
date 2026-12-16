@@ -1,0 +1,118 @@
+import type { LiveCandle, LiveStudySettings, LiveTimeframe, TimeframeStructureResult } from '../types/liveMarking';
+import { evaluateTimeframeStructure } from './structureEngine';
+import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar, TIMEFRAME_APPROX_MS } from './timeframeAggregator';
+
+// The last closed candle selects the UTC checkpoint independently of cache size.
+// Keep the provider's own weekly alignment. Calendar months have unequal lengths.
+export function referenceStart(open: number, tf: LiveTimeframe) {
+  // Use one H4 cycle across the quarter, retaining the preceding quarter
+  // until one full month of new bars exists. This takes at most two pages.
+  if (tf === '4h') {
+    const date = new Date(open);
+    const quarter = Math.floor((date.getUTCMonth() - 1) / 3);
+    return Date.UTC(date.getUTCFullYear(), quarter * 3, 1);
+  }
+  if (tf === '1M') return Date.UTC(new Date(open).getUTCFullYear() - 4, 0, 1);
+  const step = TIMEFRAME_APPROX_MS[tf];
+  const [minimum, block] = tf === '1w' ? [320, 32] : [400, 64];
+  return open - (minimum - 1 + Math.floor(open / step) % block) * step;
+}
+
+export function studyWindow(bars: LiveCandle[], tf: LiveTimeframe): LiveCandle[] {
+  const end = bars.filter(isCompleteStudyEvidenceBar).at(-1);
+  if (!end) return bars;
+  const start = referenceStart(end.openTime, tf);
+  const index = bars.findIndex(bar => bar.openTime >= start);
+  return index > 0 ? bars.slice(index) : bars;
+}
+
+export function initialStudyBars(tf:LiveTimeframe, now:number) {
+  if (tf !== '4h') return 464;
+  const step = TIMEFRAME_APPROX_MS[tf];
+  const open = Math.floor(now / step) * step - step;
+  return Math.max(464, Math.ceil((now-referenceStart(open,tf))/step) + 1);
+}
+
+function fingerprint(input: unknown) {
+  const text = JSON.stringify(input);
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function evaluateDeskStructure(...args: Parameters<typeof evaluateTimeframeStructure>): TimeframeStructureResult {
+  const [input, tf, settings] = args;
+  const result = evaluateTimeframeStructure(...args);
+  const bars = input.filter(isCompleteStudyEvidenceBar);
+  const end = bars.at(-1);
+  if (!end) return { ...result, autoFibs: [] };
+  const expected = referenceStart(end.openTime, tf);
+  const limited = bars[0].openTime !== expected ||
+    bars.some((bar,i) => i > 0 && !areContiguousStudyEvidenceBars(bars[i-1],bar)) ||
+    input.some(bar => bar.hasConflict || (bar.isPartial && bar.openTime < end.openTime));
+  const history = {
+    start: bars[0].openTime, referenceStart: expected, through: getCloseBoundaryTimeMs(end.closeTime),
+    count: bars.length, limited,
+    settings: settings ? [settings.rtRuleMode, 'wick ' + (settings.wickFilterEnabled ? 'on' : 'off'),
+      '2× ' + (settings.oversizedZoneOverride ? 'on' : 'off'), 'invalidation ' + (settings.boxInvalidation ? 'on' : 'off'),
+      'rules ' + fingerprint(settings)].join(' · ') : 'defaults',
+    edition: fingerprint([result.instrument,tf,result.feed,result.timeBasis,settings,
+      bars.map(c=>[c.openTime,c.closeTime,c.open,c.high,c.low,c.close,c.volume,c.trades])]),
+  };
+  return { ...result, history, autoFibs: limited ? [] : result.autoFibs };
+}
+
+export function historyRevision(before: readonly LiveCandle[], after: readonly LiveCandle[]) {
+  const prior = new Map(before.filter(isCompleteStudyEvidenceBar).map(c=>[c.openTime,c]));
+  for (const bar of after) {
+    const old = prior.get(bar.openTime);
+    if (old && (bar.hasConflict || (isCompleteStudyEvidenceBar(bar) && (
+      old.open !== bar.open || old.high !== bar.high || old.low !== bar.low || old.close !== bar.close ||
+      old.volume !== bar.volume || old.trades !== bar.trades || old.closeTime !== bar.closeTime)))) return old.openTime;
+  }
+  return undefined;
+}
+
+export function historyLines(result?: TimeframeStructureResult | null) {
+  const h = result?.history;
+  if (!h) return [];
+  const utc = (n: number) => new Date(n).toISOString().slice(0,16).replace('T',' ') + ' UTC';
+  return [
+    [h.limited ? 'Limited history' : 'Calculation', h.count + ' bars', 'from ' + utc(h.start), 'through ' + utc(h.through)].join(' · '),
+    [result.feed, result.timeBasis, h.settings, 'revision ' + h.edition].join(' · '),
+  ];
+}
+
+// Keep superseded evidence separate. Never feed an archived mark into the live model.
+export function auditRecord(result: TimeframeStructureResult, settings: LiveStudySettings) {
+  const {instrument, feed, timeframe, timeBasis, history} = result;
+  return {
+    instrument, feed, timeframe, timeBasis, history, settings,
+    confirmedPoints: result.points.filter(p => p.status === 'confirmed').map(p => ({
+      scope:p.scope, point:history?.limited && p.pointKey.startsWith('3.') ? 'roll' : p.pointKey,
+      direction:p.direction, price:p.price, open:p.extremeTime, confirmed:p.confirmTime,
+    })),
+    events: result.events.map(e => ({scope:e.scope, kind:e.kind, direction:e.direction,
+      price:e.price, open:e.time, known:e.confirmationTime})),
+    zones: result.boxes.map(b => ({scope:b.scope, kind:b.kind, status:b.status, bottom:b.bottom,
+      top:b.top, source:b.sourceCandleTime, known:b.revealTime, stopped:b.invalidatedAt})),
+    returnGroups: result.courseReturnGroups?.map(g => ({
+      direction:g.direction, status:g.status, known:g.revealTime, touched:g.firstTouchAt,
+      expired:g.expiredAt, ambiguous:g.ambiguousAt, reason:g.reason,
+      areas:g.areas.map(a=>({type:a.kind, source:a.sourcePointLabel, open:a.sourceCandleTime,
+        bottom:a.bottom, top:a.top, status:a.status, tested:a.touchedAt, stopped:a.invalidatedAt})),
+    })),
+    measurements: result.autoFibs?.map(f=>({kind:f.kind, scope:f.scope, historical:f.historical,
+      direction:f.direction, known:f.triggerTime, anchors:f.anchors.map(a=>({price:a.price, time:a.time}))})),
+  };
+}
+
+export function downloadStudyAudit(current: ReturnType<typeof auditRecord>, cutoff:number,
+  archived: ReturnType<typeof auditRecord>[]) {
+  const file = new Blob([JSON.stringify({timeUnit:'UTC milliseconds',cutoff,current,archived},null,2)],{type:'application/json'});
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = 'MS-Desk-' + current.instrument + '-' + current.timeframe + '-' + cutoff + '.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+}

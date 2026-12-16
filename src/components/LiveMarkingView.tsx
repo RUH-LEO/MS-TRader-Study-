@@ -1,6 +1,6 @@
 import { planScenario, stopSummary } from '../utils/studyScenario';
 import { requiresStopReview } from '../utils/signalsAndOverlays';
-import { passesManualStudyFloor, manualStudyCandidates, manualStudyEvidenceStatus, manualStudyStructureLinks, replayEntrySeries, replayEvidenceBars, replayViewBarIndex } from '../utils/manualStudyDisplay';
+import { passesManualStudyFloor, manualStudyCandidates, manualStudyEvidenceStatus, manualStudyStructureLinks, replayEntrySeries, replayEvidenceBars, replayHistoryWindow, replayTimeline } from '../utils/manualStudyDisplay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
@@ -67,6 +67,10 @@ import {
 } from '../utils/signalsAndOverlays';
 import {
   DISPLAY_MODE_CONFIGS,
+  canFollowH1,
+  chartPrices,
+  displayStructureText,
+  importedStructureLabels,
   applyDisplayModeToAppearance,
   applyDisplayModeToOverlays,
   getCoreStructureOverlays,
@@ -81,14 +85,16 @@ import {
 } from '../utils/chartDisplayModes';
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
-  evaluateTimeframeStructure,
 } from '../utils/structureEngine';
+import { auditRecord, downloadStudyAudit, evaluateDeskStructure, historyLines, historyRevision, initialStudyBars, studyWindow } from '../utils/studyHistory';
+import { latestReturnShift, returnView, returnName, returnPrice, returnSummary } from '../utils/returnDisplay';
 import {
   aggregateCandlesUtc,
   buildTimeframeCapabilities,
   detectSeriesDiscontinuities,
   getCloseBoundaryTimeMs,
   getTimeBasisForCapability,
+  isCompleteStudyEvidenceBar,
   mergeCandlesByOpenTime,
   scheduleCloseRefill,
 } from '../utils/timeframeAggregator';
@@ -183,6 +189,9 @@ export function LiveMarkingBottomDock({
       <div className="desk-regular grid gap-4 lg:grid-cols-2">
         <WhyMarkInspectorPanel
           selectedMark={selectedMark}
+          limitedHistory={selectedMark && selectedMark.kind !== 'signal'
+            ? structuresByTf[selectedMark.item.sourceTf]?.history?.limited
+            : primaryStructure?.history?.limited}
           codebookRules={codebookRules}
           recentEvents={primaryStructure?.events}
           studySettings={studySettings}
@@ -249,7 +258,7 @@ export function LiveMarkingBottomDock({
                         }`}
                       >
                         <span className="text-ink">
-                          {bx.kind === 'BRK' ? 'Breaker' : 'QML'} {bx.sourcePointLabel} ({bx.status})
+                          {bx.kind === 'BRK' ? 'Breaker' : 'QML'} {displayStructureText(bx.sourcePointLabel, primaryStructure?.history?.limited)} ({bx.status})
                         </span>
                         <span className="text-ink tabular-nums">
                           {bx.bottom.toLocaleString('en-US', { maximumFractionDigits: 2 })}–{bx.top.toLocaleString('en-US', { maximumFractionDigits: 2 })}
@@ -470,7 +479,9 @@ export function LiveMarkingPanel({
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replayNextOpenPreview, setReplayNextOpenPreview] = useState(false);
   const replayCutoffMs = panel.replay.cutoff;
-  const [followH1Parent, setFollowH1Parent] = useState(false);
+  const [preferH1Parent, setFollowH1Parent] = useState(false);
+  const h1Eligible = canFollowH1(selectedTimeframe);
+  const followH1Parent = h1Eligible && preferH1Parent;
   const setReplayCutoffMs = (cutoff:number) => panel.setReplay({cutoff});
   useEffect(()=>{
     savePanelPreference(panel.index,'displayMode',displayMode);
@@ -670,7 +681,7 @@ export function LiveMarkingPanel({
             targetTimeframe: selectedTimeframe,
             capability: cap,
             endTimeMs: Date.now(),
-            targetBars: 320,
+            targetBars: initialStudyBars(selectedTimeframe, Date.now()),
           },
           postHyperliquidInfo,
           Date.now(),
@@ -737,7 +748,7 @@ export function LiveMarkingPanel({
             targetTimeframe: tf,
             capability: cap,
             endTimeMs: Date.now(),
-            targetBars: mode === 'poll' ? 4 : 240,
+            targetBars: mode === 'poll' ? 4 : initialStudyBars(tf, Date.now()),
           },
           postHyperliquidInfo,
           Date.now(),
@@ -957,9 +968,42 @@ export function LiveMarkingPanel({
 
   // Replay cutoff timeline derived from closed primary bars
   const closedPrimaryCandles = useMemo(
-    () => rawPrimaryCandles.filter((c) => c.isClosed),
+    () => rawPrimaryCandles.filter(isCompleteStudyEvidenceBar),
     [rawPrimaryCandles],
   );
+  const timeline = useMemo(() => replayTimeline(closedPrimaryCandles, replayCutoffMs, selectedTimeframe),
+    [closedPrimaryCandles, replayCutoffMs, selectedTimeframe]);
+  const replayWindow = replayHistoryWindow(closedPrimaryCandles, timeline, replayCutoffMs, selectedTimeframe,
+    Date.now(), activeCapability.sourceTimeframe);
+  const requestThrough = replayActive && capabilitiesByCoin[selectedCoin] &&
+    activeCapability.mode !== 'unavailable' && activeCapability.sourceTimeframe ? replayWindow.requestThrough : null;
+  const [replayLoad, setReplayLoad] = useState<'pending' | 'done' | 'failed'>('done');
+  useEffect(() => {
+    if (requestThrough == null) { setReplayLoad('done'); return; }
+    const ctx = activeContextRef.current;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted && activeContextRef.current === ctx;
+    const now = Date.now();
+    setReplayLoad('pending');
+    void fetchCandleHistoryRange({
+      coin: ctx.coin, targetTimeframe: ctx.tf, capability: ctx.capability,
+      endTimeMs: Math.min(now, requestThrough), targetBars: replayWindow.targetBars,
+    }, postHyperliquidInfo, now, controller.signal).then(page => {
+      if (!current()) return;
+      // Future closes belong to the transport buffer only. Evidence stays sliced at the shared pin.
+      if (page.candles.length) mergeHistoryPage(ctx.coin, ctx.tf, ctx.capability, page, false);
+      setReplayLoad('done');
+    }).catch(() => { if (current()) setReplayLoad('failed'); });
+    return () => controller.abort();
+  }, [requestThrough, replayWindow.targetBars, selectedCoin, selectedTimeframe, activeCapability.mode,
+    activeCapability.sourceTimeframe, reloadNonce, mergeHistoryPage]);
+
+  const replayNotice = replayWindow.status === 'forming' ? 'Next candle still forming.' :
+    replayWindow.status === 'ready' ? '' :
+    replayLoad === 'pending' ? 'Loading history around the pin…' :
+    replayLoad === 'failed' ? 'Replay history request failed. Time held at the pin.' :
+    replayWindow.status === 'missing' ? 'Missing history at the pin. Time held.' :
+    'Missing consecutive close. Forward replay paused.';
 
   const toggleReplayMode = () => {
     setReplayPlaying(false);
@@ -974,21 +1018,16 @@ export function LiveMarkingPanel({
 
   const stepReplayBars = useCallback(
     (delta: number) => {
-      if (closedPrimaryCandles.length === 0) return;
-      const nextIdx = replayViewBarIndex(closedPrimaryCandles, replayCutoffMs, delta);
-      // A switched view with no later candle must not move the shared cursor backward.
-      if (delta > 0 && closedPrimaryCandles[nextIdx].closeTime <= replayCutoffMs) {
+      const nextIdx = timeline.step(delta);
+      if (!replayActive || nextIdx < 0) {
         setReplayPlaying(false);
         return;
       }
-      if (delta < 0 && closedPrimaryCandles[nextIdx].closeTime > replayCutoffMs) return;
       setToasts([]);
       setReplayCutoffMs(closedPrimaryCandles[nextIdx].closeTime);
-      if (nextIdx >= closedPrimaryCandles.length - 1) {
-        setReplayPlaying(false);
-      }
+      if (nextIdx === timeline.end) setReplayPlaying(false);
     },
-    [closedPrimaryCandles, replayCutoffMs, panel.setReplay],
+    [closedPrimaryCandles, timeline, replayActive, panel.setReplay],
   );
 
   // Live quotes and linked cursor moves can arrive faster than the playback
@@ -1004,7 +1043,7 @@ export function LiveMarkingPanel({
   }, [replayActive, replayPlaying]);
 
   // Effective candles (sliced without lookahead when Replay Mode is active!)
-  const effectiveCandlesByTf = useMemo(() => {
+  const displayCandlesByTf = useMemo(() => {
     const map: Partial<Record<LiveTimeframe, LiveCandle[]>> = {};
     for (const tf of LIVE_TIMEFRAMES) {
       const cap = currentCapabilities[tf];
@@ -1013,12 +1052,22 @@ export function LiveMarkingPanel({
       const raw = candlesBySeriesKey[key];
       if (!raw || raw.length === 0) continue;
       map[tf] = replayActive
-        ? replayEvidenceBars(raw, replayCutoffMs)
+        ? replayEvidenceBars(raw, replayCutoffMs, tf)
         : raw;
     }
     return map;
   }, [candlesBySeriesKey, currentCapabilities, replayActive, replayCutoffMs, selectedCoin]);
 
+  const displaySeries = displayCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
+  const displayCandles = useMemo(() => displaySeries.filter(c => c.isClosed && !c.isPartial), [displaySeries]);
+  const effectiveCandlesByTf = useMemo(() => {
+    const map: Partial<Record<LiveTimeframe, LiveCandle[]>> = {};
+    for (const tf of LIVE_TIMEFRAMES) {
+      const displayed = displayCandlesByTf[tf];
+      if (displayed) map[tf] = studyWindow(displayed, tf);
+    }
+    return map;
+  }, [displayCandlesByTf]);
   const primaryEvidenceSeries = effectiveCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
   const rawPrimarySeries = useMemo(() => replayActive
     ? replayEntrySeries(rawPrimaryCandles, primaryEvidenceSeries, replayCutoffMs, replayNextOpenPreview)
@@ -1056,7 +1105,7 @@ export function LiveMarkingPanel({
       const series = effectiveCandlesByTf[tf];
       if (!series || series.length === 0) continue;
       const timeBasis = getTimeBasisForCapability(currentCapabilities[tf]);
-      out[tf] = evaluateTimeframeStructure(
+      out[tf] = evaluateDeskStructure(
         series,
         tf,
         studySettings,
@@ -1072,6 +1121,32 @@ export function LiveMarkingPanel({
   }, [currentCapabilities, effectiveCandlesByTf, selectedCoin, studySettings, studyState.rules]);
 
   const primaryStructure = structuresByTf[selectedTimeframe] ?? null;
+  const previousStudy = useRef<{key:string, bars:LiveCandle[], result:TimeframeStructureResult, settings:typeof studySettings} | null>(null);
+  const [revisions, setRevisions] = useState<ReturnType<typeof auditRecord>[]>([]);
+  const [revisionNote, setRevisionNote] = useState('');
+  useEffect(() => {
+    const key = [selectedCoin, selectedTimeframe, activeTimeBasis, replayActive].join('/');
+    const previous = previousStudy.current;
+    const history = primaryStructure?.history;
+    const prior = previous?.result.history;
+    if (!history || !previous || !prior || key !== previous.key || history.through < prior.through) {
+      // Rewind also clears future revisions, even if the user reopens the audit.
+      if (previous) setRevisions([]);
+      setRevisionNote('');
+    } else if (history.edition !== prior.edition) {
+      const revised = historyRevision(previous.bars, primaryEvidenceSeries);
+      const reason = revised != null ? 'Revised candle · ' + utcCutoff(revised)
+        : history.settings !== prior.settings ? 'Study rules changed'
+        : history.start !== prior.start ? 'Calculation start changed · ' + utcCutoff(history.start)
+        : history.through === prior.through ? 'Candle history revised' : '';
+      if (reason) {
+        setRevisionNote(reason);
+        const snapshot = auditRecord(previous.result, previous.settings);
+        setRevisions(older => [...older.slice(-7),snapshot]);
+      }
+    }
+    previousStudy.current = history && primaryStructure ? {key, bars:primaryEvidenceSeries, result:primaryStructure, settings:studySettings} : null;
+  }, [primaryEvidenceSeries, primaryStructure, selectedCoin, selectedTimeframe, activeTimeBasis, replayActive, studySettings]);
 
   const newsWindowsUtc = useMemo(
     () => parseNewsTimestampsInput(newsWindowsInput),
@@ -1125,6 +1200,9 @@ export function LiveMarkingPanel({
       ? previewOrFormingBar!.openTime
       : getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime)
     : 0;
+  const teachingReturns = !overlays.step2CheckMode && (displayMode === 'setup-analysis' ||
+    (appearance.layers.doubleReturn.visible && appearance.layers.doubleReturn.sources.includes(selectedTimeframe)))
+    ? returnView(primaryStructure,effectiveCutoff,overlays.showHistoricalBoxes).reverse() : [];
   const signalsHiddenBySettings =
     overlays.step2CheckMode ||
     !overlays.showSignals ||
@@ -1186,15 +1264,15 @@ export function LiveMarkingPanel({
     const relevant = manualDetails ? LIVE_TIMEFRAMES : [...overlays.crossTfSources, ...(followH1Parent ? ['1h' as const] : [])];
     for (const tf of relevant) {
       if (tf === selectedTimeframe || (out[tf]?.lastClosedTime ?? 0) <= effectiveCutoff) continue;
-      const prefix = effectiveCandlesByTf[tf]?.filter(c=>c.isClosed && !c.isPartial && c.closeTime <= effectiveCutoff) ?? [];
-      if (prefix.length) out[tf] = evaluateTimeframeStructure(prefix,tf,studySettings,studyState.rules,{
+      const prefix = displayCandlesByTf[tf]?.filter(c=>c.isClosed && !c.isPartial && c.closeTime < effectiveCutoff) ?? [];
+      if (prefix.length) out[tf] = evaluateDeskStructure(studyWindow(prefix,tf),tf,studySettings,studyState.rules,{
         feed:'hyperliquid',instrument:selectedCoin,timeBasis:getTimeBasisForCapability(currentCapabilities[tf]),
       });
       else delete out[tf];
     }
     return out;
   }, [replayActive,followH1Parent,manualDetails,overlays.showCrossTfOverlays,overlays.crossTfSources,structuresByTf,selectedTimeframe,
-    effectiveCutoff,effectiveCandlesByTf,studySettings,studyState.rules,selectedCoin,currentCapabilities]);
+    effectiveCutoff,displayCandlesByTf,studySettings,studyState.rules,selectedCoin,currentCapabilities]);
   const manualLinks = useMemo(() => manualDetails ? manualStudyStructureLinks(selectedTimeframe,linkedStructures,
     currentCapabilities,effectiveCutoff,manualDirection) : [],
     [manualDetails,selectedTimeframe,linkedStructures,currentCapabilities,effectiveCutoff,manualDirection]);
@@ -1215,7 +1293,7 @@ export function LiveMarkingPanel({
     ? studyPlanContext(contextReference.signal,linkedStructures,{cutoff:effectiveCutoff,capabilities:currentCapabilities})
     : undefined;
   const m5Confirmation = manualConfirmation?.confirmations.find(c => c.tf === '5m');
-  const pinnedParent = followH1Parent && LIVE_TIMEFRAMES.indexOf(selectedTimeframe) < LIVE_TIMEFRAMES.indexOf('1h')
+  const pinnedParent = followH1Parent
     ? manualStudyStructureLinks(selectedTimeframe, linkedStructures, currentCapabilities, effectiveCutoff, manualDirection)
         .find(link => link.tf === '1h')
     : undefined;
@@ -1223,10 +1301,10 @@ export function LiveMarkingPanel({
   const h1ParentAreas = h1 ? selectContextAreas({...h1, boxes:h1.boxes.filter(box => box.scope === 'parent')},
     effectiveCandlesByTf['1h'] ?? [], effectiveCutoff) : [];
   const crossTfOverlays = useMemo(() => (overlays.showCrossTfOverlays
-    ? buildCrossTfOverlays(selectedTimeframe,linkedStructures,overlays.crossTfSources,overlays.showHistoricalBoxes)
+    ? importedStructureLabels(buildCrossTfOverlays(selectedTimeframe,linkedStructures,overlays.crossTfSources,overlays.showHistoricalBoxes), linkedStructures)
     : []),[overlays.showCrossTfOverlays,overlays.crossTfSources,overlays.showHistoricalBoxes,selectedTimeframe,linkedStructures]);
   const pinnedH1Overlays = h1 && pinnedParent
-    ? buildCrossTfOverlays(selectedTimeframe, {'1h':{...h1, points:pinnedParent.points, boxes:h1ParentAreas, events:[]}}, ['1h'])
+    ? importedStructureLabels(buildCrossTfOverlays(selectedTimeframe, {'1h':{...h1, points:pinnedParent.points, boxes:h1ParentAreas, events:[]}}, ['1h']), linkedStructures)
     : [];
   const chartImports = pinnedH1Overlays.length
     ? [...new Map([...crossTfOverlays, ...pinnedH1Overlays].map(item => [item.id, item])).values()]
@@ -1291,7 +1369,8 @@ export function LiveMarkingPanel({
     if (overlays.step2CheckMode || replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0) {
       return;
     }
-    const coinTfKey = `${selectedCoin}::${selectedTimeframe}::${activeTimeBasis}::${reloadNonce}`;
+    const coinTfKey = [selectedCoin,selectedTimeframe,activeTimeBasis,reloadNonce,primaryStructure?.history?.start,
+      primaryStructure?.history?.settings,primaryStructure?.history?.limited].join('::');
     const candidateAlerts: LiveToastNotification[] = [];
 
     const latestClosed = effectivePrimaryCandles.filter((c) => c.isClosed).slice(-1)[0];
@@ -1302,7 +1381,7 @@ export function LiveMarkingPanel({
       candidateAlerts.push({
         id: `EVT-${evt.id}`,
         sourceTf: evt.sourceTf,
-        title: `[${evt.sourceTf}] ${evt.label} (${evt.direction.toUpperCase()})`,
+        title: `[${evt.sourceTf}] ${displayStructureText(evt.label, primaryStructure.history?.limited)} (${evt.direction.toUpperCase()})`,
         detail: `${evt.rule.ruleId} · ${evt.rule.lecture}`,
         ruleId: evt.rule.ruleId,
         tone: evt.direction === 'bullish' ? 'bull' : 'bear',
@@ -1407,6 +1486,7 @@ export function LiveMarkingPanel({
 
   const liveStreamHealthy = wsStatus === 'live';
   const latestCandle = rawPrimaryCandles[rawPrimaryCandles.length - 1];
+  const prices = chartPrices(replayActive, liveMid, latestCandle?.close, zoneCandle);
   const nextCloseLabel = useMemo(() => {
     if (!latestCandle || latestCandle.isClosed) return null;
     const remainMs = Math.max(0, latestCandle.closeTime - Date.now());
@@ -1417,11 +1497,6 @@ export function LiveMarkingPanel({
     if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, '0')}m`;
     return `${mins}m ${String(remSec).padStart(2, '0')}s`;
   }, [latestCandle, lastSyncedAt]);
-
-  const replayBarIndex = useMemo(() => {
-    if (closedPrimaryCandles.length === 0) return 0;
-    return Math.max(0, replayViewBarIndex(closedPrimaryCandles, replayCutoffMs));
-  }, [closedPrimaryCandles, replayCutoffMs]);
 
   const toggleCrossTfSource = (tf: LiveTimeframe) => {
     setOverlays((prev) => {
@@ -1518,9 +1593,9 @@ export function LiveMarkingPanel({
         {effectiveCompact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
         {effectiveCompact!=='full' && <span className="quote-readout" data-testid="ms-compact-evidence-clock">
           {effectiveCompact === 'chart' && <>{selectedCoin} {selectedTimeframe} · </>}
-          {!replayActive && liveStreamHealthy && allMids[selectedCoin] != null
-            ? `Mid ${allMids[selectedCoin].toLocaleString()} · ` : ''}
-          {replayActive ? 'Replay · ' : ''}Last closed {lastEffectiveCandle?.close.toLocaleString() ?? '—'} · {utcCutoff(viewLastClosedBoundary)}
+          {prices.Mid != null && <>Mid {prices.Mid.toLocaleString()} · </>}
+          {prices['Chart feed'] != null && <>Chart feed {prices['Chart feed'].toLocaleString()} · </>}
+          {replayActive ? 'Replay · ' : ''}Last closed {prices['Last closed']?.toLocaleString() ?? '—'} · {utcCutoff(zoneCandle && getCloseBoundaryTimeMs(zoneCandle.closeTime))}
         </span>}
         {effectiveCompact!=='chart' && <>
           <button onClick={()=>setMaximized(!maximized)} aria-pressed={maximized} title="Maximize chart (M)">{maximized?'Normal':'Maximize'}</button>
@@ -1659,7 +1734,7 @@ export function LiveMarkingPanel({
                 'Nearest visible area · ' + zoneReference.caption + ' · no entry'
               ) :
                 showProjection && viewport && !viewport.atLatest ? 'Projection paused · return to latest' :
-                showProjection && !freshPlan ? 'No matching zone reference' :
+                showProjection && !freshPlan ? 'No matching structural QML or breaker' :
                 scenarioPause ? 'Scenario paused · ' + scenarioPause :
                 showProjection && freshPlan ? 'Hypothetical study · 10 bars' : null}
             </>
@@ -1694,16 +1769,16 @@ export function LiveMarkingPanel({
             <button type="button" className="rounded border border-ivory-line bg-surface px-2 py-0.5"
               aria-expanded={manualDetails} onClick={() => setManualDetails(value=>!value)}>Evidence & timeframe links</button>
             <label className="inline-flex items-center gap-1">
-              <input type="checkbox" data-testid="ms-follow-h1-parent" checked={followH1Parent}
+              <input type="checkbox" data-testid="ms-follow-h1-parent" disabled={!h1Eligible} checked={followH1Parent}
                 onChange={event => setFollowH1Parent(event.target.checked)} />
-              Follow H1 parent · context only
+              Follow H1 parent · {h1Eligible ? 'context only' : 'available below 1h'}
             </label>
           </div>
           {pinnedParent && <div data-testid="ms-pinned-h1-parent">
             <strong>H1 parent · {pinnedParent.status}</strong> · Not a {selectedTimeframe} entry
             {pinnedParent.points.map(point => <span key={point.id} data-source-record={point.id}
               title={`H1 source ${utcCutoff(point.extremeTime)} · confirmed ${utcCutoff(point.confirmTime)}`}>
-              {' · P'}{point.pointKey.startsWith('3.') ? '1 (from ' + point.pointKey + ')' : point.pointKey} {point.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
+              {' · P'}{point.pointKey.startsWith('3.') ? h1?.history?.limited ? '1 (roll)' : '1 (from ' + point.pointKey + ')' : point.pointKey} {point.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
             </span>)}
             {h1ParentAreas.map(zone => <span key={zone.id} data-source-record={zone.id}
               title={`H1 source ${utcCutoff(zone.sourceCandleTime)} · revealed ${utcCutoff(zone.revealTime)}`}>
@@ -1748,7 +1823,7 @@ export function LiveMarkingPanel({
             </div>
             {manualLinks.map(link => <div key={link.tf}>{link.role} {link.tf} · {link.status}
               {link.points.map(p=><span key={p.id} data-source-record={p.id} title={`Source ${utcCutoff(p.extremeTime)} · confirmed ${utcCutoff(p.confirmTime)}`}>
-                {' · P'}{p.pointKey.startsWith('3.') ? '1 (from ' + p.pointKey + ')' : p.pointKey} {p.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
+                {' · P'}{p.pointKey.startsWith('3.') ? linkedStructures[link.tf]?.history?.limited ? '1 (roll)' : '1 (from ' + p.pointKey + ')' : p.pointKey} {p.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
               </span>)}
               {link.lastClosed != null && <> · Last close {utcCutoff(link.lastClosed)}</>}
             </div>)}
@@ -1779,6 +1854,54 @@ export function LiveMarkingPanel({
           {' · First close '}{primaryStructure.pendingMss.closePrice.toLocaleString()}
           {' · '}{utcCutoff(primaryStructure.pendingMss.firstCloseTime)}
         </div>
+      )}
+      {teachingReturns.length > 0 && (
+        <details key={selectedCoin + selectedTimeframe + displayMode} data-testid="ms-return-areas"
+          className="min-w-0 text-xs text-ink" open={displayMode === 'teacher-marking'}>
+          <summary className="cursor-pointer font-semibold">
+            Post-MSS study · {returnSummary(teachingReturns[0],lastEffectiveCandle?.close,latestReturnShift(primaryStructure,effectiveCutoff))}
+            {teachingReturns.length > 1 && ' · ' + teachingReturns.length + ' groups'}
+          </summary>
+          <div className="max-h-36 overflow-y-auto">
+            {teachingReturns.map(group => <div key={group.id} className="flex flex-wrap items-center gap-1 py-1">
+              <span>{group.direction} · known {utcCutoff(group.revealTime)} · {group.status}</span>
+              {group.areas.map(area => <button key={area.id} type="button" className="rounded border px-1.5 py-1 hover:text-teal"
+                aria-pressed={resolvedSelectedMark?.kind === 'returnArea' && resolvedSelectedMark.item.id === area.id}
+                onClick={() => setSelectedMark({kind:'returnArea',item:area})}>
+                {returnName(area)} {returnPrice(area)} · {area.status}
+              </button>)}
+              {group.reason && <span>{group.reason}</span>}
+              {group.expiredAt != null && <span>Retired {utcCutoff(group.expiredAt)}</span>}
+            </div>)}
+            {resolvedSelectedMark?.kind === 'returnArea' && <p className="mb-1">
+              {returnName(resolvedSelectedMark.item)} · source {utcCutoff(resolvedSelectedMark.item.sourceCandleTime)}
+              {' · known '}{utcCutoff(resolvedSelectedMark.item.revealTime)}
+              {resolvedSelectedMark.item.touchedAt != null && ' · tested ' + utcCutoff(resolvedSelectedMark.item.touchedAt)}
+              {resolvedSelectedMark.item.invalidatedAt != null && ' · retired ' + utcCutoff(resolvedSelectedMark.item.invalidatedAt)}
+            </p>}
+            <p>Teaching areas only. Model triggers and structural references are evaluated separately.</p>
+          </div>
+        </details>
+      )}
+      {primaryStructure?.history && (
+        <details data-testid="ms-history" className="min-w-0 text-xs text-muted">
+          <summary className="cursor-pointer">
+            {primaryStructure.history.limited
+              ? <strong className="text-amber">Limited history · provisional marks · Fib withheld</strong>
+              : <>Calculation · {primaryStructure.history.count} bars from {utcCutoff(primaryStructure.history.start)}</>}
+            {revisionNote && <span className="text-amber"> · {revisionNote}</span>}
+          </summary>
+          {historyLines(primaryStructure).map(line => <div key={line}>{line}</div>)}
+          <button type="button" className="my-1 rounded border px-2 py-1 text-ink"
+            onClick={() => downloadStudyAudit(auditRecord(primaryStructure,studySettings), effectiveCutoff,
+              revisions.filter(r => r.timeframe === selectedTimeframe && r.instrument === selectedCoin &&
+                r.timeBasis === activeTimeBasis && r.history && r.history.through <= effectiveCutoff))}>
+            Export marking audit · JSON
+          </button>
+          {revisions.length > 0 && <span> · Earlier calculations in this view · {revisions.length}</span>}
+          {primaryStructure.history.limited && <div>Missing or disputed bars since {utcCutoff(primaryStructure.history.referenceStart)}. Load earlier history or check the feed.</div>}
+          <div>Older candles remain visible. Pin replay there to study earlier markings.</div>
+        </details>
       )}
       {toasts.length > 0 && (
         <div
@@ -1854,7 +1977,7 @@ export function LiveMarkingPanel({
       </div>
 
       {/* Market, Timeframe, Layers, Study Rules & Replay Control Strip */}
-      <div className={`desk-main-controls rounded-lg border border-ivory-line bg-surface p-3.5 space-y-3 ${activeDrawer!=='none'?'has-drawer':''}`}>
+      <div className={`desk-main-controls rounded-lg border border-ivory-line bg-surface p-3.5 space-y-3 ${activeDrawer!=='none' || replayActive ? 'has-drawer' : ''}`}>
         {/* Row 1: Watchlist + Dynamic Search + Stream + Drawers */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -1894,7 +2017,7 @@ export function LiveMarkingPanel({
                             isActive ? 'text-teal' : 'text-ink-muted'
                           }`}
                         >
-                          {slotPrice.toLocaleString('en-US', {
+                          Mid {slotPrice.toLocaleString('en-US', {
                             maximumFractionDigits: slotPrice >= 100 ? 2 : 3,
                           })}
                         </span>
@@ -1969,7 +2092,7 @@ export function LiveMarkingPanel({
                             </div>
                             <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
                               {mid !== undefined
-                                ? mid.toLocaleString('en-US', {
+                                ? 'Mid ' + mid.toLocaleString('en-US', {
                                     maximumFractionDigits: mid >= 100 ? 2 : 4,
                                   })
                                 : '—'}
@@ -2209,7 +2332,7 @@ export function LiveMarkingPanel({
 
         {/* Zero-Lookahead Replay Bar */}
         {replayActive && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber/40 bg-amber-soft px-3 py-2 text-xs">
+          <div data-desk-drawer className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber/40 bg-amber-soft px-3 py-2 text-xs [&_button:disabled]:opacity-50">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-amber px-2 py-0.5 font-mono text-[11px] font-bold text-accent-fg">
                 REPLAY · ZERO LOOKAHEAD
@@ -2217,8 +2340,13 @@ export function LiveMarkingPanel({
               <span data-testid="ms-replay-evidence-clock" className="font-mono text-[11px] font-semibold text-ink tabular-nums">
                 Pinned evidence UTC: {utcCutoff(replayCutoffMs > 0 ? effectiveCutoff : undefined)} · View last closed UTC: {utcCutoff(viewLastClosedBoundary)}
               </span>
+              {replayNotice && <span role="status" className="text-ink">
+                {replayNotice}
+                {requestThrough != null && replayLoad !== 'pending' && replayWindow.status !== 'forming' &&
+                  <button type="button" className="ml-2 underline" onClick={() => setReloadNonce(n => n + 1)}>Retry history</button>}
+              </span>}
               <span className="font-mono text-[11px] text-ink-muted tabular-nums">
-                ({effectivePrimaryCandles.length} / {closedPrimaryCandles.length} closed bars)
+                ({displayCandles.length} / {closedPrimaryCandles.length} closed bars)
               </span>
             </div>
 
@@ -2226,6 +2354,7 @@ export function LiveMarkingPanel({
               <button
                 type="button"
                 onClick={() => stepReplayBars(-1)}
+                disabled={timeline.step(-1) < 0}
                 className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
               >
                 <SkipBack className="h-3 w-3" />
@@ -2234,6 +2363,7 @@ export function LiveMarkingPanel({
               <button
                 type="button"
                 onClick={() => setReplayPlaying((p) => !p)}
+                disabled={!replayPlaying && timeline.step(1) < 0}
                 className="inline-flex items-center gap-1 rounded border border-active-tab-border bg-active-tab px-2.5 py-1 font-mono text-[11px] font-semibold text-active-tab-fg hover:opacity-90"
               >
                 {replayPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
@@ -2242,6 +2372,7 @@ export function LiveMarkingPanel({
               <button
                 type="button"
                 onClick={() => stepReplayBars(1)}
+                disabled={timeline.step(1) < 0}
                 className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
               >
                 <span>+1</span>
@@ -2250,6 +2381,7 @@ export function LiveMarkingPanel({
               <button
                 type="button"
                 onClick={() => stepReplayBars(5)}
+                disabled={timeline.step(5) < 0}
                 className="inline-flex items-center gap-1 rounded border border-ivory-line bg-surface px-2 py-1 font-mono text-[11px] font-semibold text-ink hover:bg-ivory-muted"
               >
                 <FastForward className="h-3 w-3" />
@@ -2257,13 +2389,14 @@ export function LiveMarkingPanel({
               </button>
               <input
                 type="range"
-                min={0}
-                max={Math.max(0, closedPrimaryCandles.length - 1)}
-                value={replayBarIndex}
+                min={Math.max(0, timeline.start)}
+                max={Math.max(0, timeline.end)}
+                value={Math.max(0, timeline.index)}
+                disabled={!timeline.covered || timeline.start === timeline.end}
                 onChange={(e) => {
                   const idx = Number(e.target.value);
-                  const target = closedPrimaryCandles[idx];
-                  if (target) setReplayCutoffMs(target.closeTime);
+                  setReplayPlaying(false);
+                  if (timeline.canSeek(idx)) setReplayCutoffMs(closedPrimaryCandles[idx].closeTime);
                 }}
                 aria-label="Replay candle scrubber"
                 className="w-32 accent-teal sm:w-44"
@@ -2272,6 +2405,7 @@ export function LiveMarkingPanel({
                 <input
                   type="checkbox"
                   checked={replayNextOpenPreview}
+                  disabled={!timeline.covered}
                   onChange={(e) => setReplayNextOpenPreview(e.target.checked)}
                 />
                 <span>Next open</span>
@@ -2535,12 +2669,14 @@ export function LiveMarkingPanel({
 
       {/* Main Interactive Candlestick & Structure Chart */}
       <LiveCandlestickChart
-        quote={replayActive ? undefined : latestCandle?.close}
+        showReturnSummary={teachingReturns.length > 0}
+        mid={prices.Mid}
+        quote={prices['Chart feed']}
         nextOpenTime={hasContiguousOpenBar ? previewOrFormingBar?.openTime : undefined}
         modeLabel={DISPLAY_MODE_CONFIGS.find(c => c.id === displayMode)?.label}
         coinLabel={activeAsset?.displaySymbol ?? selectedCoin}
         appearance={appearance}
-        importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>structuresByTf[tf]?.autoFibs ?? []) : []}
+        importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>linkedStructures[tf]?.autoFibs ?? []) : []}
         importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>signalsByTf[tf] ?? []) : []}
         onEmptyDoubleClick={()=>void toggleFullscreen()}
         showProjection={showProjection && !overlays.step2CheckMode}
@@ -2550,7 +2686,7 @@ export function LiveMarkingPanel({
         timeframe={selectedTimeframe}
         onOverlayViewportChange={reportChartViewport}
         capability={activeCapability}
-        candles={effectivePrimaryCandles}
+        candles={displayCandles}
         structure={primaryStructure}
         crossTfOverlays={chartImports}
         signals={chartStudySignals}

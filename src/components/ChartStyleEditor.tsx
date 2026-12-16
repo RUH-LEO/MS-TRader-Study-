@@ -21,7 +21,7 @@ const names: Record<ChartLayer, string> = {
   historical: 'Historical zones',
   fib: 'Auto Fib',
   fvg: 'Fair value gaps',
-  doubleReturn: 'Double top / bottom return',
+  doubleReturn: 'Post-MSS returns · Breaker / QML / Double',
   swingParent: 'Parent swings',
   swingLocal: 'Local swings',
   signals: 'Model entries',

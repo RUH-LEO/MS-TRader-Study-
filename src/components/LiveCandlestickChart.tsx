@@ -1,7 +1,10 @@
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
-import { selectFreshAutoFib } from '../utils/autoFibs';
+import { returnName, returnPrice, returnExport } from '../utils/returnDisplay';
+import { historyLines } from '../utils/studyHistory';
 import {
   describeZoneReference, isReferenceCandle, lastReferenceCandle, selectContextScenario,
+  resolveEffectiveOverlayStates, selectNativeAutoFib, resolveSelectedMarkAtCutoff, zoneHistory,
+  classifyMarkForInspector, displayStructureText,
   visibleContextAreas, visibleImportedMarks, type OverlayViewport,
 } from '../utils/chartDisplayModes';
 import { getCloseBoundaryTimeMs } from '../utils/timeframeAggregator';
@@ -53,6 +56,8 @@ interface LiveCandlestickChartProps {
   toolsRequest?: number;
   coinLabel: string;
   modeLabel?: string;
+  showReturnSummary?: boolean;
+  mid?: number;
   quote?: number;
   nextOpenTime?: number;
   showProjection?: boolean;
@@ -150,6 +155,8 @@ export function LiveCandlestickChart({
   toolsRequest = 0,
   coinLabel,
   modeLabel,
+  showReturnSummary,
+  mid,
   quote,
   nextOpenTime,
   showProjection = false,
@@ -191,6 +198,10 @@ export function LiveCandlestickChart({
   const [manualRange, setManualRange] = useState<PriceRange | null>(null);
   const [scaleLocked, setScaleLocked] = useState(false);
   const [futureBars, setFutureBars] = useState(0);
+  const [expandedMarks, setExpandedMarks] = useState<WhyMarkTarget[]>([]);
+  // Re-resolve every member against the current cutoff on each replay step.
+  const activeMarks = expandedMarks.map(mark => resolveSelectedMarkAtCutoff(mark, structure, signals))
+    .filter((mark): mark is WhyMarkTarget => mark != null);
   const [expandedImports, setExpandedImports] = useState<CrossTfOverlayItem[]>([]);
   const [showAllImports, setShowAllImports] = useState(false);
   const availableImports = useMemo(() => visibleImportedMarks(crossTfOverlays, overlays, appearance),
@@ -232,11 +243,13 @@ export function LiveCandlestickChart({
     setManualRange(null);
     setScaleLocked(false);
     setExpandedImports([]);
+    setExpandedMarks([]);
     setShowAllImports(false);
     setHoverPos(null);
     setHoveredBoxInfo(null);
     autoOlderRequestedForLenRef.current = 0;
   }, [coinLabel, timeframe]);
+  useEffect(() => { setExpandedMarks([]); }, [modeLabel, overlays.step2CheckMode, overlays.showHistoricalBoxes]);
   const fitPrice = useCallback(() => {
     setManualRange(null);
     setScaleLocked(false);
@@ -380,7 +393,15 @@ export function LiveCandlestickChart({
       structure?.parentDirection,
     ],
   );
-  const reference = describeZoneReference(contextScenario, lastClosedReadout);
+  const cycleStart = parentRegimeStart(structure, resolvedCutoff ?? 0);
+  const reference = describeZoneReference(contextScenario, lastClosedReadout, cycleStart);
+  const fibState = useMemo(() => {
+    if (!overlays.showFibs || overlays.step2CheckMode || resolvedCutoff == null || firstViewOpen == null || lastViewClose == null) return;
+    return resolveEffectiveOverlayStates({
+      overlays, appearance, timeframe, structure, cutoff: resolvedCutoff, lastCandleCloseTime: lastClosedReadout?.closeTime,
+      viewport: { firstOpen: firstViewOpen, lastClose: lastViewClose, atLatest },
+    }).autoFib;
+  }, [overlays, appearance, timeframe, structure, resolvedCutoff, lastClosedReadout, firstViewOpen, lastViewClose, atLatest]);
   const hasScenario = Boolean(projection);
   // Leave the newest candles and illustrative bars clear of the right-hand price labels.
   const hasRail = !overlays.step2CheckMode && (overlays.showFibs || (overlays.showSignals && canonicalCurrentPlan) || resolvedContextAreas.length);
@@ -665,7 +686,7 @@ export function LiveCandlestickChart({
       const lineColor = isBull ? appearance.candleUp : appearance.candleDown;
 
 
-      const tagH = 20;
+      const tagH = 32;
       const tagY = Math.max(tagH / 2, Math.min(plotHeight - tagH / 2, yLast));
       ctx.fillStyle = lineColor;
       ctx.fillRect(plotWidth + 1, tagY - tagH / 2, rightAxisWidth - 2, tagH);
@@ -673,7 +694,11 @@ export function LiveCandlestickChart({
       ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPriceSmart(quotePrice), plotWidth + 6, tagY, Math.max(1, rightAxisWidth - 10));
+      ctx.fillText(formatPriceSmart(quotePrice), plotWidth + 6, tagY + 6, Math.max(1, rightAxisWidth - 10));
+      ctx.font = '600 10px ui-monospace, monospace';
+      const source = !replayActive && Number.isFinite(quote) ? 'Chart feed'
+        : endIdx !== total ? 'View close' : latest.isClosed ? 'Last closed' : 'Forming';
+      ctx.fillText(source, plotWidth + 6, tagY - 7, Math.max(1, rightAxisWidth - 10));
     }
 
     if (!hoverPos && crosshairTime != null && crosshairTime >= firstVisTime && crosshairTime <= lastVisTime) {
@@ -708,14 +733,17 @@ export function LiveCandlestickChart({
       ctx.restore();
 
       const hoverPrice = yToPrice(hoverPos.y);
-      const hTagH = 19;
+      const hTagH = 32;
       const hTagY = Math.max(hTagH / 2, Math.min(plotHeight - hTagH / 2, hoverPos.y));
       ctx.fillStyle = '#334155';
       ctx.fillRect(plotWidth + 1, hTagY - hTagH / 2, rightAxisWidth - 2, hTagH);
       ctx.fillStyle = '#f8fafc';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPriceSmart(hoverPrice), plotWidth + 6, hTagY, Math.max(1, rightAxisWidth - 10));
+      ctx.font = '600 10px ui-monospace, monospace';
+      ctx.fillText('Cursor', plotWidth + 6, hTagY - 7, Math.max(1, rightAxisWidth - 10));
+      ctx.font = `600 ${fontPx}px ui-monospace, monospace`;
+      ctx.fillText(formatPriceSmart(hoverPrice), plotWidth + 6, hTagY + 6, Math.max(1, rightAxisWidth - 10));
 
       if (hoveredCandle) {
         const tLabel = formatFullTimestamp(hoveredCandle.candle.openTime, settings.showUtcTimestamps);
@@ -904,12 +932,18 @@ export function LiveCandlestickChart({
       const box = hit.target.item;
       const price = box.top === box.bottom ? 'level ' + formatPriceSmart(box.top)
         : formatPriceSmart(box.bottom) + ' – ' + formatPriceSmart(box.top);
-      const utc = (ms: number) => new Date(ms).toISOString().slice(5, 16).replace('T', ' ');
       const lines = [
-        `[${box.sourceTf}] ${box.scope} ${box.kind} · ${box.status} · ${price}`,
-        `Source ${utc(box.sourceCandleTime)} → known ${utc(box.revealTime)} UTC`,
+        `[${box.sourceTf}] ${box.scope} ${box.direction} ${box.kind} · ${box.status} · ${price}`,
+        zoneHistory(box, cycleStart),
       ];
       setHoveredBoxInfo({ x, y, lines });
+    } else if (hit?.target?.kind === 'returnArea') {
+      const area = hit.target.item;
+      setHoveredBoxInfo({x, y, lines: [
+        '[' + area.sourceTf + '] ' + returnName(area) + ' return · ' + area.status,
+        returnPrice(area) + ' · known ' + formatFullTimestamp(area.revealTime,true),
+        'Source ' + formatFullTimestamp(area.sourceCandleTime,true),
+      ]});
     } else if (hit?.target?.kind === 'doubleReturn') {
       const dz = hit.target.item;
       const lines = isDenseIntraday
@@ -956,7 +990,7 @@ export function LiveCandlestickChart({
     } else if (hit?.target?.kind === 'point') {
       const pt = hit.target.item;
       const lines = [
-        `[${pt.sourceTf}] ${pt.scope} ${pt.direction} ${pt.label} · ${formatPriceSmart(pt.price)} · ${pt.status}`,
+        `[${pt.sourceTf}] ${pt.scope} ${pt.direction} ${displayStructureText(pt.label, structure?.history?.limited)} · ${formatPriceSmart(pt.price)} · ${pt.status}`,
         pt.pivotConfirmTime != null && pt.confirmTime != null
           ? `Pivot ${formatFullTimestamp(pt.pivotConfirmTime, true)} → P1 at BOS ${formatFullTimestamp(pt.confirmTime, true)}`
           : `Extreme ${formatFullTimestamp(pt.extremeTime, settings.showUtcTimestamps)}${pt.rawPrice != null ? ' · raw wick ' + formatPriceSmart(pt.rawPrice) : ''}`,
@@ -966,11 +1000,11 @@ export function LiveCandlestickChart({
       const ev = hit.target.item;
       const lines = isDenseIntraday
         ? [
-            `[${ev.sourceTf}] ${ev.label} (${ev.kind})`,
+            `[${ev.sourceTf}] ${displayStructureText(ev.label, structure?.history?.limited)} (${ev.kind})`,
             `${formatPriceSmart(ev.price)} · ${formatFullTimestamp(ev.confirmationTime ?? ev.time, settings.showUtcTimestamps)}`,
           ]
         : [
-            `[${ev.sourceTf}] ${ev.scope} ${ev.direction} ${ev.kind} · ${ev.label}`,
+            `[${ev.sourceTf}] ${ev.scope} ${ev.direction} ${ev.kind} · ${displayStructureText(ev.label, structure?.history?.limited)}`,
             `Level: ${formatPriceSmart(ev.price)}${ev.markedReferencePrice != null ? ` (filtered mark ${formatPriceSmart(ev.markedReferencePrice)})` : ''}`,
             `Confirmed: ${formatFullTimestamp(ev.confirmationTime ?? ev.time, settings.showUtcTimestamps)}`,
             ev.rule.ruleId,
@@ -997,7 +1031,9 @@ export function LiveCandlestickChart({
     if (!cancelled && g && !g.moved && !g.axis) {
       const hit = findHit(x, y);
       setExpandedImports(hit?.imports ?? []);
-      onSelectMark(hit?.target ?? null);
+      setExpandedMarks(hit?.members ?? []);
+      if (hit?.members?.length) setHoveredBoxInfo(null);
+      else onSelectMark(hit?.target ?? null);
     }
     if (e.pointerType === 'touch') {
       setHoverPos(null);
@@ -1025,8 +1061,10 @@ export function LiveCandlestickChart({
         ? selectFreshStudyPlan(signals, candles, cutoff, parentRegimeStart(structure, cutoff), structure?.parentDirection)
         : (canonicalCurrentPlan ?? undefined));
     const fitPlans = [plan, manualReviewPlan].filter((candidate): candidate is StudyTradeSignal => candidate != null);
-    const fib = appearance.layers.fib.visible && appearance.layers.fib.sources.includes(timeframe) ? selectFreshAutoFib((structure?.autoFibs ?? []).filter(candidate =>
-      (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).includes(candidate.kind)), (visibleCandles.at(-1)?.closeTime ?? cutoff) + 1) : undefined;
+    const fib = fibState?.status === 'enabled' && lastViewClose != null
+      ? selectNativeAutoFib(structure?.autoFibs ?? [], timeframe, appearance, overlays.showHistoricalBoxes,
+        lastViewClose, Math.min(lastViewClose + 1, cutoff))
+      : undefined;
     const prices = [
       ...(overlays.showSignals ? fitPlans.flatMap(item => eligibleStudyPlanLines(item).filter(level => appearance.layers[level.key].visible &&
         appearance.layers[level.key].sources.includes(timeframe)).map(level => level.price)) : []),
@@ -1104,13 +1142,18 @@ export function LiveCandlestickChart({
               </span>
             </>
           )}
+          {!replayActive && Number.isFinite(mid) && (
+            <span className={isLightCanvas ? 'text-sky-800' : 'text-sky-300'} data-testid="ms-chart-mid-price">
+              Mid {formatPriceSmart(mid!)}
+            </span>
+          )}
           {lastClosedReadout && (
-            <span className="text-amber-300" data-testid="ms-chart-closed-price">
+            <span className={isLightCanvas ? 'text-amber-800' : 'text-amber-300'} data-testid="ms-chart-closed-price">
               {replayActive ? 'Replay close' : 'Last closed'} {formatPriceSmart(lastClosedReadout.close)}
             </span>
           )}
           {!replayActive && Number.isFinite(quote) && (
-            <span className="text-teal-300" data-testid="ms-chart-feed-price"
+            <span className={isLightCanvas ? 'text-teal-800' : 'text-teal-300'} data-testid="ms-chart-feed-price"
               title="Price on the chart axis from the latest feed candle, separate from the market midpoint">
               Chart feed {formatPriceSmart(quote!)}
             </span>
@@ -1175,7 +1218,7 @@ export function LiveCandlestickChart({
           {groupedImports && <>
             <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`}
               aria-expanded={activeImports.length > 0}
-              onClick={() => setExpandedImports(activeImports.length ? [] : availableImports)}>
+              onClick={() => { setExpandedMarks([]); setExpandedImports(activeImports.length ? [] : availableImports); }}>
               Imports by timeframe ({availableImports.length})
             </button>
             <button type="button" className={`rounded border px-2 py-1 ${chromeBtnClass}`}
@@ -1241,6 +1284,7 @@ export function LiveCandlestickChart({
           )}
           <button
             type="button"
+            disabled={!visibleCandles.length}
             onClick={async () => {
               const canvas = canvasRef.current;
               if (!canvas) return;
@@ -1251,9 +1295,15 @@ export function LiveCandlestickChart({
               const header = [
                 [coinLabel, timeframe, replayActive ? 'Replay' : 'Chart', mode].join(' · '),
                 `${closedCount} closed · ${utc(lastClosedReadout && getCloseBoundaryTimeMs(lastClosedReadout.closeTime))}`,
-                ...(replayActive ? ['Pinned ' + utc(effectiveCutoff)] : []),
+                ...(replayActive ? ['Pinned ' + utc(effectiveCutoff)] : [
+                  [mid == null ? '' : 'Mid ' + formatPriceSmart(mid), quote == null ? '' : 'Chart feed ' + formatPriceSmart(quote),
+                    lastClosedReadout == null ? '' : 'Last closed ' + formatPriceSmart(lastClosedReadout.close)].filter(Boolean).join(' · '),
+                ]),
                 ...(projection ? ['Illustrative scenario · no order'] : []),
+                ...historyLines(structure),
+                ...(showReturnSummary && resolvedCutoff != null ? returnExport(structure,resolvedCutoff,lastClosedReadout?.close,overlays.showHistoricalBoxes) : []),
                 ...(reference ? [reference.summary, reference.details] : []),
+                ...(fibState ? [fibState.detail] : []),
                 ...(scenario?.reason ? ['Scenario paused · ' + scenario.reason] : []),
                 ...(structure?.pendingMss && !overlays.step2CheckMode && overlays.showMss && appearance.layers.mss.visible && appearance.layers.mss.sources.includes(timeframe) ? [`${structure.pendingMss.direction} MSS pending 1/2 · P2 ${formatPriceSmart(structure.pendingMss.price)}`] : []),
               ];
@@ -1317,6 +1367,11 @@ export function LiveCandlestickChart({
         </div>
       </div>
 
+      {fibState && (
+        <div data-testid="ms-fib-source" className={`shrink-0 border-b px-3 py-1 text-xs leading-5 tabular-nums ${
+          isLightCanvas ? 'border-slate-300 bg-sky-50 text-sky-950' : 'border-slate-700 bg-[#132233] text-sky-100'
+        }`}>{fibState.detail}</div>
+      )}
       {reference && (
         <div
           data-testid="ms-zone-reference"
@@ -1367,8 +1422,29 @@ export function LiveCandlestickChart({
           minPrice={priceRange.min}
           maxPrice={priceRange.max}
           toolsRequest={toolsRequest}
-          replayTime={replayActive ? candles.at(-1)?.closeTime : undefined}
+          replayTime={replayActive ? effectiveCutoff ?? -Infinity : undefined}
         />
+        {activeMarks.length > 0 && (
+          <section aria-label="Grouped chart marks" className="absolute left-2 top-10 z-30 max-h-[60%] w-80 max-w-[94%] overflow-auto rounded border border-slate-600 bg-slate-950 p-2 text-xs text-slate-100">
+            <button type="button" className="float-right px-2" onClick={() => setExpandedMarks([])} aria-label="Close grouped marks">×</button>
+            <strong>Inspect {activeMarks.length} chart marks</strong>
+            {activeMarks.map(mark => {
+              const details = classifyMarkForInspector(mark, []);
+              const name = mark.kind === 'point' || mark.kind === 'event'
+                ? mark.item.scope + ' ' + mark.item.label
+                : mark.kind === 'box' ? mark.item.scope + ' ' + mark.item.kind + ' · ' + mark.item.status
+                : details.meaning;
+              return <button key={mark.item.id} type="button" data-source-record={mark.item.id}
+                className="mt-1 block w-full border-t border-slate-700 py-1 text-left hover:bg-slate-800"
+                onClick={() => { onSelectMark(mark); setExpandedMarks([]); }}>
+                <strong className="text-cyan-300">{displayStructureText(name, structure?.history?.limited)}</strong><br />
+                {details.exactBounds}<br />
+                {details.formationUtc && <>Source {details.formationUtc}<br /></>}
+                {details.confirmationUtc == null ? 'Developing' : 'Confirmed ' + details.confirmationUtc}
+              </button>;
+            })}
+          </section>
+        )}
         {activeImports.length > 0 && (
           <div className="absolute left-2 top-10 z-30 max-h-[60%] w-80 max-w-[94%] overflow-auto rounded border border-slate-600 bg-slate-950 p-2 text-xs text-slate-100">
             <button

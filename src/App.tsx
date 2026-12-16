@@ -101,6 +101,7 @@ import {
   formatTimestamp,
   mergePersistedState,
   parseTimestampSeconds,
+  resolveStudyLink,
   parseTranslationDraftLines,
   resolveOpenQuestionInState,
   serializeStudyState,
@@ -193,7 +194,7 @@ export default function App() {
   } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const pendingSeekRef = useRef<{ seconds: number; autoPlay: boolean } | null>(
+  const pendingSeekRef = useRef<{ seconds: number; autoPlay: boolean; lecture?: number; recording?: string } | null>(
     null,
   );
   const lastVideoSecondsRef = useRef<number>(state.progress.lastVideoSeconds);
@@ -281,14 +282,17 @@ export default function App() {
 
   const handleVideoReady = useCallback(
     (video: HTMLVideoElement) => {
+      if (video !== videoRef.current) return;
       if (pendingSeekRef.current) {
         const target = pendingSeekRef.current;
+        if (target.lecture != null && (video.dataset.lecture !== String(target.lecture) ||
+          (target.recording && video.dataset.recording !== target.recording))) return;
         pendingSeekRef.current = null;
         applyTargetToVideo(video, target.seconds, target.autoPlay);
         return;
       }
       const savedSec = lastVideoSecondsRef.current;
-      if (savedSec > 0 && Math.abs(video.currentTime - savedSec) > 2) {
+      if (savedSec > 0 && Math.abs(video.currentTime - savedSec) > 0.1) {
         try {
           video.currentTime = savedSec;
         } catch {
@@ -300,9 +304,10 @@ export default function App() {
   );
 
   const seekVideoTo = useCallback(
-    (seconds: number, autoPlay: boolean) => {
+    (seconds: number, autoPlay: boolean, lecture?: number, recording?: string) => {
       lastVideoSecondsRef.current = seconds;
-      pendingSeekRef.current = { seconds, autoPlay };
+      const request = { seconds, autoPlay, lecture, recording };
+      pendingSeekRef.current = request;
       setState((prev) => ({
         ...prev,
         progress: {
@@ -312,8 +317,10 @@ export default function App() {
       }));
 
       const tryAttachSeek = (attemptsLeft: number) => {
+        if (pendingSeekRef.current !== request) return;
         const video = videoRef.current;
-        if (!video) {
+        if (!video || (lecture != null && (video.dataset.lecture !== String(lecture) ||
+          (recording && video.dataset.recording !== recording)))) {
           if (attemptsLeft > 0) {
             requestAnimationFrame(() => tryAttachSeek(attemptsLeft - 1));
           }
@@ -326,7 +333,7 @@ export default function App() {
         }
       };
 
-      tryAttachSeek(12);
+      requestAnimationFrame(() => tryAttachSeek(12));
     },
     [applyTargetToVideo],
   );
@@ -357,7 +364,7 @@ export default function App() {
   const activeRecordingUrl = useMemo(() => {
     const recs = activeLecture.assets.recordings ?? [];
     const matched = recs.find((r) => r.name === activeRecordingName);
-    return matched?.url ?? activeLecture.assets.videoUrl;
+    return matched ? matched.url : activeLecture.assets.videoUrl;
   }, [activeLecture.assets.recordings, activeLecture.assets.videoUrl, activeRecordingName]);
 
   // Restore saved video timestamp when entering Deep Study / Quick Review or after videoUrl hydrates
@@ -463,11 +470,11 @@ export default function App() {
     }));
   };
 
-  const handleSelectCard = (cardId: string, timestamp: string) => {
-    const card = activeLecture.topicCards.find((c) => c.id === cardId);
-    const hasVerifiedTimestamp =
-      card?.timestampVerified !== false && Boolean(timestamp && timestamp.trim());
-    const sec = hasVerifiedTimestamp ? parseTimestampSeconds(timestamp) : 0;
+  const openStudyLink = (item: SearchResultItem, fromSearch: boolean, autoPlay = false) => {
+    const target = resolveStudyLink(state, item);
+    if (!target) return;
+    pendingSeekRef.current = null;
+    if (target.resetPosition) lastVideoSecondsRef.current = 0;
     setActiveQuiz(null);
     setQuizRevealed(false);
     setMarkingActive(false);
@@ -477,30 +484,42 @@ export default function App() {
       ...prev,
       progress: {
         ...prev.progress,
-        lastCardId: cardId,
-        lastRuleId: card?.linkedRuleId ?? prev.progress.lastRuleId,
-        ...(card?.recordingName ? { lastRecordingName: card.recordingName } : {}),
+        lastLectureNumber: item.lectureNumber,
+        lastRecordingName: target.recordingName,
+        lastCardId: target.cardId ?? (item.lectureNumber === prev.progress.lastLectureNumber ? prev.progress.lastCardId : ''),
+        lastRuleId: target.ruleId ?? (item.lectureNumber === prev.progress.lastLectureNumber ? prev.progress.lastRuleId : ''),
+        ...(target.resetPosition ? {lastVideoSeconds: 0} : {}),
+        ...(fromSearch ? {lastView: item.kind === 'question' ? 'open-questions' as const : 'deep-study' as const} : {}),
       },
     }));
-    if (hasVerifiedTimestamp) {
-      seekVideoTo(sec, false);
+    if (target.seconds !== null) {
+      if (fromSearch || autoPlay) setVideoRevealRequestNonce(n => n + 1);
+      seekVideoTo(target.seconds, autoPlay, item.lectureNumber, target.recordingName);
     }
   };
 
-  const handleWatchExample = (timestamp: string, recordingName?: string) => {
-    if (!timestamp || !timestamp.trim()) return;
-    const sec = parseTimestampSeconds(timestamp);
-    if (recordingName) {
-      setState((prev) => ({
-        ...prev,
-        progress: {
-          ...prev.progress,
-          lastRecordingName: recordingName,
-        },
-      }));
+  const handleSelectCard = (cardId: string, timestamp: string) => {
+    const card = activeLecture.topicCards.find(c => c.id === cardId);
+    if (!card) return;
+    openStudyLink({id: cardId, kind: 'card', title: card.title, snippet: '', targetCardId: cardId,
+      timestamp, timestampVerified: card.timestampVerified, recordingName: card.recordingName,
+      lectureNumber: activeLecture.lectureNumber}, false);
+  };
+
+  const handleWatchExample = (timestamp: string, recordingName?: string, targetCardId?: string) => {
+    if (!timestamp?.trim()) return;
+    const lectureNumber = activeLecture.lectureNumber;
+    const clip: SearchResultItem = { id: 'clip', title: '', snippet: '', kind: 'translation',
+      lectureNumber, recordingName, timestamp, timestampVerified: true, targetCardId };
+    if (targetCardId) {
+      openStudyLink(clip, false, true);
+      return;
     }
-    setVideoRevealRequestNonce((n) => n + 1);
-    seekVideoTo(sec, true);
+    const target = resolveStudyLink(state, clip);
+    if (target?.seconds == null) return;
+    setState(prev => ({ ...prev, progress: { ...prev.progress, lastRecordingName: target.recordingName } }));
+    setVideoRevealRequestNonce(n => n + 1);
+    seekVideoTo(target.seconds, true, lectureNumber, target.recordingName);
   };
 
   const handleStartQuiz = (quiz: ReplayQuizSpec) => {
@@ -1186,23 +1205,7 @@ export default function App() {
   };
 
   const handleOpenSearchResult = (item: SearchResultItem) => {
-    const sec = parseTimestampSeconds(item.timestamp);
-    setActiveQuiz(null);
-    setQuizRevealed(false);
-    setState((prev) => ({
-      ...prev,
-      progress: {
-        ...prev.progress,
-        lastView: item.kind === 'question' ? 'open-questions' : 'deep-study',
-        lastLectureNumber: item.lectureNumber,
-        ...(item.targetCardId ? { lastCardId: item.targetCardId } : {}),
-        ...(item.targetRuleId ? { lastRuleId: item.targetRuleId } : {}),
-      },
-    }));
-    if (item.kind !== 'question' && sec > 0) {
-      setVideoRevealRequestNonce((n) => n + 1);
-      seekVideoTo(sec, false);
-    }
+    openStudyLink(item, true);
   };
 
   const handleJumpToClipFromQuestion = (
@@ -1974,15 +1977,14 @@ export default function App() {
                 }
                 onSelectRecording={handleSelectRecording}
                 videoRevealRequestNonce={videoRevealRequestNonce}
-                onTimeUpdate={(seconds) =>
-                  setState((prev) => ({
-                    ...prev,
-                    progress: {
-                      ...prev.progress,
-                      lastVideoSeconds: seconds,
-                    },
-                  }))
-                }
+                onTimeUpdate={(seconds) => {
+                  if (pendingSeekRef.current) return;
+                  // A queued timeupdate from a previous player cannot overwrite the new target.
+                  setState(prev => prev.progress.lastLectureNumber !== activeLecture.lectureNumber ||
+                    prev.progress.lastRecordingName !== state.progress.lastRecordingName ? prev : ({
+                      ...prev, progress: { ...prev.progress, lastVideoSeconds: seconds },
+                    }));
+                }}
                 onDurationDetected={handleDurationDetected}
                 onWatchExample={handleWatchExample}
                 onStartQuiz={handleStartQuiz}
@@ -2037,7 +2039,7 @@ export default function App() {
                   quiz={activeQuiz}
                   revealed={quizRevealed}
                   onReveal={handleRevealQuiz}
-                  onPlayRevealClip={(ts) => handleWatchExample(ts)}
+                  onPlayRevealClip={(ts) => handleWatchExample(ts, activeCard?.recordingName)}
                   onResetQuiz={() => setQuizRevealed(false)}
                   onCloseQuiz={() => {
                     setActiveQuiz(null);
@@ -2091,7 +2093,7 @@ export default function App() {
                       ? verifyTeacher123ClipEvidence(activeLecture, effectiveMarkingCard, markingRule).reason
                       : 'Still-frame marks require a separate reference with verified frame coordinates.'
                   }
-                  onWatchEvidence={(ts) => handleWatchExample(ts)}
+                  onWatchEvidence={(ts) => handleWatchExample(ts, activeCard?.recordingName)}
                   onSaveOpenQuestion={handleSaveMarkingOpenQuestion}
                   savedAttempts={(state.markingAttempts ?? []).filter(
                     (a) => a.lectureNumber === activeLecture.lectureNumber,
@@ -2163,8 +2165,11 @@ export default function App() {
                 onSelectLecture={handleSelectLecture}
                 onSelectCard={handleSelectCard}
                 onSelectMoment={(cardId, momentTs) => {
-                  handleSelectCard(cardId, momentTs);
-                  handleWatchExample(momentTs);
+                  const card = activeLecture.topicCards.find(c => c.id === cardId);
+                  const matches = card?.moments?.filter(m => m.timestamp === momentTs) ?? [];
+                  if (!card || matches.length !== 1 || matches[0].timestampVerified === false) return;
+                  const moment = matches[0];
+                  handleWatchExample(momentTs, moment.recordingName ?? card.recordingName, cardId);
                 }}
               />
             </div>

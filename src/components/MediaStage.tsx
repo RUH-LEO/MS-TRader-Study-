@@ -43,7 +43,7 @@ interface MediaStageProps {
     durationSeconds: number,
     recordingName?: string,
   ) => void;
-  onWatchExample: (timestamp: string, recordingName?: string) => void;
+  onWatchExample: (timestamp: string, recordingName?: string, cardId?: string) => void;
   onStartQuiz: (quiz: ReplayQuizSpec) => void;
   onSelectCard: (cardId: string, timestamp: string) => void;
   onAskAboutChart?: () => void;
@@ -142,7 +142,7 @@ export function MediaStage({
         : [];
   const activeRecording =
     recordings.find((r) => r.name === activeRecordingName) ?? recordings[0];
-  const activeVideoUrl = activeRecording?.url || lecture.assets.videoUrl;
+  const activeVideoUrl = activeRecording ? activeRecording.url : lecture.assets.videoUrl;
   const activeDurationLabel = activeRecording?.durationLabel ?? lecture.durationLabel;
   const hasAttachedVideo = Boolean(activeVideoUrl && !videoLoadError);
   const hasOriginalFrame = Boolean(hasAttachedVideo || activeCard?.customImageUrl);
@@ -268,11 +268,11 @@ export function MediaStage({
     return Array.from(byKey.values()).sort((a, b) => a.sec - b.sec);
   })();
 
-  const handleOpenWatchExample = (ts: string, recName?: string) => {
+  const handleOpenWatchExample = (ts: string, recName?: string, cardId?: string) => {
     if (stageTab === 'diagram') {
       setStageTab('both');
     }
-    onWatchExample(ts, recName);
+    onWatchExample(ts, recName, cardId);
   };
 
   const handleOpenQuiz = (quiz: ReplayQuizSpec) => {
@@ -417,11 +417,14 @@ export function MediaStage({
           {activeVideoUrl && !videoLoadError ? (
             <video
               ref={videoRef}
-              key={activeVideoUrl}
+              key={JSON.stringify([lecture.lectureNumber,activeRecording?.name,activeVideoUrl])}
+              data-lecture={lecture.lectureNumber}
+              data-recording={activeRecording?.name}
               src={activeVideoUrl}
               controls
               preload="metadata"
               onLoadedMetadata={(e) => {
+                if (e.currentTarget !== videoRef.current) return;
                 setVideoLoadError(false);
                 const dur = e.currentTarget.duration;
                 if (Number.isFinite(dur) && dur > 0) {
@@ -433,9 +436,9 @@ export function MediaStage({
                 }
                 onVideoReady?.(e.currentTarget);
               }}
-              onError={() => setVideoLoadError(true)}
+              onError={(e) => { if (e.currentTarget === videoRef.current) setVideoLoadError(true); }}
               onTimeUpdate={(e) => {
-                if (!e.currentTarget.seeking) {
+                if (e.currentTarget === videoRef.current && !e.currentTarget.seeking) {
                   onTimeUpdate(Math.floor(e.currentTarget.currentTime));
                 }
               }}
@@ -667,7 +670,8 @@ export function MediaStage({
                     <button
                       key={moment.id}
                       type="button"
-                      onClick={() => handleOpenWatchExample(moment.timestamp)}
+                      disabled={moment.timestampVerified === false}
+                      onClick={() => handleOpenWatchExample(moment.timestamp, moment.recordingName ?? activeCard.recordingName)}
                       className="inline-flex items-center gap-1 rounded border border-white/15 bg-charcoal px-2 py-0.5 text-[11px] text-[#e8eaed] hover:border-[#57c2b3] hover:text-white"
                     >
                       <span className="font-mono text-[#57c2b3] tabular-nums">
@@ -793,10 +797,10 @@ export function MediaStage({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  onSelectCard(card.id, card.timestamp);
                                   handleOpenWatchExample(
                                     card.watchExampleTimestamp!,
                                     card.recordingName,
+                                    card.id,
                                   );
                                 }}
                                 className="inline-flex items-center gap-1 rounded bg-teal px-2.5 py-1 text-[11px] font-semibold text-accent-fg hover:opacity-90"
@@ -820,11 +824,12 @@ export function MediaStage({
                                 <button
                                   key={moment.id}
                                   type="button"
+                                  disabled={moment.timestampVerified === false}
                                   onClick={() => {
-                                    onSelectCard(card.id, moment.timestamp);
                                     handleOpenWatchExample(
                                       moment.timestamp,
                                       moment.recordingName ?? card.recordingName,
+                                      card.id,
                                     );
                                   }}
                                   className="inline-flex items-center gap-1 rounded border border-white/15 bg-charcoal-deep px-2 py-0.5 text-[11px] text-[#e8eaed] hover:border-[#57c2b3] hover:text-white"
@@ -900,7 +905,7 @@ export function MediaStage({
                   key={`${clip.recordingName ?? ''}-${clip.ts}-${clip.label}`}
                   type="button"
                   onClick={() =>
-                    handleOpenWatchExample(clip.ts, clip.recordingName)
+                    handleOpenWatchExample(clip.ts, clip.recordingName, clip.cardId)
                   }
                   className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 font-mono tabular-nums hover:border-[#57c2b3] hover:text-white"
                 >

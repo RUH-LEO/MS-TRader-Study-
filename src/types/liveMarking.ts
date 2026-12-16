@@ -221,6 +221,36 @@ export interface DoubleReturnZone {
   evidence: CandleEvidence[];
 }
 
+/** Teaching records are deliberately separate from StructureBoxZone and model inputs.
+ * The area's direction belongs to the source leg. The group's belongs to the shift. */
+export type CourseReturnArea = Omit<DoubleReturnZone, 'p3PointId'> & {
+  sourcePointId: string;
+  sourceBoxId?: string;
+  touchCandle?: CandleEvidence;
+} & (
+  | { kind: 'DBL'; sourcePointLabel: 'P3'; p3PointId: string }
+  | { kind: 'QML'; sourcePointLabel: 'P1' | 'C'; p3PointId?: never }
+  | { kind: 'BRK'; sourcePointLabel: 'P2' | 'D'; p3PointId?: never }
+);
+
+export interface CourseReturnGroup {
+  id: string;
+  mssEventId: string;
+  sourceTf: LiveTimeframe;
+  scope: 'parent';
+  sourceSequenceId: number;
+  direction: StructureDirection;
+  revealTime: number;
+  revealIdx: number;
+  status: 'active' | 'tested' | 'historical' | 'pending' | 'handoff';
+  areas: CourseReturnArea[];
+  reason?: string;
+  firstTouchAt?: number;
+  replacementPointId?: string;
+  expiredAt?: number;
+  ambiguousAt?: number;
+}
+
 export interface FvgZone {
   id: string;
   sourceTf: LiveTimeframe;
@@ -319,7 +349,18 @@ export interface AutoFib {
 }
 
 export interface TimeframeStructureResult {
+  history?: {
+    start: number;
+    referenceStart: number;
+    through: number;
+    count: number;
+    limited: boolean;
+    edition: string;
+    settings: string;
+  };
   autoFibs?: AutoFib[];
+  courseReturnGroups?: CourseReturnGroup[];
+  /** Compatibility view of the P3 areas in courseReturnGroups. Render each only once. */
   courseDoubleReturns?: DoubleReturnZone[];
   fvgs?: FvgZone[];
   feed?: string;
@@ -462,6 +503,7 @@ export type WhyMarkTarget =
   | { kind: 'point'; item: StructurePointMark }
   | { kind: 'box'; item: StructureBoxZone }
   | { kind: 'doubleReturn'; item: DoubleReturnZone }
+  | { kind: 'returnArea'; item: CourseReturnArea }
   | { kind: 'fvg'; item: FvgZone }
   | { kind: 'event'; item: StructureEventMark }
   | { kind: 'signal'; item: StudyTradeSignal }

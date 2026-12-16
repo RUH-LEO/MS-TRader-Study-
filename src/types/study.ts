@@ -475,6 +475,8 @@ export interface CodebookExportDocument {
 }
 
 export interface SearchResultItem {
+  recordingName?: string;
+  timestampVerified?: boolean;
   id: string;
   kind: 'rule' | 'card' | 'glossary' | 'question' | 'notes' | 'translation';
   lectureNumber: number;

@@ -4086,6 +4086,35 @@ export function calculateStudyProgress(state: StudyDeskState): {
   };
 }
 
+/** Shared by direct card clicks and search. Never seek a missing part on another video. */
+export function resolveStudyLink(state: Pick<StudyDeskState, 'lectures' | 'progress'>, link: SearchResultItem) {
+  const lecture = state.lectures.find(l => l.lectureNumber === link.lectureNumber);
+  if (!lecture) return null;
+  const card = lecture.topicCards.find(c => c.id === link.targetCardId);
+  const parts = lecture.assets.recordings ?? [];
+  const same = link.lectureNumber === state.progress.lastLectureNumber;
+  const first = parts[0]?.name ?? lecture.assets.videoName;
+  const current = same && parts.some(r => r.name === state.progress.lastRecordingName) ? state.progress.lastRecordingName : first;
+  const requested = link.recordingName || card?.recordingName;
+  // A stale result must not apply its time to a newly assigned or ambiguous part.
+  const staleCard = link.kind === 'card' && (!card || (card.recordingName && card.recordingName !== requested));
+  const missing = staleCard || (requested
+    ? parts.length ? parts.filter(r => r.name === requested).length !== 1 : requested !== first
+    : parts.length > 1);
+  const times = link.timestamp.trim().split(/(?:\bto\b|[-–—])/i).map(t => t.trim());
+  const valid = times.length <= 2 && times.every(t => /^(?:\d+:)?\d+:[0-5]\d$/.test(t) &&
+    (t.split(':').length < 3 || Number(t.split(':')[1]) < 60) && Number.isSafeInteger(parseTimestampSeconds(t)));
+  const verified = link.timestampVerified !== false && (link.kind !== 'card' || card?.timestampVerified !== false);
+  const start = parseTimestampSeconds(times[0]);
+  const seconds = !missing && valid && verified && !['question','notes'].includes(link.kind) &&
+    (link.kind === 'card' || link.timestampVerified === true || start > 0) ? start : null;
+  // Selecting an unverified card can still open the explanation. Keep the current
+  // player mounted, including its position, until a specific clip is requested.
+  const recordingName = missing || (same && seconds === null) ? current : requested || current;
+  return { seconds, recordingName, missing: Boolean(missing), resetPosition: !same || current !== recordingName,
+    ruleId: link.targetRuleId ?? card?.linkedRuleId, cardId: card?.id };
+}
+
 export function searchStudyDesk(
   state: StudyDeskState,
   query: string,
@@ -4118,6 +4147,8 @@ export function searchStudyDesk(
         kind: 'rule',
         lectureNumber: rule.lectureNumber,
         timestamp: rule.timestamp,
+        recordingName: rule.recordingName,
+        timestampVerified: rule.timestampVerified,
         title: `${rule.id} · ${rule.title}`,
         snippet: rule.approvedWording || rule.plainMeaning,
         targetRuleId: rule.id,
@@ -4134,6 +4165,7 @@ export function searchStudyDesk(
       const hay = [
         card.title,
         card.shortExplanation,
+        card.recordingName,
         card.visibleNow,
         card.waitingFor,
         card.invalidation,
@@ -4146,6 +4178,8 @@ export function searchStudyDesk(
           kind: 'card',
           lectureNumber: lec.lectureNumber,
           timestamp: card.timestamp,
+          recordingName: card.recordingName,
+          timestampVerified: card.timestampVerified,
           title: `Topic ${card.indexNumber}/${card.totalInLecture} · ${card.title}`,
           snippet: card.shortExplanation,
           targetCardId: card.id,
@@ -4177,6 +4211,8 @@ export function searchStudyDesk(
           lectureNumber: lec.lectureNumber,
           timestamp: line.timestamp,
           title: `Translated Paraphrase Draft (${line.timestamp})`,
+          recordingName: line.recordingName,
+          timestampVerified: line.timestampVerified,
           snippet: line.text,
         });
         draftMatches++;
@@ -4196,6 +4232,7 @@ export function searchStudyDesk(
         kind: 'question',
         lectureNumber: question.lectureNumber,
         timestamp: question.timestamp,
+        recordingName: question.recordingName,
         title: `Open Question · ${question.title}`,
         snippet: question.question,
         targetRuleId: question.linkedRuleId,

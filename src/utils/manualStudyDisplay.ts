@@ -1,6 +1,7 @@
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import type { LiveCandle, LiveTimeframe, SeriesContinuityReport, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
-import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
+import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs, getUtcBucketBounds, isCompleteStudyEvidenceBar, TIMEFRAME_APPROX_MS } from './timeframeAggregator';
+import { referenceStart } from './studyHistory';
 import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, requiresStopReview, validatedStudyTp2 } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
@@ -101,15 +102,20 @@ export function manualStudyStructureLinks(
 }
 
 /** Replay cursor is the shared evidence instant; the last completed candle depends on the view. */
-export function replayEvidenceBars(candles: readonly LiveCandle[], pinnedCutoff: number): LiveCandle[] {
-  return candles.filter(bar => bar.closeTime <= pinnedCutoff && isCompleteStudyEvidenceBar(bar));
+export function replayEvidenceBars(candles: readonly LiveCandle[], pinnedCutoff: number, tf?: LiveTimeframe): LiveCandle[] {
+  const closed = candles.filter(isCompleteStudyEvidenceBar);
+  // An old cached page before a missing close is not evidence at this pin.
+  // Keep the chart and its drawing controls empty until the timeline is covered.
+  if (tf && !replayTimeline(closed, pinnedCutoff, tf).covered) return [];
+  return closed.filter(bar => bar.closeTime <= pinnedCutoff);
 }
 
 /** The next-open preview is an entry input only, available at a real contiguous close boundary. */
 export function replayEntrySeries(
   raw: readonly LiveCandle[], closed: readonly LiveCandle[], pinnedCutoff: number, preview: boolean,
 ): readonly LiveCandle[] {
-  const disputes = raw.filter(bar => bar.hasConflict && bar.closeTime <= pinnedCutoff);
+  const disputes = raw.filter(bar => bar.hasConflict && bar.closeTime <= pinnedCutoff &&
+    (!closed.length || bar.openTime >= closed[0].openTime));
   // Disputes are lifecycle evidence only, not structure candles or a preview open.
   const lifecycleBars = disputes.length ? [...closed, ...disputes].sort((a,b) => a.openTime - b.openTime) : closed;
   const viewLast = closed.at(-1);
@@ -123,12 +129,77 @@ export function replayEntrySeries(
     volume:0, trades:0, isClosed:false, isPartial:true}];
 }
 
-export function replayViewBarIndex(candles: readonly LiveCandle[], pinnedCutoff: number, delta = 0): number {
+// Native weeks may start on a different weekday from a calendar aggregate.
+function nextReplayBoundary(closeTime: number, tf: LiveTimeframe) {
+  const open = closeTime + 1;
+  return tf === '1M' && new Date(open).getUTCDate() === 1
+    ? getUtcBucketBounds(open, tf).endExclusive : open + TIMEFRAME_APPROX_MS[tf];
+}
+
+/** Only the uninterrupted run containing the pin is seekable. A higher interval
+ * can still be open at the pin, in which case -1 returns to its preceding close. */
+export function replayTimeline(candles: readonly LiveCandle[], pinnedCutoff: number, tf?: LiveTimeframe) {
   const firstLater = candles.findIndex(bar => bar.closeTime > pinnedCutoff);
-  const lastAtCutoff = (firstLater < 0 ? candles.length : firstLater) - 1;
-  const exact = lastAtCutoff >= 0 && candles[lastAtCutoff].closeTime === pinnedCutoff;
-  const next = lastAtCutoff + (delta < 0 && !exact ? delta + 1 : delta);
-  return Math.min(candles.length - 1, Math.max(delta === 0 ? -1 : 0, next));
+  const index = (firstLater < 0 ? candles.length : firstLater) - 1;
+  const prior = candles[index], following = candles[index + 1];
+  const exact = prior?.closeTime === pinnedCutoff;
+  const inside = following && following.openTime <= pinnedCutoff && isCompleteStudyEvidenceBar(following);
+  const covered = !!prior && isCompleteStudyEvidenceBar(prior) && (exact ||
+    (inside && areContiguousStudyEvidenceBars(prior, following)) ||
+    (tf != null && pinnedCutoff + 1 < nextReplayBoundary(prior.closeTime, tf)));
+  let start = index, end = index;
+  if (covered) {
+    while (start > 0 && areContiguousStudyEvidenceBars(candles[start - 1], candles[start])) start--;
+    while (end + 1 < candles.length && areContiguousStudyEvidenceBars(candles[end], candles[end + 1])) end++;
+  }
+  const canSeek = (target: number) => covered && Number.isInteger(target) && target >= start && target <= end;
+  const step = (delta: number) => {
+    const target = index + (delta < 0 && !exact ? delta + 1 : delta);
+    return canSeek(target) ? target : -1;
+  };
+  return { index, start, end, covered, canSeek, step };
+}
+
+export function replayViewBarIndex(candles: readonly LiveCandle[], pinnedCutoff: number, delta = 0): number {
+  const timeline = replayTimeline(candles, pinnedCutoff);
+  if (!delta) return timeline.index;
+  // The first bar may straddle a lower-timeframe pin; never substitute a later page.
+  if (timeline.index < 0 && delta === 1 && candles[0]?.openTime <= pinnedCutoff &&
+      isCompleteStudyEvidenceBar(candles[0])) return 0;
+  return timeline.step(delta);
+}
+
+/** Request a bounded page around the pin, never a page anchored only to today.
+ * The stable 64-bar key avoids one request per playback tick on short histories. */
+export function replayHistoryWindow(candles: readonly LiveCandle[], timeline: ReturnType<typeof replayTimeline>,
+  pinnedCutoff: number, tf: LiveTimeframe, now = Date.now(), sourceTf: LiveTimeframe = tf) {
+  const { covered, index, start, end } = timeline;
+  const interval = TIMEFRAME_APPROX_MS[tf];
+  const atEdge = covered && end === index;
+  const forming = atEdge && nextReplayBoundary(candles[index].closeTime, tf) > now;
+  const needsForward = covered && end - index < 5 && nextReplayBoundary(candles[end].closeTime, tf) <= now;
+  // An absent page has no native timestamp yet. The prior UTC bucket gives us
+  // an initial request, then the provider's actual open selects the checkpoint.
+  const lastOpen = covered ? candles[index].openTime :
+    getUtcBucketBounds(getUtcBucketBounds(pinnedCutoff + 1, tf).start - 1, tf).start;
+  const seed = referenceStart(lastOpen, tf);
+  const needsHistory = !covered || candles[start].openTime > seed || needsForward;
+  // A range request can read at most 4,800 source candles. For large
+  // aggregates a 64-bar buffer could consume that entire budget after the pin.
+  const capacity = Math.floor(4800 * TIMEFRAME_APPROX_MS[sourceTf] / interval);
+  const block = Math.min(64, Math.floor(capacity / 4)) * interval;
+  let through = (Math.floor((pinnedCutoff + 1) / block) + 2) * block - 1;
+  if (block < 5 * interval) {
+    // Five calendar months after the last close still fit alongside its
+    // source month even when each constituent candle is only one hour.
+    through = lastOpen - 1;
+    for (let n = 0; n < 6; n++) through = getUtcBucketBounds(through + 1, tf).endExclusive - 1;
+  }
+  return {
+    status: !covered ? 'missing' : forming ? 'forming' : atEdge ? 'gap' : 'ready',
+    requestThrough: needsHistory ? through : null,
+    targetBars: Math.ceil((through + 1 - seed) / interval),
+  } as const;
 }
 
 export function manualStudyEvidenceStatus(input: {

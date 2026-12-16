@@ -1,7 +1,10 @@
 import { buildAutoFibs } from './autoFibs';
+import { updateCourseReturns } from './courseReturns';
 import { areContiguousStudyEvidenceBars, isCompleteStudyEvidenceBar } from './timeframeAggregator';
 import type {
   CandleEvidence,
+  CourseReturnArea,
+  CourseReturnGroup,
   DoubleReturnZone,
   FvgZone,
   LiveCandle,
@@ -744,9 +747,9 @@ export function evaluateTimeframeStructure(
 
   const points: StructurePointMark[] = [];
   const boxes: StructureBoxZone[] = [];
+  const courseReturnGroups: CourseReturnGroup[] = [];
   const courseDoubleReturns: DoubleReturnZone[] = [];
   const fvgs: FvgZone[] = [];
-  const doubleReturnBeyondCloses = new Map<string, number>();
   const events: StructureEventMark[] = [];
   const motherCandles: MotherCandleBox[] = [];
   const localWaves: LocalWaveState[] = [];
@@ -760,6 +763,7 @@ export function evaluateTimeframeStructure(
       candleCount: allCandles.length,
       closedCandleCount: closedCandles.length,
       lastClosedTime: closedCandles.length > 0 ? getCloseBoundaryTime(closedCandles[closedCandles.length - 1]) : null,
+      courseReturnGroups,
       courseDoubleReturns,
       fvgs,
       parentDirection: 'neutral',
@@ -856,6 +860,7 @@ export function evaluateTimeframeStructure(
     revealIdx: number,
     bosCandle: LiveCandle,
     rule: RuleAttribution,
+    destination: StructureBoxZone[] = boxes,
   ) => {
     const qCandle = closedCandles[qIdx];
     const bCandle = closedCandles[bIdx];
@@ -874,7 +879,7 @@ export function evaluateTimeframeStructure(
     }
     const revealAtClose = getCloseBoundaryTime(bosCandle);
 
-    boxes.push({
+    destination.push({
       id: `${idPrefix}:${scope}:QML:${dir}:${qCandle.openTime}:${revealAtClose}`,
       feed,
       instrument,
@@ -910,7 +915,7 @@ export function evaluateTimeframeStructure(
         }
       : rule;
 
-    boxes.push({
+    destination.push({
       id: `${idPrefix}:${scope}:BRK:${dir}:${bCandle.openTime}:${revealAtClose}`,
       feed,
       instrument,
@@ -970,36 +975,156 @@ export function evaluateTimeframeStructure(
         box.touchedAt = getCloseBoundaryTime(curr);
       }
     }
+  };
 
-    // Course Double Top / Double Bottom return-area lifecycle (two closes beyond far edge cancels)
-    for (const dz of courseDoubleReturns) {
-      if (dz.status === 'historical' || i <= dz.revealIdx) continue;
-      if (settings.boxInvalidation) {
-        const beyondFar = dz.direction === 'bullish'
-          ? curr.close > dz.top
-          : curr.close < dz.bottom;
-        // Filtering a missing or partial candle must not join two separate runs.
-        const contiguous = i > 0 && areContiguousStudyEvidenceBars(closedCandles[i - 1], curr);
-        const previous = contiguous ? doubleReturnBeyondCloses.get(dz.id) ?? 0 : 0;
-        const streak = beyondFar && isCompleteStudyEvidenceBar(curr) ? previous + 1 : 0;
-        doubleReturnBeyondCloses.set(dz.id, streak);
-        if (streak >= 2) {
-          dz.status = 'historical';
-          dz.endTime = curr.openTime;
-          dz.endIdx = i;
-          dz.invalidatedAt = getCloseBoundaryTime(curr);
-          dz.invalidationCandle = toEvidence('2nd Close Beyond Return Zone', curr);
-          dz.invalidationReason = dz.direction === 'bullish'
-            ? `2 consecutive body closes above Double Top (${dz.top.toFixed(2)}) [Study setting]`
-            : `2 consecutive body closes below Double Bottom (${dz.bottom.toFixed(2)}) [Study setting]`;
-          continue;
+  // The same C-close and D-source rules apply on a parent's MSS bar. In that case
+  // the parent resets the tracker before stepLocalAeTracker, so capture the pair
+  // here for teaching only. Never inject a local event or box into model inputs.
+  const breaksC = (lt: InternalLocalTracker, curr: LiveCandle) =>
+    lt.cExtremePrice != null && (lt.direction === 'bearish'
+      ? cmpBelow(curr.close, lt.cExtremePrice, eq)
+      : cmpAbove(curr.close, lt.cExtremePrice, eq));
+  const resolveD = (lt: InternalLocalTracker, i: number) => lt.dIdx ??
+    findExtremeIndex(closedCandles, lt.cIdx! + 1, i - 1, lt.direction === 'bearish' ? 'high' : 'low', settings);
+
+  const revealCourseReturns = (event: StructureEventMark) => {
+    const { id: mssId, candleIdx: i } = event;
+    const curr = closedCandles[i];
+    const revealTime = getCloseBoundaryTime(curr);
+    const group: CourseReturnGroup = {
+      id: `${mssId}:returns`, mssEventId: mssId, sourceTf: timeframe,
+      scope: 'parent', sourceSequenceId: sequenceId, direction: event.direction,
+      revealTime, revealIdx: i, status: 'active', areas: [],
+    };
+    courseReturnGroups.push(group);
+    const pending = (reason: string) => {
+      group.reason = reason;
+      group.status = 'pending';
+    };
+    const areaFromBox = (box: StructureBoxZone, sourcePointId: string): CourseReturnArea => {
+      const local = box.scope === 'local';
+      const relation = box.kind === 'BRK'
+        ? { kind: 'BRK', sourcePointLabel: local ? 'D' : 'P2' } as const
+        : { kind: 'QML', sourcePointLabel: local ? 'C' : 'P1' } as const;
+      const label = local ? `${relation.sourcePointLabel} ${box.kind}`
+        : box.kind === 'BRK' ? 'Flipped P2 breaker' : 'P1 QML';
+      return {
+        ...relation, id: `${mssId}:${box.kind}`, sourceTf: timeframe, direction: box.direction,
+        sourcePointId, mssEventId: mssId, ...(!local ? { sourceBoxId: box.id } : {}),
+        sourceCandleTime: box.sourceCandleTime, sourceCandleIdx: box.sourceCandleIdx,
+        revealTime, revealIdx: i, top: box.top, bottom: box.bottom,
+        bigCandleApplied: !!box.oversizedOverrideApplied,
+        ...(box.ordinaryBounds ? { ordinaryBounds: { ...box.ordinaryBounds } } : {}),
+        endTime: null, endIdx: null, status: 'active',
+        rule: box.oversizedOverrideApplied || local ? box.rule : makeRule(
+          'L04-RETURN', 'Lecture 04 (12:52–16:07, 20:32–22:29)',
+          `${label} revealed at the second consecutive close beyond protected P2.`,
+          'teacher-rule', codebookRules,
+        ),
+        evidence: [
+          toEvidence(`${label} source`, closedCandles[box.sourceCandleIdx]),
+          ...event.evidence.slice(1),
+        ],
+      };
+    };
+
+    const lt = localTracker;
+    if (lt?.phase === 'SEEK_D' && lt.parentSequenceId === sequenceId && lt.direction === event.direction &&
+        lt.cIdx != null && i > lt.cIdx + 1 && breaksC(lt, curr)) {
+      const d = resolveD(lt, i);
+      const cPoint = lt.emittedPoints.find(p => p.pointKey === 'C');
+      if (!cPoint) return pending('Pending C/D return areas. Wave C confirmation is missing.');
+      // Priority requires an intact counter-wave from the parent P3. A missing
+      // close could have voided the wave or broken C before the shift.
+      for (let j = lt.startIdx + 1; j <= i; j++) {
+        if (!areContiguousStudyEvidenceBars(closedCandles[j - 1], closedCandles[j])) {
+          return pending('Pending C/D return areas. The five-wave handoff evidence is incomplete.');
         }
       }
-      if (dz.status === 'active' && curr.low <= dz.top && curr.high >= dz.bottom) {
-        dz.status = 'tested';
-        dz.touchedAt = getCloseBoundaryTime(curr);
-      }
+      const pair: StructureBoxZone[] = [];
+      addBoxPairOnBos('local', lt.direction, lt.cIdx, 'C→1', d, 'D→2', i, curr,
+        makeRule('L05-RETURN', 'Lecture 05 (36:09–37:08)',
+          'A simultaneous five-wave handoff gives C and D priority at the parent shift.', 'teacher-rule', codebookRules), pair);
+      group.status = 'handoff';
+      group.reason = 'Five-wave handoff on the shift candle. C and D take priority.';
+      group.areas = [
+        areaFromBox(pair[0], cPoint.id),
+        areaFromBox(pair[1], `${idPrefix}:local:D:${lt.direction}:${closedCandles[d].openTime}:${revealTime}`),
+      ];
+      return;
     }
+
+    // Only this sequence can supply the sources. A roll promotes an old 3 to
+    // this sequence's P1, but that same wick cannot also substitute for P3.
+    const source = points.filter(p => p.scope === 'parent' && p.sequenceId === sequenceId &&
+      p.direction === direction && p.status === 'confirmed' && p.confirmIdx != null && p.confirmIdx < i);
+    const p1 = source.find(p => p.extremeIdx === p1Idx && (p.pointKey === '1' || p.pointKey.startsWith('3.')));
+    const p2 = source.find(p => p.extremeIdx === p2Idx && p.pointKey === '2');
+    const p3 = source.find(p => p.extremeIdx === p3Idx && p.pointKey === '3');
+    if (!p3) return pending('Pending return areas. The source sequence had no confirmed P3 at this shift.');
+    const pair = boxes.filter(b => b.scope === 'parent' && b.direction === direction && b.revealIdx === p2ConfirmIdx);
+    const brk = pair.find(b => b.kind === 'BRK' && b.sourceCandleIdx === p2Idx);
+    const qml = pair.find(b => b.kind === 'QML' && b.sourceCandleIdx === p1Idx);
+    if (!p1 || !p2 || !brk || !qml || ![p1, p2, p3].every(p =>
+      isCompleteStudyEvidenceBar(closedCandles[p.extremeIdx]) && isCompleteStudyEvidenceBar(closedCandles[p.confirmIdx!]))) {
+      return pending('Pending return areas. Complete source candles for P1, P2 and P3 are required.');
+    }
+
+    const p3C = closedCandles[p3.extremeIdx];
+    const prior20 = closedCandles.slice(Math.max(0, p3.extremeIdx - 20), p3.extremeIdx);
+    const avgBody = prior20.length > 0
+      ? prior20.reduce((sum, b) => sum + Math.abs(b.close - b.open), 0) / prior20.length
+      : 0;
+    const p3Body = Math.abs(p3C.close - p3C.open);
+    const bigCandle = settings.oversizedZoneOverride !== false && prior20.length > 0 && avgBody > 0 && p3Body >= 2 * avgBody;
+    const isTop = p3.direction === 'bullish';
+    const bodyRef = bigCandle ? p3C.close : p3C.open;
+    const wickRef = isTop ? getEffectiveHigh(p3C, settings) : getEffectiveLow(p3C, settings);
+    const ordinaryBottom = Math.min(p3C.open, wickRef);
+    const ordinaryTop = Math.max(p3C.open, wickRef);
+    const dzBottom = Math.min(bodyRef, wickRef);
+    const dzTop = Math.max(bodyRef, wickRef);
+    const dbl: CourseReturnArea = {
+      kind: 'DBL', sourcePointLabel: 'P3', sourcePointId: p3.id,
+      id: `${mssId}:DBL`,
+      sourceTf: timeframe,
+      direction: p3.direction,
+      mssEventId: mssId,
+      p3PointId: p3.id,
+      sourceCandleTime: p3C.openTime,
+      sourceCandleIdx: p3.extremeIdx,
+      revealTime,
+      revealIdx: i,
+      top: dzTop,
+      bottom: dzBottom,
+      ...(bigCandle ? { ordinaryBounds: { bottom: ordinaryBottom, top: ordinaryTop } } : {}),
+      bigCandleApplied: bigCandle,
+      endTime: null,
+      endIdx: null,
+      status: 'active',
+      rule: bigCandle
+        ? makeRule(
+            'L04-DBL-RETURN',
+            'Lecture 04 (14:29) · Study preset (2× 20-bar avg body)',
+            `${isTop ? 'Double Top' : 'Double Bottom'} return zone using close → wick override (optional 2× 20-bar research assumption; ordinary open → wick ${ordinaryBottom.toFixed(2)}–${ordinaryTop.toFixed(2)}).`,
+            'study-setting',
+            codebookRules,
+            'Study',
+          )
+        : makeRule(
+            'L04-DBL-RETURN',
+            'Lecture 04 (14:29–22:29)',
+            `${isTop ? 'Double Top' : 'Double Bottom'} return zone (open → wick) revealed at MSS.`,
+            'teacher-rule',
+            codebookRules,
+          ),
+      evidence: [
+        toEvidence(isTop ? 'P3 Top Candle' : 'P3 Bottom Candle', p3C),
+        ...event.evidence.slice(1),
+      ],
+    };
+    group.areas = [areaFromBox(brk, p2.id), areaFromBox(qml, p1.id), dbl];
+    courseDoubleReturns.push(dbl);
   };
 
   const stepLocalAeTracker = (curr: LiveCandle, i: number) => {
@@ -1285,9 +1410,7 @@ export function evaluateTimeframeStructure(
       lt.cExtremePrice !== null
     ) {
       // Handoff triggers when a closed candle body closes through C!
-      const closedThroughC = isBearLocal
-        ? cmpBelow(curr.close, lt.cExtremePrice, eq)
-        : cmpAbove(curr.close, lt.cExtremePrice, eq);
+      const closedThroughC = breaksC(lt, curr);
       // A completed first retracement keeps its source even if a later rally
       // spikes higher before the break of C. The break bar cannot supply D.
       if (!closedThroughC && lt.dIdx === null) {
@@ -1306,13 +1429,7 @@ export function evaluateTimeframeStructure(
         }
       }
       if (closedThroughC && i > lt.cIdx + 1) {
-        const dIdx = lt.dIdx ?? findExtremeIndex(
-          closedCandles,
-          lt.cIdx + 1,
-          i - 1,
-          isBearLocal ? 'high' : 'low',
-          settings,
-        );
+        const dIdx = resolveD(lt, i);
         const dC = closedCandles[dIdx];
         const cC = closedCandles[lt.cIdx];
         const dPrice = isBearLocal ? dC.high : dC.low;
@@ -2114,66 +2231,7 @@ export function evaluateTimeframeStructure(
         };
         events.push(mssEvent);
 
-        // Course Double Top / Double Bottom Return Zone (§5.7, Decision #9) anchored at pre-MSS confirmed P3
-        const preMssP3 = p3Idx !== null
-          ? points.find((p) => p.scope === 'parent' && p.pointKey === '3' && p.sequenceId === prevSeqId && p.extremeIdx === p3Idx)
-          : [...points].reverse().find((p) => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' && p.direction === direction);
-        if (preMssP3) {
-          const p3C = closedCandles[preMssP3.extremeIdx];
-          if (p3C) {
-            const prior20 = closedCandles.slice(Math.max(0, preMssP3.extremeIdx - 20), preMssP3.extremeIdx);
-            const avgBody = prior20.length > 0
-              ? prior20.reduce((sum, b) => sum + Math.abs(b.close - b.open), 0) / prior20.length
-              : 0;
-            const p3Body = Math.abs(p3C.close - p3C.open);
-            const bigCandle = settings.oversizedZoneOverride !== false && prior20.length > 0 && avgBody > 0 && p3Body >= 2 * avgBody;
-            const isTop = preMssP3.direction === 'bullish';
-            const bodyRef = bigCandle ? p3C.close : p3C.open;
-            const wickRef = isTop ? getEffectiveHigh(p3C, settings) : getEffectiveLow(p3C, settings);
-            const ordinaryBottom = Math.min(p3C.open, wickRef);
-            const ordinaryTop = Math.max(p3C.open, wickRef);
-            const dzBottom = Math.min(bodyRef, wickRef);
-            const dzTop = Math.max(bodyRef, wickRef);
-            courseDoubleReturns.push({
-              id: `${mssId}:DBL`,
-              sourceTf: timeframe,
-              direction: preMssP3.direction,
-              mssEventId: mssId,
-              p3PointId: preMssP3.id,
-              sourceCandleTime: p3C.openTime,
-              sourceCandleIdx: preMssP3.extremeIdx,
-              revealTime: getCloseBoundaryTime(curr),
-              revealIdx: i,
-              top: dzTop,
-              bottom: dzBottom,
-              ...(bigCandle ? { ordinaryBounds: { bottom: ordinaryBottom, top: ordinaryTop } } : {}),
-              bigCandleApplied: bigCandle,
-              endTime: null,
-              endIdx: null,
-              status: 'active',
-              rule: bigCandle
-                ? makeRule(
-                    'L04-DBL-RETURN',
-                    'Lecture 04 (14:29) · Study preset (2× 20-bar avg body)',
-                    `${isTop ? 'Double Top' : 'Double Bottom'} return zone using close → wick override (optional 2× 20-bar research assumption; ordinary open → wick ${ordinaryBottom.toFixed(2)}–${ordinaryTop.toFixed(2)}).`,
-                    'study-setting',
-                    codebookRules,
-                    'Study',
-                  )
-                : makeRule(
-                    'L04-DBL-RETURN',
-                    'Lecture 04 (14:29–22:29)',
-                    `${isTop ? 'Double Top' : 'Double Bottom'} return zone (open → wick) revealed at MSS.`,
-                    'teacher-rule',
-                    codebookRules,
-                  ),
-              evidence: [
-                toEvidence(isTop ? 'P3 Top Candle' : 'P3 Bottom Candle', p3C),
-                toEvidence('MSS Confirm Close', curr),
-              ],
-            });
-          }
-        }
+        revealCourseReturns(mssEvent);
 
         // Anchor the opposing MSS leg cleanly without repainting prior history or scanning past old cycles:
         const mssAnchorIdx = mssFirstCloseIdx ?? i;
@@ -2916,6 +2974,7 @@ export function evaluateTimeframeStructure(
 
   const pendingClose = mssFirstCloseIdx === closedCandles.length - 1 ? closedCandles.at(-1) : undefined;
   const protectedP2 = p2Idx == null ? undefined : closedCandles[p2Idx];
+  updateCourseReturns(courseReturnGroups, closedCandles, points, settings.boxInvalidation);
   return {
     feed,
     instrument,
@@ -2925,6 +2984,7 @@ export function evaluateTimeframeStructure(
     closedCandleCount: closedCandles.length,
     lastClosedTime: closedCandles.length > 0 ? getCloseBoundaryTime(closedCandles[closedCandles.length - 1]) : null,
     autoFibs: buildAutoFibs(closedCandles, points, events, timeframe, boxes),
+    courseReturnGroups,
     courseDoubleReturns,
     fvgs,
     parentDirection: confirmedParentPoints > 0 ? direction : 'neutral',

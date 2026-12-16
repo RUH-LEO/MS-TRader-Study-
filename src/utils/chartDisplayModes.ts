@@ -15,7 +15,8 @@ import type {
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
 import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
-import { selectFreshAutoFib } from './autoFibs';
+import { LIVE_TIMEFRAMES } from '../types/liveMarking';
+import { fibLevels, selectFreshAutoFib } from './autoFibs';
 import { eligibleStudyPlanLines, hasNoStudyEntry, requiresStopReview, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
@@ -347,6 +348,22 @@ export function classifyMarkForInspector(
     };
   }
 
+  if (target.kind === 'returnArea') {
+    const area = target.item;
+    const title = area.kind === 'DBL' ? area.direction === 'bullish' ? 'Double top' : 'Double bottom'
+      : area.kind === 'BRK' ? 'Breaker' : 'QML';
+    return {
+      evidenceBadge: rule.kind === 'teacher-rule' ? 'CONFIRMED' : rule.kind === 'unresolved' ? 'UNRESOLVED' : 'DRAFT',
+      meaning: title + ' return · teaching area only',
+      triggerReason: ['C','D'].includes(area.sourcePointLabel) ? 'Five-wave C/D handoff at MSS.' : 'Revealed at the confirmed parent shift.',
+      originDescription: 'Source ' + area.sourcePointLabel + ' candle · ' + fmtUtc(area.sourceCandleTime),
+      exactBounds: area.top === area.bottom ? 'Level ' + fmtNum(area.top) : fmtNum(area.bottom) + ' – ' + fmtNum(area.top),
+      sourceTf: area.sourceTf, formationUtc: fmtUtc(area.sourceCandleTime), confirmationUtc: fmtUtc(area.revealTime),
+      groundedLectureRef, validityStatus: area.status + (area.touchedAt ? ' · touched ' + fmtUtc(area.touchedAt) : ''),
+      invalidationCondition: area.invalidationReason ?? 'Inspect post-shift touches and same-scope replacement.',
+      incompleteConditions: [],
+    };
+  }
   if (target.kind === 'doubleReturn') {
     const dz = target.item;
     const evidenceBadge: InspectorEvidenceBadge =
@@ -537,6 +554,10 @@ export function resolveSelectedMarkAtCutoff(
       const item = structure?.boxes.find((b) => b.id === id);
       return item ? { kind: 'box', item } : null;
     }
+    case 'returnArea': {
+      const item = structure?.courseReturnGroups?.flatMap(g=>g.areas).find(a=>a.id === id);
+      return item ? {kind:'returnArea', item} : null;
+    }
     case 'doubleReturn': {
       const item = structure?.courseDoubleReturns?.find((d) => d.id === id);
       return item ? { kind: 'doubleReturn', item } : null;
@@ -591,7 +612,7 @@ export type EffectiveOverlayStatus =
 
 export interface EffectiveOverlayDescriptor {
   status: EffectiveOverlayStatus;
-  label: 'off' | 'enabled' | 'hidden by Layers' | 'waiting for anchors' | 'no current trigger' | 'waiting next open' | 'levels pending' | 'outside viewport';
+  label: 'off' | 'enabled' | 'historical' | 'history hidden' | 'limited history' | 'hidden by Layers' | 'waiting for anchors' | 'no current trigger' | 'waiting next open' | 'levels pending' | 'outside viewport';
   detail: string;
 }
 
@@ -617,7 +638,7 @@ export function selectNativeAutoFib(
   const kinds = appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
   const eligible = fibs.filter((fib) =>
     fib.sourceTf === timeframe &&
-    (!fib.historical || showHistory || fib.status === 'confirmed') &&
+    (!fib.historical || showHistory) &&
     kinds.includes(fib.kind) &&
     fib.triggerTime <= cutoff &&
     (fib.confirmedTime == null || fib.confirmedTime <= cutoff) &&
@@ -629,6 +650,76 @@ export function selectNativeAutoFib(
       (latest, fib) => (!latest || fib.triggerTime > latest.triggerTime ? fib : latest),
       undefined,
     );
+}
+
+const utcDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+/** Keep the structural role and measured prices even when the roll count has no verified origin. */
+export function displayStructureText(text: string, limited?: boolean) {
+  if (!limited) return text;
+  return text.replace(/\bP?3·\d+\b/g, 'roll')
+    .replace(/(^|\bBOS [<>] |\bQML |→ |\[\w+\] )P?3\.\d+\b/g, '$1roll');
+}
+
+export function importedStructureLabels(items: CrossTfOverlayItem[],
+  sources: Partial<Record<LiveTimeframe, TimeframeStructureResult>>) {
+  return items.map(item => sources[item.sourceTf]?.history?.limited
+    ? { ...item, label: displayStructureText(item.label, true) + ' · limited history' }
+    : item);
+}
+
+export function canFollowH1(tf: LiveTimeframe) {
+  return LIVE_TIMEFRAMES.indexOf(tf) < LIVE_TIMEFRAMES.indexOf('1h');
+}
+
+export function chartPrices(replay: boolean, mid?: number, feed?: number, lastClosed?: LiveCandle) {
+  return {
+    Mid: !replay && Number.isFinite(mid) ? mid : undefined,
+    'Chart feed': !replay && Number.isFinite(feed) ? feed : undefined,
+    'Last closed': lastClosed?.close,
+  };
+}
+
+export function zoneHistory(area: StructureBoxZone, cycleStart = -Infinity) {
+  if (!Number.isFinite(area.revealTime)) return '';
+  return [
+    area.revealTime < cycleStart ? 'Prior cycle' : '',
+    'Known ' + utcDay.format(area.revealTime),
+    area.touchedAt == null ? '' : 'tested ' + utcDay.format(area.touchedAt),
+    area.oversizedOverrideApplied ? 'research bounds' : '',
+  ].filter(Boolean).join(' · ');
+}
+
+export function fibOverlap(fib: AutoFib, boxes: readonly StructureBoxZone[], bottom: number, top: number, cutoff: number) {
+  if (fib.historical || fib.status !== 'confirmed') return;
+  return boxes.find(box => box.status !== 'historical' && box.revealTime <= cutoff &&
+    box.sourceTf === fib.sourceTf && box.direction === fib.direction && box.top >= bottom && box.bottom <= top);
+}
+
+export function overlapSource(zone: StructureBoxZone) {
+  return `${zone.sourceTf} ${zone.scope} ${zone.kind === 'BRK' ? 'breaker' : 'QML'} ${referencePrice.format(zone.bottom)}–${referencePrice.format(zone.top)}`;
+}
+
+export function describeAutoFib(fib: AutoFib, appearance: ChartAppearance,
+  structure: Pick<TimeframeStructureResult, 'boxes' | 'parentDirection'> | null | undefined, cutoff: number) {
+  const prior = structure?.parentDirection && structure.parentDirection !== 'neutral' && fib.direction !== structure.parentDirection;
+  const source = fib.kind === 'FIB-02' ? 'shift' : fib.kind === 'FIB-03' ? 'continuation' : 'extension';
+  const date = utcDay.format(fib.triggerTime);
+  const time = ['1w', '1d', '1M'].includes(fib.sourceTf) ? '' : ' ' + new Date(fib.triggerTime).toISOString().slice(11, 16) + ' UTC';
+  const parts = [
+    fib.historical ? 'Historical' : prior ? 'Prior cycle' : '',
+    `${fib.sourceTf} ${fib.scope} ${fib.kind} · ${fib.direction} ${source} · ${date}${time}`,
+    fib.anchors.map(a => referencePrice.format(a.price)).join(' → '),
+    fib.status === 'developing' ? 'developing' : '',
+  ];
+  const ratios = fib.kind === 'FIB-02' && appearance.fibDeepBand ? [0.5, 0.618]
+    : fib.kind === 'FIB-03' && appearance.fibShallowBand ? [0.236, 0.382] : [];
+  if (appearance.fibBands && ratios.length && fib.anchors.length === 2) {
+    const prices = fibLevels(fib.anchors, ratios).map(level => level.price);
+    const zone = fibOverlap(fib, structure?.boxes ?? [], Math.min(...prices), Math.max(...prices), cutoff);
+    if (zone) parts.push('Overlap with ' + overlapSource(zone));
+  }
+  return parts.filter(Boolean).join(' · ');
 }
 
 export function autoFibIntersectsViewport(
@@ -673,7 +764,7 @@ export function resolveEffectiveOverlayStates(params: {
           : `Hidden by Layers (${timeframe} Auto Fib layer, source, or fib kinds disabled).`,
       };
     } else {
-      const fibs = structure?.autoFibs ?? [];
+      const fibs = structure?.history?.limited ? [] : structure?.autoFibs ?? [];
       const currentFib = selectNativeAutoFib(
         fibs, timeframe, appearance, overlays.showHistoricalBoxes,
         lastCandleCloseTime ?? cutoff, cutoff,
@@ -693,8 +784,19 @@ export function resolveEffectiveOverlayStates(params: {
       } else if (frameFib) {
         autoFib = {
           status: 'enabled',
-          label: 'enabled',
-          detail: `${timeframe} ${frameFib.kind} (${frameFib.status}) active.`,
+          label: frameFib.historical ? 'historical' : 'enabled',
+          detail: describeAutoFib(frameFib, appearance, structure, Math.min(cutoff, (viewport?.lastClose ?? cutoff) + 1)),
+        };
+      } else if (structure?.history?.limited) {
+        autoFib = {
+          status: 'waiting-for-anchors', label: 'limited history',
+          detail: 'Limited history · Auto Fib needs a verified starting structure.',
+        };
+      } else if (!overlays.showHistoricalBoxes &&
+          selectNativeAutoFib(fibs, timeframe, appearance, true, lastCandleCloseTime ?? cutoff, cutoff)) {
+        autoFib = {
+          status: 'waiting-for-anchors', label: 'history hidden',
+          detail: `No current ${timeframe} ${fibKinds.join(' / ')} · enable history to see an older leg.`,
         };
       } else {
         autoFib = {
@@ -812,7 +914,7 @@ export function lastReferenceCandle(candles: readonly LiveCandle[], cutoff = Inf
 
 const referencePrice = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 });
 
-export function describeZoneReference(area?: StructureBoxZone, candle?: LiveCandle) {
+export function describeZoneReference(area?: StructureBoxZone, candle?: LiveCandle, cycleStart?: number) {
   if (!area || !candle || !isReferenceCandle(candle)) return;
   const ref = zoneStudyReference(area, candle.close);
   if (!ref) return;
@@ -830,7 +932,7 @@ export function describeZoneReference(area?: StructureBoxZone, candle?: LiveCand
     price: ref.price,
     summary: `Last close ${price} ${relation} · ${closeUtc} · no entry`,
     caption: location ? `Last close ${location} ${name}` : `${name} ${ref.distance} last close`,
-    details: `${area.scope} · ${bounds}${area.oversizedOverrideApplied ? ' · research bounds' : ''}`,
+    details: [area.scope, bounds, area.direction, zoneHistory(area, cycleStart)].filter(Boolean).join(' · '),
   };
 }
 
