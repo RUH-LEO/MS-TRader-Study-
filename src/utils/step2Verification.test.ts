@@ -189,7 +189,7 @@ test('T2-03 Mother candle L03-R05: Om=110, T=111, F=106 across cases a..f and mi
   assert.equal(evaluateMotherCandleStep(mother, candF, 'bullish', 'active', PINNED_FIXTURE_A_SETTINGS).status, 'cancelled');
 
   // Full engine verification for d (confirm high = 111) and f (cancelled, later close < F does not confirm via invalidated mother)
-  const fullD = evaluateTimeframeStructure([impulse, mother, candA, candB, candC, cndl(5, 107, 108, 105, 105.5)], '15m', PINNED_FIXTURE_A_SETTINGS);
+  const fullD = evaluateTimeframeStructure([impulse, mother, candA, cndl(3, 108, 109, 105.5, 106.5), cndl(4, 107, 108, 105, 106), cndl(5, 107, 108, 105, 105.5)], '15m', PINNED_FIXTURE_A_SETTINGS);
   const p1D = fullD.points.find((p) => p.scope === 'parent' && p.pointKey === '1');
   assert.ok(p1D);
   assert.equal(p1D.price, 111); // highest wick before (mother tip)
@@ -220,6 +220,26 @@ test('T2-03 Mother candle L03-R05: Om=110, T=111, F=106 across cases a..f and mi
   const mF = evaluateMotherCandleStep(mMother, mirrorCandle(candF), 'bearish', 'active', PINNED_FIXTURE_A_SETTINGS);
   assert.equal(mF.status, 'cancelled');
   assert.equal(evaluateMotherCandleStep(mMother, mirrorCandle(laterLow), 'bearish', mF.status, PINNED_FIXTURE_A_SETTINGS).status, 'cancelled');
+});
+
+test('closed and contiguous L03 evidence is required before a parent retracement is confirmed', () => {
+  const impulse = cndl(0, 100, 110.5, 99.5, 110);
+  const first = cndl(1, 110, 111, 106, 107);
+  const inside = cndl(2, 108, 109.5, 106.5, 108);
+  const eligible = cndl(2, 107, 108, 105, 105.5);
+  const afterMissingSlot = cndl(3, 107, 108, 105, 105.5);
+  const inRangeDoji = cndl(2, 108, 109.5, 106.5, 108);
+  const afterBrokenMother = cndl(4, 107, 108, 105, 105.5);
+  for (const project of [(bar: LiveCandle) => bar, mirrorCandle]) {
+    const inspect = (bars: LiveCandle[]) => evaluateTimeframeStructure(bars.map(project), '15m', PINNED_FIXTURE_A_SETTINGS);
+    const p1 = (bars: LiveCandle[]) => inspect(bars).points.find(point => point.scope === 'parent' && point.pointKey === '1');
+    assert.equal(p1([impulse, first, inside]), undefined);
+    assert.equal(p1([impulse, first, eligible])?.rule.ruleId, 'L03-R03');
+    assert.equal(p1([impulse, first, afterMissingSlot]), undefined);
+    assert.equal(p1([impulse, first, inRangeDoji, afterBrokenMother]), undefined);
+    assert.equal(p1([impulse, first, inside, afterMissingSlot])?.rule.ruleId, 'L03-R05');
+    assert.equal(inspect([impulse, first, inside, afterMissingSlot]).motherCandles.find(box => box.status === 'qualified')?.resolvedAt, afterMissingSlot.closeTime + 1);
+  }
 });
 
 test('T2-04 Mother candle unresolved L03 precedence cases a..f and mirror', () => {

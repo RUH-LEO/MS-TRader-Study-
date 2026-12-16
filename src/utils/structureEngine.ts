@@ -372,13 +372,22 @@ function stepRetracementTracker(
   if (i <= tracker.anchorExtremeIdx) return null;
   const curr = closedCandles[i];
   const prev = closedCandles[i - 1];
+  const currentIsEvidence = isCompleteStudyEvidenceBar(curr);
+  const consecutive = currentIsEvidence && prev != null && areContiguousStudyEvidenceBars(prev, curr);
+  // Missing data could have confirmed or cancelled the old mother range. Start only
+  // a new evidence chain here; never turn adjacent array rows into consecutive candles.
+  if (!consecutive) {
+    tracker.motherIdx = null;
+    tracker.motherStatus = 'active';
+  }
+  if (!currentIsEvidence) return null;
   const eq = settings.equalBoundaryCounts;
 
   if (tracker.direction === 'bullish') {
     // Rising impulse -> bearish retracement trigger
     // Rule 3: Single bearish engulfing candle closing past prior candle low (L03-R06)
     if (
-      settings.rtRuleMode === 'codebook-l03' &&
+      consecutive && settings.rtRuleMode === 'codebook-l03' &&
       isBearish(curr) &&
       isBullish(prev) &&
       cmpBelow(curr.close, prev.low, eq)
@@ -392,7 +401,7 @@ function stepRetracementTracker(
     }
 
     // Rule 1: Two consecutive bearish candles where 2nd closes < 1st low (L03-R03)
-    if (isBearish(curr) && isBearish(prev) && cmpBelow(curr.close, prev.low, eq)) {
+    if (consecutive && isBearish(curr) && isBearish(prev) && cmpBelow(curr.close, prev.low, eq)) {
       return {
         confirmedIdx: i,
         ruleId: 'L03-R03',
@@ -510,7 +519,7 @@ function stepRetracementTracker(
   } else {
     // Falling impulse -> bullish retracement trigger
     if (
-      settings.rtRuleMode === 'codebook-l03' &&
+      consecutive && settings.rtRuleMode === 'codebook-l03' &&
       isBullish(curr) &&
       isBearish(prev) &&
       cmpAbove(curr.close, prev.high, eq)
@@ -523,7 +532,7 @@ function stepRetracementTracker(
       };
     }
 
-    if (isBullish(curr) && isBullish(prev) && cmpAbove(curr.close, prev.high, eq)) {
+    if (consecutive && isBullish(curr) && isBullish(prev) && cmpAbove(curr.close, prev.high, eq)) {
       return {
         confirmedIdx: i,
         ruleId: 'L03-R03',
