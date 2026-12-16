@@ -1306,7 +1306,7 @@ test('evaluateModel6Context ignores local zones, studyPlanContext tracks cutoff 
   }
 });
 
-test('QML/Breaker labels follow their own layers (independent of Entry/SL/TP), contextScenario uses Zone scenario only · no entry, and 1m/15m keeps anchors exact', () => {
+test('QML/Breaker labels follow their own layers (independent of Entry/SL/TP), context uses a zone reference without an entry, and 1m/15m keeps anchors exact', () => {
   const step = 60_000;
   const candles: LiveCandle[] = Array.from({ length: 12 }, (_, idx) => ({
     openTime: idx * step,
@@ -1442,8 +1442,8 @@ test('QML/Breaker labels follow their own layers (independent of Entry/SL/TP), c
   assert.equal(signalsOff.texts.filter((t) => /qml/i.test(t)).length, 1);
   assert.ok(signalsOff.hits.some((hit) => hit.id === 'brk-area-2-top-edge'));
   assert.ok(signalsOff.hits.some((hit) => hit.id === 'qml-area-1-top-edge'));
-  // Context scenario without eligible setup renders 'Zone scenario only · no entry' and never 'filled'
-  assert.ok(signalsOff.texts.some((t) => t === 'Zone scenario only · no entry'));
+  // With no setup, render a distance only, never hypothetical candles or a fill.
+  assert.ok(signalsOff.texts.some((t) => /^Zone reference · .* · no entry$/.test(t)));
   assert.equal(signalsOff.texts.some((t) => /\bfilled\b/i.test(t)), false);
 
   // 2. Entry/SL/TP ON, but QML & Breaker boxes OFF -> Area labels MUST be hidden

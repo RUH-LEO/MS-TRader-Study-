@@ -12,10 +12,10 @@ import type {
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
-import { buildHypotheticalScenarioBars, planScenario, recentRange, type HypotheticalScenarioBar } from '../utils/studyScenario';
+import { planScenario, type HypotheticalScenarioBar } from '../utils/studyScenario';
 export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
-import { autoFibIntersectsViewport, selectNativeAutoFib, sweepKey } from '../utils/chartDisplayModes';
+import { autoFibIntersectsViewport, selectNativeAutoFib, sweepKey, zoneStudyReference } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
 import { placePriceRail } from './priceRail';
@@ -48,6 +48,7 @@ interface Scene {
   activeContextAreas?: StructureBoxZone[];
   projection?: StudyTradeSignal;
   contextScenario?: StructureBoxZone;
+  reduceHistoryLabels?: boolean;
   appearance: ChartAppearance;
   overlays: LiveOverlayVisibility;
   timeframe: LiveTimeframe;
@@ -137,7 +138,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   // Keep the ten hypothetical candles clear of level captions and their leaders.
   const scenarioStart = timeToX(s.candles.at(-1)!.openTime) + s.slot / 2;
   const gutter = s.labelGutter ?? 0;
-  const labelRight = !gutter && !check && (s.projection || s.contextScenario)
+  const labelRight = !gutter && !check && s.projection
     ? Math.max(40, Math.min(width, scenarioStart - 4)) : width;
   const sourceDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const isDenseIntraday = ['1m', '5m', '15m', '30m'].includes(s.timeframe);
@@ -1010,7 +1011,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           r = item.endTime == null || item.endTime > last ? width : timeToX(item.endTime);
         const top = item.top,
           bottom = item.bottom;
-        queue(layer, () => borderBox(layer, l, r, top, bottom));
+        queue(layer, () => {
+          if (top === bottom) {
+            const st = appearance.layers[layer];
+            line(l, priceToY(top), r, priceToY(top), st.color, st.width, st.dash);
+          } else borderBox(layer, l, r, top, bottom);
+        });
       } else if (!visibleTime(item.time)) continue;
       const y = priceToY(item.price ?? item.top ?? NaN);
       if (!Number.isFinite(y) || y < 0 || y > height) continue;
@@ -1234,10 +1240,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
   }
   // Hypothetical bodies exist only in the paint pass. They have no OHLC, hit regions, or engine inputs.
-  function drawScenario(x: number, waypoints: {bar:number;price:number}[], caption: string,
-    stop?: number, planBars?: HypotheticalScenarioBar[]) {
+  function drawScenario(x: number, startPrice: number, caption: string,
+    stop: number, bars: HypotheticalScenarioBar[]) {
     const color = appearance.layers.signals.color;
-    const bars = planBars ?? buildHypotheticalScenarioBars(waypoints, recentRange(s.seriesCandles ?? s.candles));
     if (!bars.length) return;
     queue('signals', () => {
       const spacing = Math.max(s.slot, Math.min(7.5, (width - gutter - scenarioStart - 2) / 10));
@@ -1286,7 +1291,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         ctx.restore();
         line(boundary, 0, boundary, height, '#aab8df', 1.25, 'dashed');
       }
-      let prev = waypoints[0];
+      let prev = { bar: 0, price: startPrice };
       for (const bar of bars) {
         line(xAt(prev.bar), priceToY(prev.price), xAt(bar.bar), priceToY(bar.close), color, 1.4, 'dotted');
         prev = {bar:bar.bar, price:bar.close};
@@ -1334,28 +1339,22 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   if (!check && s.contextScenario && !s.currentPlan && !s.projection) {
     const area = s.contextScenario;
-    const candle = s.candles.at(-1)!;
-    const x = timeToX(candle.openTime);
-    const zoneSpan = Math.max(Math.abs(area.top - area.bottom), Math.abs(candle.close) * 0.002);
-    const mid = (area.top + area.bottom) / 2;
-    const insideZone = candle.close >= area.bottom && candle.close <= area.top;
-    const touchTarget = insideZone
-      ? (area.direction === 'bullish' ? area.bottom + zoneSpan * 0.2 : area.top - zoneSpan * 0.2)
-      : mid;
-    const reactTarget = area.direction === 'bullish'
-      ? area.top + zoneSpan * 1.35
-      : area.bottom - zoneSpan * 1.35;
-    drawScenario(x, [
-      { bar: 0, price: candle.close },
-      { bar: 4, price: touchTarget },
-      { bar: 10, price: reactTarget },
-    ], 'Zone scenario only · no entry');
+    const candle = (s.seriesCandles ?? s.candles).filter(c => c.isClosed && !c.isPartial).at(-1);
+    const ref = zoneStudyReference(area, candle?.close);
+    if (ref) {
+      const y = priceToY(ref.price);
+      const color = appearance.layers[area.kind === 'QML' ? 'qml' : 'breaker'].color;
+      const right = width - gutter - 3;
+      queue('signals', () => line(Math.max(0, right - 64), y, right, y, color, 1.5, 'dashed'));
+      addLabel({ id: 'scenario-caption', layer: 'signals', edge: true, x: right, y, color,
+        status: 'watch', text: `Zone reference · ${ref.distance} · no entry` });
+    }
   }
   if (s.projection && !check) {
     const plan = s.projection;
     const candle = s.candles.at(-1)!;
     const { bars } = planScenario(plan, s.seriesCandles ?? s.candles);
-    if (bars.length) drawScenario(timeToX(candle.openTime), [{ bar: 0, price: candle.close }],
+    if (bars.length) drawScenario(timeToX(candle.openTime), bars[0].open,
       'Hypothetical study · 10 bars', plan.stopLoss, bars);
   }
   if (appearance.groupPivotLabels) {
@@ -1430,8 +1429,14 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (narrow && s.currentPlan && label.layer === 'fib' && !label.edge) continue;
     const essential = (s.selectedId != null && (label.id === s.selectedId || label.target?.item.id === s.selectedId)) ||
       labelPriority(label) <= 1;
-    const optional = compactCaptions && !essential;
-    if (paintLabel(label, !optional || optionalCaptions < optionalCaptionLimit) && optional) optionalCaptions++;
+    const optional = (compactCaptions || s.reduceHistoryLabels) && !essential;
+    const olderThan = s.candles.at(-81)?.openTime;
+    const quietHistory = !check && s.reduceHistoryLabels && !essential &&
+      (label.status === 'historical' || label.layer === 'historical' ||
+        (olderThan != null && !label.edge &&
+          ['parent', 'local', 'events', 'imports', 'qml', 'breaker'].includes(label.layer) &&
+          label.x < timeToX(olderThan)));
+    if (paintLabel(label, !quietHistory && (!optional || optionalCaptions < optionalCaptionLimit)) && optional) optionalCaptions++;
   }
   for (const drawBadge of paintBadges) drawBadge();
   return hits;

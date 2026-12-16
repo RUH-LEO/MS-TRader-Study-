@@ -781,6 +781,18 @@ export function visibleContextAreas(areas: StructureBoxZone[], overlays: LiveOve
   });
 }
 
+/** Display the nearest edge of a known zone without inventing a time or price path. */
+export function zoneStudyReference(area: Pick<StructureBoxZone, 'bottom' | 'top'>, close: number | undefined) {
+  if (close == null || !Number.isFinite(close) || close <= 0 ||
+      !Number.isFinite(area.bottom) || !Number.isFinite(area.top) || area.top < area.bottom) return undefined;
+  const price = Math.max(area.bottom, Math.min(close, area.top));
+  const delta = price - close;
+  const percent = Math.abs(delta) / close * 100;
+  const distance = delta === 0 ? (area.bottom === area.top ? 'at level' : 'inside zone')
+    : `${percent.toFixed(2)}% ${delta > 0 ? 'above' : 'below'}`;
+  return { price, distance };
+}
+
 export function selectContextScenario(params: {
   showProjection: boolean;
   atLatest: boolean;

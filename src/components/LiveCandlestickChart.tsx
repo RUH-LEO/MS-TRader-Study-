@@ -353,6 +353,7 @@ export function LiveCandlestickChart({
     () => visibleContextAreas(activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0), overlays, appearance),
     [activeContextAreas, candles, resolvedCutoff, structure, overlays, appearance],
   );
+  const lastClosedReadout = candles.filter(c => c.isClosed && !c.isPartial).at(-1);
   const contextScenario = useMemo(
     () =>
       selectContextScenario({
@@ -362,7 +363,7 @@ export function LiveCandlestickChart({
         currentPlan: canonicalCurrentPlan,
         contextAreas: resolvedContextAreas,
         parentDirection: structure?.parentDirection,
-        lastPrice: candles.at(-1)?.close,
+        lastPrice: lastClosedReadout?.close,
       }),
     [
       candles,
@@ -374,7 +375,7 @@ export function LiveCandlestickChart({
       structure?.parentDirection,
     ],
   );
-  const hasScenario = Boolean(projection || contextScenario);
+  const hasScenario = Boolean(projection);
   // Leave the newest candles and illustrative bars clear of the right-hand price labels.
   const hasRail = !overlays.step2CheckMode && (overlays.showFibs || (overlays.showSignals && canonicalCurrentPlan) || resolvedContextAreas.length);
   const labelGutter = hasRail && plotWidth >= 740 ? Math.min(256, Math.floor(plotWidth * 0.26)) : 0;
@@ -629,6 +630,7 @@ export function LiveCandlestickChart({
       activeContextAreas: resolvedContextAreas,
       projection,
       contextScenario,
+      reduceHistoryLabels: modeLabel === 'Setup analysis',
       nextOpenTime: endIdx === total ? nextOpenTime : undefined,
       appearance,
       overlays,
@@ -755,6 +757,7 @@ export function LiveCandlestickChart({
     resolvedContextAreas,
     projection,
     contextScenario,
+    modeLabel,
     endIdx,
     total,
     replayActive,
@@ -1113,12 +1116,20 @@ export function LiveCandlestickChart({
               </span>
             </>
           )}
-          {replayActive && candles.length > 0 && (
-            <span className="text-amber-300">Replay close {formatPriceSmart(candles.at(-1)!.close)}</span>
+          {lastClosedReadout && (
+            <span className="text-amber-300" data-testid="ms-chart-closed-price">
+              {replayActive ? 'Replay close' : 'Last closed'} {formatPriceSmart(lastClosedReadout.close)}
+            </span>
+          )}
+          {!replayActive && Number.isFinite(quote) && (
+            <span className="text-teal-300" data-testid="ms-chart-feed-price"
+              title="Price on the chart axis from the latest feed candle, separate from the market midpoint">
+              Chart feed {formatPriceSmart(quote!)}
+            </span>
           )}
           {compact === 'full' && readoutCandle && (
             <>
-              <span className="text-slate-300">{hoveredCandle ? 'Hover' : atLatest ? 'Latest' : 'View'} · candle open</span>
+              <span className="text-slate-300">{hoveredCandle ? 'Hovered OHLC' : atLatest ? 'Latest candle OHLC' : 'View candle OHLC'} · open time</span>
               <span className="text-slate-400">
                 O <strong className="text-slate-100">{formatPriceSmart(readoutCandle.open)}</strong>
               </span>

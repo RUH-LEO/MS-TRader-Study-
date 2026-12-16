@@ -1,11 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { LiveCandle, StructureBoxZone, StudyTradeSignal } from '../types/liveMarking';
-import { getCoreStructureOverlays, selectContextScenario, sweepKey, visibleContextAreas, visibleImportedMarks } from './chartDisplayModes';
+import { getCoreStructureOverlays, selectContextScenario, sweepKey, visibleContextAreas, visibleImportedMarks, zoneStudyReference } from './chartDisplayModes';
 import type { CrossTfOverlayItem, StructureEventMark } from '../types/liveMarking';
 import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
 import { renderChartMarks } from '../components/chartMarkRenderer';
 import { planScenario } from './studyScenario';
+
+test('zone reference uses the closest actual edge without a time horizon', () => {
+  assert.deepEqual(zoneStudyReference({ bottom: 55170, top: 60183 }, 44279),
+    { price: 55170, distance: '24.60% above' });
+  assert.deepEqual(zoneStudyReference({ bottom: 3621, top: 3621 }, 3612.9),
+    { price: 3621, distance: '0.22% above' });
+  assert.equal(zoneStudyReference({ bottom: 3621, top: 3621 }, 3621)?.distance, 'at level');
+  assert.equal(zoneStudyReference({ bottom: 90, top: 110 }, 120)?.distance, '8.33% below');
+  assert.equal(zoneStudyReference({ bottom: 90, top: 110 }, 100)?.distance, 'inside zone');
+  assert.equal(zoneStudyReference({ bottom: 110, top: 90 }, 100), undefined);
+  assert.equal(zoneStudyReference({ bottom: 90, top: 110 }, undefined), undefined);
+});
+
+test('no-entry reference paints a label without any projected candle bodies', () => {
+  const cand = { ...closed(44279, 200), openTime: 0, closeTime: 99 };
+  const zone = { id: 'ref', kind: 'QML', scope: 'parent', sourceTf: '1d',
+    direction: 'bearish', top: 60183, bottom: 55170 } as StructureBoxZone;
+  const texts: string[] = [];
+  let bodies = 0;
+  const ctx = new Proxy({}, { get: (_, key) => {
+    if (key === 'measureText') return (s: string) => ({ width: s.length * 6 });
+    if (key === 'fillText') return (s: string) => texts.push(s);
+    if (key === 'strokeRect') return () => { bodies++; };
+    return () => undefined;
+  } }) as CanvasRenderingContext2D;
+  renderChartMarks({ ctx, width: 900, height: 460, slot: 18, candleWidth: 8,
+    candles: [cand], activeContextAreas: [], contextScenario: zone,
+    appearance: DEFAULT_APPEARANCE, overlays: getCoreStructureOverlays([]), timeframe: '1d',
+    structure: null, imports: [], signals: [], importedPlans: [], selectedId: null,
+    priceToY: p => (65000 - p) / 80, timeToX: () => 40, formatPrice: String,
+    drawCandles: () => {}, fontOffset: 0 });
+  assert.ok(texts.includes('Zone reference · 24.60% above · no entry'));
+  assert.equal(bodies, 0);
+});
 
 const study = (side: number) => ({
   direction: side === 1 ? 'long' : 'short', lifecycleState: 'active', planStatus: 'watch',

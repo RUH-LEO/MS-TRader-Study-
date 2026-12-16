@@ -73,6 +73,7 @@ import {
   resolveEffectiveOverlayStates,
   type OverlayViewport,
   resolveInitialDisplayMode,
+  zoneStudyReference,
   resolveSelectedMarkFromSourcesAtCutoff,
   selectContextScenario,
   visibleContextAreas,
@@ -1271,6 +1272,7 @@ export function LiveMarkingPanel({
 
   const contextAreas = visibleContextAreas(selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff), overlays, appearance);
   const scenarioPause = showProjection && freshPlan ? planScenario(freshPlan, effectivePrimaryCandles).reason : null;
+  const zoneReferenceClose = effectivePrimaryCandles.filter(c => c.isClosed && !c.isPartial).at(-1)?.close;
   const visibleContextScenario = selectContextScenario({
     showProjection,
     atLatest: viewport?.atLatest ?? false,
@@ -1278,7 +1280,7 @@ export function LiveMarkingPanel({
     currentPlan: freshPlan ?? null,
     contextAreas,
     parentDirection: primaryStructure?.parentDirection,
-    lastPrice: effectivePrimaryCandles.at(-1)?.close,
+    lastPrice: zoneReferenceClose,
   });
 
 
@@ -1618,7 +1620,7 @@ export function LiveMarkingPanel({
             </span>
           )}
         </button>
-        <label title="Visual-only 10-bar hypothetical scenario (off by default · never fed into engine)"><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>Projection (10-bar visual-only)</label>
+        <label title="Hypothetical candles for eligible watches; otherwise a zone reference only. Never fed into the engine."><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>Projection / zone reference</label>
       </div>
       {(overlays.showFibs || overlays.showSignals || showProjection || panel.multiChart) && (
         <div
@@ -1651,9 +1653,13 @@ export function LiveMarkingPanel({
                   </strong>{showProjection && ' · '}
                 </span>
               )}
-              {visibleContextScenario ? 'Zone scenario only · no entry' :
+              {visibleContextScenario ? (
+                'Zone reference · ' +
+                (zoneStudyReference(visibleContextScenario, zoneReferenceClose)?.distance ?? 'distance unavailable') +
+                ' · no entry'
+              ) :
                 showProjection && viewport && !viewport.atLatest ? 'Projection paused · return to latest' :
-                showProjection && !freshPlan ? 'No matching zone for a scenario' :
+                showProjection && !freshPlan ? 'No matching zone reference' :
                 scenarioPause ? 'Scenario paused · ' + scenarioPause :
                 showProjection && freshPlan ? 'Hypothetical study · 10 bars' : null}
             </>
