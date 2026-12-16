@@ -1072,6 +1072,7 @@ export function LiveMarkingPanel({
       structuresByTf, studySettings, newsWindowsUtc, signalsByTf]);
 
   const lastEffectiveCandle = effectivePrimaryCandles.at(-1);
+  const viewLastClosedBoundary = lastEffectiveCandle ? getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime) : undefined;
   const previewOrFormingBar = rawPrimarySeries.at(-1);
   const hasContiguousOpenBar = Boolean(
     previewOrFormingBar && !previewOrFormingBar.isClosed && !previewOrFormingBar.hasGap,
@@ -1664,7 +1665,7 @@ export function LiveMarkingPanel({
               data-context-source={contextReference?.signal.id}
               className="rounded border border-ivory-line px-2 py-1">
               <strong>Evidence checklist · {studyStatus.label}</strong>
-              <div>{selectedTimeframe} last closed: {utcCutoff(lastEffectiveCandle?.closeTime)} · {rawPrimarySeries !== primaryEvidenceSeries ? 'Next open preview: entry only' : 'Structure confirmed from closed candles only'}</div>
+              <div>{selectedTimeframe} last closed: {utcCutoff(viewLastClosedBoundary)} · {rawPrimarySeries !== primaryEvidenceSeries ? 'Next open preview: entry only' : 'Structure confirmed from closed candles only'}</div>
               <div>H4 parent areas (context only): {h4ParentAreas.length ? h4ParentAreas.map(z => <span key={z.id} data-source-record={z.id}
                 title={`H4 source ${utcCutoff(z.sourceCandleTime)} · revealed ${utcCutoff(z.revealTime)}`}>
                 {' '}{z.kind} {z.bottom.toLocaleString()}–{z.top.toLocaleString()} ({z.status}){' '}
@@ -2133,7 +2134,7 @@ export function LiveMarkingPanel({
                 REPLAY · ZERO LOOKAHEAD
               </span>
               <span data-testid="ms-replay-evidence-clock" className="font-mono text-[11px] font-semibold text-ink tabular-nums">
-                Pinned evidence UTC: {utcCutoff(replayCutoffMs)} · View last closed UTC: {utcCutoff(lastEffectiveCandle?.closeTime)}
+                Pinned evidence UTC: {utcCutoff(replayCutoffMs > 0 ? effectiveCutoff : undefined)} · View last closed UTC: {utcCutoff(viewLastClosedBoundary)}
               </span>
               <span className="font-mono text-[11px] text-ink-muted tabular-nums">
                 ({effectivePrimaryCandles.length} / {closedPrimaryCandles.length} closed bars)
