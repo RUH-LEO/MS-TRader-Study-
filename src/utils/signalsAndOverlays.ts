@@ -293,10 +293,16 @@ export function validatedStudyTp2(signal: StudyTradeSignal): number | undefined 
     : undefined;
 }
 
+/** A rejected setup may keep its planned anchors, but it has no observed study entry. */
+export function hasNoStudyEntry(signal: Pick<StudyTradeSignal, 'lifecycleState' | 'expectedNextOpenTime' | 'time'>) {
+  return signal.lifecycleState === 'blocked' ||
+    (signal.lifecycleState === 'spent' && signal.expectedNextOpenTime === signal.time);
+}
+
 /** A provisional card can supply grey levels only when its required anchors are present. */
 export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
   if (
-    signal.planStatus === 'invalid' ||
+    hasNoStudyEntry(signal) || signal.planStatus === 'invalid' ||
     !Number.isFinite(signal.entryPrice) ||
     assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).status === 'invalid'
   ) {
@@ -332,7 +338,14 @@ export function evaluateSignalLifecycle(
   // Repeated identical rows are harmless. Conflicting observed rows cannot determine entry or outcome.
   const closedByOpen = new Map<number, { bar: LiveCandle; conflictKnownAt?: number }>();
   for (const bar of candles) {
-    if (!bar.isClosed || bar.isPartial || bar.closeTime > cutoff || bar.openTime < signal.time) continue;
+    if (bar.closeTime > cutoff || bar.openTime < signal.time) continue;
+    if (bar.hasConflict) {
+      const knownAt = bar.closeTime + 1;
+      const previous = closedByOpen.get(bar.openTime);
+      closedByOpen.set(bar.openTime, { bar, conflictKnownAt: Math.max(previous?.conflictKnownAt ?? knownAt, knownAt) });
+      continue;
+    }
+    if (!bar.isClosed || bar.isPartial) continue;
     const existing = closedByOpen.get(bar.openTime);
     if (!existing) { closedByOpen.set(bar.openTime, { bar }); continue; }
     const a = existing.bar;
@@ -355,7 +368,7 @@ export function evaluateSignalLifecycle(
   // Only the open is observable before the entry candle closes. Duplicate rows
   // with different opens or a stale plan price cannot establish an entry.
   const observedOpens = isNextOpen && signal.time <= cutoff
-    ? new Set(candles.filter(c => c.openTime === signal.time && !c.hasGap &&
+    ? new Set(candles.filter(c => c.openTime === signal.time && !c.hasGap && !c.hasConflict &&
         !(c.isClosed && c.isPartial) && Number.isFinite(c.open) && c.open > 0).map(c => c.open))
     : new Set<number>();
   const entryBarOpened = observedOpens.size === 1;
@@ -467,6 +480,15 @@ export function evaluateSignalLifecycle(
       (long ? bar.high >= signal.tp1 : bar.low <= signal.tp1);
 
     if (bar.openTime === signal.time && signal.entryTiming === 'touch') {
+      if (hitSl && (long ? bar.open <= signal.stopLoss : bar.open >= signal.stopLoss)) {
+        return {
+          state: 'ambiguous',
+          reason: 'Ambiguous · touch candle opened at or beyond SL; the opening breach does not prove a stop after entry',
+          ambiguousOrderReason: 'The available OHLC cannot establish a valid entry followed by a stop',
+          resolvedAt: bar.closeTime + 1,
+          resolvedCandleTime: bar.openTime,
+        };
+      }
       if (hitSl && hitTp1) {
         return {
           state: 'ambiguous',
@@ -737,14 +759,15 @@ export function evaluateSbtStudySignals(params: {
   const primary = structuresByTf[primaryTf];
   const closedOnly = rawCandles.filter((c) => c.isClosed && !c.isPartial);
   const trailingForming =
-    rawCandles.length > 0 && !rawCandles[rawCandles.length - 1].isClosed
+    rawCandles.length > 0 && !rawCandles[rawCandles.length - 1].isClosed && !rawCandles[rawCandles.length - 1].hasConflict
       ? rawCandles[rawCandles.length - 1]
       : null;
   const candles = trailingForming ? [...closedOnly, trailingForming] : closedOnly;
   if (!primary || candles.length < 3) return [];
   const timeBasis: TimeBasis = primary.timeBasis ?? candles[0]?.timeBasis ?? 'provider-native';
   const lastSeriesBar = candles[candles.length - 1];
-  const seriesCutoff = lastSeriesBar.isClosed ? lastSeriesBar.closeTime : lastSeriesBar.openTime;
+  const tail = rawCandles.at(-1);
+  const seriesCutoff = tail?.hasConflict ? tail.closeTime : lastSeriesBar.isClosed ? lastSeriesBar.closeTime : lastSeriesBar.openTime;
   const signals: StudyTradeSignal[] = [];
 
   const isContiguousNextBar = (
@@ -774,7 +797,8 @@ export function evaluateSbtStudySignals(params: {
     const barOpenTime = bar?.openTime ?? (triggerBar.closeTime + 1);
     const confirmationTime = triggerBar.closeTime + 1;
     const resolvedEntry = bar ? entry : NaN;
-    const referencePriceForH4 = Number.isFinite(resolvedEntry) ? resolvedEntry : triggerBar.close;
+    const freezeTargetAtTrigger = model === 'M2' || model === 'M3';
+    const referencePriceForH4 = !freezeTargetAtTrigger && Number.isFinite(resolvedEntry) ? resolvedEntry : triggerBar.close;
 
     const h4 = structuresByTf['4h'];
     const contextDirection = direction === 'long' ? 'bullish' : 'bearish';
@@ -843,7 +867,7 @@ export function evaluateSbtStudySignals(params: {
         ' · provisional pending model and higher-timeframe verification',
     };
 
-    const lifecycle = evaluateSignalLifecycle(draftSignal, candles, seriesCutoff);
+    const lifecycle = evaluateSignalLifecycle(draftSignal, rawCandles, seriesCutoff);
     draftSignal.lifecycleState = lifecycle.state;
     draftSignal.lifecycleReason = lifecycle.reason;
     draftSignal.resolvedAt = lifecycle.resolvedAt;
@@ -987,7 +1011,7 @@ export function evaluateSbtStudySignals(params: {
       const nextEntry = next ? next.open : NaN;
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
-        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close, 'M2');
+        const { target, tpLabel, targetBarForEv } = resolveBoxTarget(c.close, 'M2');
         const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
         add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, nextEntry, box, stop, target, tpLabel,
           [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
@@ -997,7 +1021,7 @@ export function evaluateSbtStudySignals(params: {
         const overlap = {bottom:Math.max(box.bottom, gap.bottom), top:Math.min(box.top, gap.top)};
         if (touches(c,overlap) && (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)) {
           done.add('M3');
-          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(next ? next.open : c.close, 'M3');
+          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(c.close, 'M3');
           const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
           add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,nextEntry,overlap,stop,target,tpLabel,
             [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53',

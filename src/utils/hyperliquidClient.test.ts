@@ -270,7 +270,8 @@ test('backward history fetch merges pages cleanly and preserves deduplicated chr
     { ...res.candles[1], close: 12.5 },
   ], base + 5 * hourMs);
   assert.equal(merged.length, 2);
-  assert.equal(merged[1].close, 12.5);
+  assert.equal(merged[1].hasConflict, true);
+  assert.equal(merged[1].isClosed, false);
 });
 
 test('Causal clock boundary, incomplete aggregation (:00 + :14), duplicates, gaps, reordered & forming-candle invariance', () => {

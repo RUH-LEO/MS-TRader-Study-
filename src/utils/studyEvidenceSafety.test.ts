@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { LiveCandle, StructureBoxZone, StructurePointMark, StudyTradeSignal } from '../types/liveMarking';
+import { eligibleStudyPlanLines, evaluateSbtStudySignals, evaluateSignalLifecycle, selectFreshStudyPlan } from './signalsAndOverlays';
+import { evaluateTimeframeStructure, DEFAULT_LIVE_STUDY_SETTINGS } from './structureEngine';
+import { aggregateCandlesUtc, mergeCandlesByOpenTime, isCompleteStudyEvidenceBar } from './timeframeAggregator';
+import { manualStudyCandidates, replayEntrySeries, replayEvidenceBars } from './manualStudyDisplay';
+
+const tf = '15m', step = 900000;
+const bar = (i:number, open:number, high:number, low:number, close:number):LiveCandle => ({
+  openTime:i*step, closeTime:(i+1)*step-1, open, high, low, close, trades:0, volume:0, isClosed:true,
+});
+const rule = {ruleId:'L04',lecture:'L04',summary:'Fixture',kind:'teacher-rule'} as const;
+
+test('M2 and M3 keep the trigger-time target across equal, through and valid next opens in both directions', () => {
+  for (const model of ['M2','M3'] as const) for (const bearish of [false,true]) {
+    const m3 = model === 'M3';
+    const direction: 'bearish' | 'bullish' = bearish ? 'bearish' : 'bullish';
+    const px = (value:number) => bearish ? 220 - value : value;
+    const flip = (c:LiveCandle):LiveCandle => ({...c,open:px(c.open),close:px(c.close),
+      high:px(bearish ? c.low : c.high),low:px(bearish ? c.high : c.low)});
+    const bars = [bar(0,100,103,98,101),bar(1,106,m3?106:108,100,102),bar(2,110,120,109,115),
+      bar(3,115,117,m3?107.5:108,110),bar(4,110,111,105,108)].map(flip);
+    const revealIdx=m3?3:2;
+    const box:StructureBoxZone={id:'qml',kind:'QML',scope:'parent',sourceTf:tf,direction,sourcePointLabel:'1',
+      sourceCandleTime:bars[1].openTime,sourceCandleIdx:1,revealTime:bars[revealIdx].closeTime+1,revealIdx,
+      bottom:Math.min(px(100),px(107)),top:Math.max(px(100),px(107)),endTime:null,endIdx:null,status:'active',rule,evidence:[]};
+    const point=(idx:number,confirmIdx:number,key:'1'|'3',price:number):StructurePointMark=>({id:'p'+key,
+      scope:'parent',sourceTf:tf,direction,sequenceId:1,pointKey:key,label:key,price:px(price),extremeTime:bars[idx].openTime,
+      extremeIdx:idx,confirmTime:bars[confirmIdx].closeTime+1,confirmIdx,status:'confirmed',rule,evidence:[]});
+    const structure={...evaluateTimeframeStructure([],tf),parentDirection:direction,
+      points:[point(1,2,'1',100),point(2,3,'3',120)],boxes:[box]};
+    for (const open of [undefined,112,115,116]) {
+      const candles=open==null?bars:[...bars,flip(bar(5,open,open+1,open,open+0.5))];
+      const cutoff=candles.at(-1)!.closeTime;
+      const plan=evaluateSbtStudySignals({primaryTf:tf,candles,structuresByTf:{[tf]:structure},
+        settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(p=>p.model===model)!;
+      const spent=open!=null && open>=115;
+      assert.equal(plan.tp1,px(115));
+      assert.equal(plan.lifecycleState,open==null?'waiting-next-open':spent?'spent':'active');
+      assert.equal(Boolean(selectFreshStudyPlan([plan],candles,cutoff)),!spent);
+      if(spent) {
+        assert.deepEqual(eligibleStudyPlanLines(plan),[]);
+        const [candidate]=manualStudyCandidates([plan],candles,tf,cutoff);
+        assert.equal(candidate.rows[0].note,'No entry');
+        assert.equal(candidate.rows[2].ratio,null);
+      }
+    }
+  }
+});
+
+const touch = {id:'touch',model:'M1',timeframe:tf,entryTiming:'touch',time:0,direction:'long',
+  entryPrice:100,stopLoss:95,tp1:110,tp2:NaN,planStatus:'watch',notes:'',rule} as StudyTradeSignal;
+
+test('a disputed close has no order-dependent entry or stop and stays out of replay structure and aggregation', () => {
+  const clean=bar(0,100,104,98,103);
+  const variants=[clean,{...clean,low:94}];
+  for (const rows of [variants,[...variants].reverse()]) {
+    const merged=mergeCandlesByOpenTime([],rows,step);
+    const [barWithConflict]=merged;
+    assert.equal(barWithConflict.hasConflict,true);
+    assert.equal(isCompleteStudyEvidenceBar(barWithConflict),false);
+    assert.equal(mergeCandlesByOpenTime(merged,[clean],step)[0].hasConflict,true);
+    const closed=replayEvidenceBars(merged,step-1);
+    assert.deepEqual(closed,[]);
+    const observation=replayEntrySeries(merged,closed,step-1,false);
+    assert.equal(observation[0].hasConflict,true);
+    assert.equal(evaluateSignalLifecycle(touch,observation,step).state,'blocked');
+    assert.equal(aggregateCandlesUtc([...merged,bar(1,103,104,102,103)],'30m','15m',step*2)[0].isClosed,false);
+  }
+  assert.equal(mergeCandlesByOpenTime([clean],[clean],step)[0].isClosed,true);
+  const later=mergeCandlesByOpenTime([clean],[bar(1,103,111,98,108),bar(1,103,105,94,101)],step*2);
+  assert.equal(evaluateSignalLifecycle(touch,later,step*2).state,'data-gap-unverified');
+});
+
+test('same-bar touch from beyond SL is unscored, while an ordinary proved touch/stop remains stopped', () => {
+  assert.equal(evaluateSignalLifecycle(touch,[bar(0,92,104,91,103)],step).state,'ambiguous');
+  const short={...touch,direction:'short',stopLoss:105,tp1:90} as StudyTradeSignal;
+  assert.equal(evaluateSignalLifecycle(short,[bar(0,108,109,96,98)],step).state,'ambiguous');
+  assert.equal(evaluateSignalLifecycle(touch,[bar(0,104,105,94,103)],step).state,'stopped');
+});
+
+test('blocked touch history keeps the planned SL/TP but displays no entry, ratio or chart ladder', () => {
+  const noTouch=bar(0,104,109,102,105);
+  const [candidate]=manualStudyCandidates([touch],[noTouch],tf,step);
+  assert.equal(candidate.signal.lifecycleState,'blocked');
+  assert.equal(candidate.rows[0].price,null);
+  assert.equal(candidate.rows[0].note,'No entry');
+  assert.equal(candidate.rows[1].price,95);
+  assert.equal(candidate.rows[2].price,110);
+  assert.equal(candidate.rows[2].ratio,null);
+  assert.deepEqual(eligibleStudyPlanLines({...touch,lifecycleState:'blocked'}),[]);
+});

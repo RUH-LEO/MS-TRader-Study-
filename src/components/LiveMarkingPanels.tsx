@@ -24,6 +24,7 @@ import {
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
 import {
+  hasNoStudyEntry,
   isSignalCurrentLifecycleState,
   resolveSignalApprovalStatus,
   validatedStudyTp2,
@@ -315,6 +316,7 @@ export function WhyMarkInspectorPanel({
   } else {
     const s = selectedMark.item;
     const tp2 = validatedStudyTp2(s);
+    const noEntry = hasNoStudyEntry(s);
     sourceTf = s.timeframe;
     scopeLabel = 'signal';
     const lifecycleState = s.lifecycleState ?? 'active';
@@ -327,23 +329,22 @@ export function WhyMarkInspectorPanel({
       { label: 'Lifecycle / Scope', value: `${lifecycleState} · ${approvalStatus} · ${s.timeBasis ?? 'provider-native'}` },
       ...(s.lifecycleReason ? [{ label: 'Lifecycle Reason', value: s.lifecycleReason }] : []),
       ...(s.resolvedAt ? [{ label: 'Resolved At', value: formatUtc(s.resolvedAt) }] : []),
-      ...(s.expectedNextOpenTime != null ? [{ label:'Missing candle open',value:formatUtc(s.expectedNextOpenTime) }] : []),
+      ...(s.expectedNextOpenTime != null ? [{ label:'Scheduled candle open',value:formatUtc(s.expectedNextOpenTime) }] : []),
       ...(s.ambiguousOrderReason ? [{ label: 'Intrabar Order Note', value: s.ambiguousOrderReason }] : []),
       { label: 'Plan evidence', value: s.notes },
       ...(s.triggerCandleTime != null && s.triggerConfirmedAt != null ? [
         { label: 'Trigger bar', value: formatUtc(s.triggerCandleTime) + ' · closed ' + formatUtc(s.triggerConfirmedAt) },
-        { label: 'Entry reference', value: s.entryTiming === 'next-open'
-          ? !Number.isFinite(s.entryPrice) || s.lifecycleState === 'waiting-next-open' ||
-              (s.lifecycleState === 'blocked' && s.expectedNextOpenTime != null)
+        { label: 'Entry reference', value: noEntry ? 'No entry' : s.entryTiming === 'next-open'
+          ? !Number.isFinite(s.entryPrice) || s.lifecycleState === 'waiting-next-open'
             ? 'Scheduled next open ' + formatUtc(s.time) + ' · no verified entry'
             : 'Observed next open ' + formatUtc(s.time)
           : 'Touch known by candle close ' + formatUtc(s.triggerConfirmedAt) + ' · exact intrabar time unknown' },
       ] : []),
-      { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
+      { label: 'Entry Price / Zone', value: `${noEntry ? 'No entry · planned zone' : formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
       { label: 'Pip Setting', value: pipSetting != null ? `${pipSetting} (${pipKey} · ${studySettings?.stopBufferPips ?? 3} pips)` : `Structural stop · ${pipKey} pip not set` },
       { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${tp2 !== undefined ? `${formatPrice(tp2)} (${s.tp2Label})` : 'TP2 pending'}` },
-      { label: 'R:R & HTF', value: s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
+      { label: 'R:R & HTF', value: noEntry ? `Not scored · Context ${s.htfContextTf}` : s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
     ];
   }
 
@@ -551,6 +552,7 @@ export function StudySignalsPanel({
       {continuityReport && (continuityReport.gapCount > 0 || continuityReport.incompleteBarCount > 0) && (
         <div className="rounded-md border border-amber/35 bg-amber-soft px-3 py-1.5 font-mono text-[11px] text-ink">
           Series continuity ({continuityReport.timeframe} · {continuityReport.timeBasis}): {continuityReport.gapCount} gap(s), {continuityReport.incompleteBarCount} partial/incomplete bar(s) kept non-confirmed.
+          {Boolean(continuityReport.conflictBarCount) && ` Conflicting closed prices: ${continuityReport.conflictBarCount} bar(s) withheld.`}
         </div>
       )}
 
@@ -645,7 +647,7 @@ export function StudySignalsPanel({
                   <div>
                     <span className="text-ink-muted">Entry </span>
                     <span className="font-semibold text-ink">
-                      {formatPrice(sig.entryPrice)}
+                      {hasNoStudyEntry(sig) ? 'No entry' : formatPrice(sig.entryPrice)}
                     </span>
                   </div>
                   <div>

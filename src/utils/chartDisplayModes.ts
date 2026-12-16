@@ -12,7 +12,7 @@ import type {
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
 import { selectFreshAutoFib } from './autoFibs';
-import { eligibleStudyPlanLines, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
+import { eligibleStudyPlanLines, hasNoStudyEntry, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
   id: LiveDisplayMode;
@@ -498,7 +498,7 @@ export function classifyMarkForInspector(
     meaning: `${sig.modelTitle} (${sig.direction.toUpperCase()}) study plan anchored to ${sig.timeframe} closed structure.`,
     triggerReason: sig.lifecycleReason ?? sig.planReason ?? sig.notes,
     originDescription: `${sig.timeframe} trigger (${fmtUtc(sig.triggerCandleTime ?? sig.time) ?? 'n/a'}) · Context ${sig.htfContextTf}`,
-    exactBounds: `Entry ${fmtNum(sig.entryPrice)} · SL ${fmtNum(sig.stopLoss)} · TP1 ${fmtNum(sig.tp1)}${tp2 !== undefined ? ` · TP2 ${fmtNum(tp2)}` : ''}`,
+    exactBounds: `${hasNoStudyEntry(sig) ? 'No entry' : 'Entry ' + fmtNum(sig.entryPrice)} · SL ${fmtNum(sig.stopLoss)} · TP1 ${fmtNum(sig.tp1)}${tp2 !== undefined ? ` · TP2 ${fmtNum(tp2)}` : ''}`,
     sourceTf: sig.timeframe,
     formationUtc: fmtUtc(sig.triggerCandleTime ?? sig.time),
     confirmationUtc: fmtUtc(sig.triggerConfirmedAt ?? sig.time),

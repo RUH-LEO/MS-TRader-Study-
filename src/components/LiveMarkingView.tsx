@@ -1091,7 +1091,8 @@ export function LiveMarkingPanel({
   );
   // Candle closeTime is inclusive, but confirmations are timestamped on the next millisecond.
   // Never substitute the receiving view's earlier last close for the shared replay instant.
-  const effectiveCutoff = replayActive ? getCloseBoundaryTimeMs(replayCutoffMs) : lastEffectiveCandle
+  const effectiveCutoff = replayActive ? getCloseBoundaryTimeMs(replayCutoffMs) : previewOrFormingBar?.hasConflict
+    ? getCloseBoundaryTimeMs(previewOrFormingBar.closeTime) : lastEffectiveCandle
     ? hasContiguousOpenBar
       ? previewOrFormingBar!.openTime
       : getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime)
@@ -1682,7 +1683,7 @@ export function LiveMarkingPanel({
               data-context-source={contextReference?.signal.id}
               className="rounded border border-ivory-line px-2 py-1">
               <strong>Evidence checklist · {studyStatus.label}</strong>
-              <div>{selectedTimeframe} last closed: {utcCutoff(viewLastClosedBoundary)} · {rawPrimarySeries !== primaryEvidenceSeries ? 'Next open preview: entry only' : 'Structure confirmed from closed candles only'}</div>
+              <div>{selectedTimeframe} last closed: {utcCutoff(viewLastClosedBoundary)} · {replayActive && hasContiguousOpenBar ? 'Next open preview: entry only' : 'Structure confirmed from closed candles only'}</div>
               <div>H4 parent areas (context only): {h4ParentAreas.length ? h4ParentAreas.map(z => <span key={z.id} data-source-record={z.id}
                 title={`H4 source ${utcCutoff(z.sourceCandleTime)} · revealed ${utcCutoff(z.revealTime)}`}>
                 {' '}{z.kind} {z.bottom.toLocaleString()}–{z.top.toLocaleString()} ({z.status}){' '}

@@ -1,7 +1,7 @@
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import type { LiveCandle, LiveTimeframe, SeriesContinuityReport, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
 import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
-import { assessStudyPlan, evaluateSignalLifecycle, isSignalCurrentLifecycleState, validatedStudyTp2 } from './signalsAndOverlays';
+import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, validatedStudyTp2 } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
 
@@ -32,9 +32,8 @@ export function manualStudyCandidates(
           resolvedCandleTime:signal.resolvedCandleTime,expectedNextOpenTime:signal.expectedNextOpenTime,ambiguousOrderReason:signal.ambiguousOrderReason}
       : evaluateSignalLifecycle(signal,candles,cutoff);
     const isCurrent = isSignalCurrentLifecycleState(lifecycle.state);
-    const rejectedBeforeEntry = signal.entryTiming === 'next-open' &&
-      (lifecycle.state === 'blocked' || lifecycle.state === 'spent') &&
-      lifecycle.expectedNextOpenTime === signal.time;
+    const rejectedBeforeEntry = hasNoStudyEntry({ time:signal.time, lifecycleState:lifecycle.state,
+      expectedNextOpenTime:lifecycle.expectedNextOpenTime });
     const entry = lifecycle.state === 'waiting-next-open' || rejectedBeforeEntry ||
       signal.time > cutoff ? null : price(signal.entryPrice);
     const stop = price(signal.stopLoss), tp1 = price(signal.tp1), tp2 = validatedStudyTp2(signal) ?? null;
@@ -96,14 +95,17 @@ export function replayEvidenceBars(candles: readonly LiveCandle[], pinnedCutoff:
 export function replayEntrySeries(
   raw: readonly LiveCandle[], closed: readonly LiveCandle[], pinnedCutoff: number, preview: boolean,
 ): readonly LiveCandle[] {
+  const disputes = raw.filter(bar => bar.hasConflict && bar.closeTime <= pinnedCutoff);
+  // Disputes are lifecycle evidence only, not structure candles or a preview open.
+  const lifecycleBars = disputes.length ? [...closed, ...disputes].sort((a,b) => a.openTime - b.openTime) : closed;
   const viewLast = closed.at(-1);
-  if (!preview || !viewLast || viewLast.closeTime !== pinnedCutoff) return closed;
+  if (!preview || !viewLast || viewLast.closeTime !== pinnedCutoff) return lifecycleBars;
   const boundary = getCloseBoundaryTimeMs(viewLast.closeTime);
   const next = raw.find(bar => bar.openTime === boundary);
-  if (!next || next.hasGap || next.isPartial || !Number.isFinite(next.open) ||
-      raw.some(bar => bar.openTime === boundary && (bar.open !== next.open || bar.hasGap || bar.isPartial))) return closed;
+  if (!next || next.hasGap || next.hasConflict || next.isPartial || !Number.isFinite(next.open) ||
+      raw.some(bar => bar.openTime === boundary && (bar.open !== next.open || bar.hasGap || bar.hasConflict || bar.isPartial))) return lifecycleBars;
   const { open, openTime, closeTime } = next;
-  return [...closed, {open, openTime, closeTime, high:open, low:open, close:open,
+  return [...lifecycleBars, {open, openTime, closeTime, high:open, low:open, close:open,
     volume:0, trades:0, isClosed:false, isPartial:true}];
 }
 

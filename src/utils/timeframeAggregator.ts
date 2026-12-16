@@ -58,7 +58,7 @@ export function getCloseBoundaryTimeMs(closeTimeMs: number): number {
 
 /** A documented gap before a complete native bar is not a gap inside that bar. */
 export function isCompleteStudyEvidenceBar(bar: LiveCandle): boolean {
-  return bar.isClosed && !bar.isPartial && (!bar.hasGap || (bar.gapBeforeMs ?? 0) > 0);
+  return bar.isClosed && !bar.isPartial && !bar.hasConflict && (!bar.hasGap || (bar.gapBeforeMs ?? 0) > 0);
 }
 
 export function areContiguousStudyEvidenceBars(previous: LiveCandle, current: LiveCandle): boolean {
@@ -122,6 +122,8 @@ export function aggregateCandlesUtc(
   const disputed = new Set<number>();
   for (const c of sourceCandles) {
     const prior = deduped.get(c.openTime);
+    if (prior?.hasConflict) continue;
+    if (c.hasConflict) { deduped.set(c.openTime, c); continue; }
     if (prior && isCompleteStudyEvidenceBar(prior)) {
       if (!isCompleteStudyEvidenceBar(c)) continue;
       if (prior.closeTime !== c.closeTime || prior.open !== c.open || prior.high !== c.high ||
@@ -166,6 +168,7 @@ export function aggregateCandlesUtc(
     let hasInteriorGap = false;
     let anyOpenConstituent = false;
     let anyPartialConstituent = false;
+    let hasConflict = false;
     const sourceGapBeforeMs = first.hasGap ? first.gapBeforeMs ?? 0 : 0;
 
     for (let idx = 0; idx < items.length; idx += 1) {
@@ -180,7 +183,8 @@ export function aggregateCandlesUtc(
       if (c.isPartial) {
         anyPartialConstituent = true;
       }
-      if (disputed.has(c.openTime) || (c.hasGap && (idx !== 0 || sourceGapBeforeMs <= 0))) {
+      if (disputed.has(c.openTime) || c.hasConflict) hasConflict = true;
+      if (hasConflict || (c.hasGap && (idx !== 0 || sourceGapBeforeMs <= 0))) {
         hasInteriorGap = true;
       }
       const sourceBounds = getUtcBucketBounds(c.openTime, sourceTf);
@@ -225,6 +229,7 @@ export function aggregateCandlesUtc(
       timeBasis: 'calendar-resampled',
       firstKnownTime: closed ? bucket.endExclusive : undefined,
       isPartial,
+      ...(hasConflict ? { hasConflict: true } : {}),
       hasGap,
       gapBeforeMs: gapBeforeMs > 0 ? gapBeforeMs : undefined,
     });
@@ -277,6 +282,7 @@ export function detectSeriesDiscontinuities(
     closedBarCount: sorted.filter((c) => c.isClosed).length,
     gapCount: discontinuities.length,
     incompleteBarCount,
+    conflictBarCount: sorted.filter(bar => bar.hasConflict).length,
     discontinuities,
   };
 }
@@ -335,7 +341,18 @@ export function mergeCandlesByOpenTime(
   const map = new Map<number, LiveCandle>();
   const upsert = (c: LiveCandle) => {
     const isClosed = c.isClosed && !c.isPartial && isCandleClosedAt(c.closeTime, nowMs);
-    if (!isClosed && map.get(c.openTime)?.isClosed) return;
+    const previous = map.get(c.openTime);
+    const prices = (bar: LiveCandle) => [bar.closeTime, bar.open, bar.high, bar.low, bar.close].join(':');
+    if (previous?.hasConflict || c.hasConflict ||
+        (previous?.isClosed && isClosed && prices(previous) !== prices(c))) {
+      // Quarantine until the series is rebuilt from independently reconciled evidence.
+      // Placeholder prices cannot confirm structure or a fill.
+      const placeholder = !previous || prices(c) < prices(previous) ? c : previous;
+      map.set(c.openTime, { ...placeholder, closeTime: Math.max(c.closeTime, previous?.closeTime ?? c.closeTime),
+        hasConflict: true, isClosed: false, isPartial: true, hasGap: true, gapBeforeMs: undefined, firstKnownTime: undefined });
+      return;
+    }
+    if (!isClosed && previous?.isClosed) return;
     map.set(c.openTime, {
       ...c,
       isClosed,

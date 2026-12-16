@@ -77,6 +77,8 @@ export interface LiveCandle {
   timeBasis?: TimeBasis;
   firstKnownTime?: number;
   isPartial?: boolean;
+  /** Conflicting closed prices at this timestamp; never use as study evidence. */
+  hasConflict?: boolean;
   hasGap?: boolean;
   gapBeforeMs?: number;
 }
@@ -100,6 +102,7 @@ export interface SeriesContinuityReport {
   closedBarCount: number;
   gapCount: number;
   incompleteBarCount: number;
+  conflictBarCount?: number;
   discontinuities: SeriesDiscontinuity[];
 }
 
