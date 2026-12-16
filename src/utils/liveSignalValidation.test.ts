@@ -1216,6 +1216,7 @@ test('evaluateModel6Context ignores local zones, studyPlanContext tracks cutoff 
   assert.equal(manual5m.find(row=>row.tf==='15m')?.status,'Unavailable');
   const atConfirm = studyPlanContext(plan, { '5m': m5Struct }, { cutoff: triggerTime + 25_000 });
   assert.equal(atConfirm.confirmations.find((c) => c.tf === '5m')?.status, 'A–E handoff');
+  assert.equal(atConfirm.confirmations.find((c) => c.tf === '5m')?.event?.kind, 'HANDOFF');
   assert.equal(atConfirm.confirmations.find((c) => c.tf === '15m')?.status, 'not loaded');
   const afterOpposing = studyPlanContext(plan, { '5m': m5Struct }, {
     cutoff: triggerTime + 50_000,

@@ -1,4 +1,4 @@
-import { manualStudyCandidates, manualStudyStructureLinks } from '../utils/manualStudyDisplay';
+import { manualStudyCandidates, manualStudyEvidenceStatus, manualStudyStructureLinks, replayEntrySeries, replayEvidenceBars, replayViewBarIndex } from '../utils/manualStudyDisplay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
@@ -57,7 +57,6 @@ import {
   evaluateSbtStudySignals,
   isSignalCurrentLifecycleState,
   resolveSignalApprovalStatus,
-  sliceCandlesForReplay,
   parentRegimeStart,
   selectFreshStudyPlan,
   selectContextAreas,
@@ -460,6 +459,7 @@ export function LiveMarkingPanel({
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replayNextOpenPreview, setReplayNextOpenPreview] = useState(false);
   const replayCutoffMs = panel.replay.cutoff;
+  const [followH1Parent, setFollowH1Parent] = useState(false);
   const setReplayCutoffMs = (cutoff:number) => panel.setReplay({cutoff});
   useEffect(()=>{
     savePanelPreference(panel.index,'displayMode',displayMode);
@@ -941,12 +941,13 @@ export function LiveMarkingPanel({
   const stepReplayBars = useCallback(
     (delta: number) => {
       if (closedPrimaryCandles.length === 0) return;
-      let currIdx = closedPrimaryCandles.findIndex((c) => c.closeTime >= replayCutoffMs);
-      if (currIdx === -1) currIdx = closedPrimaryCandles.length - 1;
-      const nextIdx = Math.max(
-        0,
-        Math.min(closedPrimaryCandles.length - 1, currIdx + delta),
-      );
+      const nextIdx = replayViewBarIndex(closedPrimaryCandles, replayCutoffMs, delta);
+      // A switched view with no later candle must not move the shared cursor backward.
+      if (delta > 0 && closedPrimaryCandles[nextIdx].closeTime <= replayCutoffMs) {
+        setReplayPlaying(false);
+        return;
+      }
+      if (delta < 0 && closedPrimaryCandles[nextIdx].closeTime > replayCutoffMs) return;
       setToasts([]);
       setReplayCutoffMs(closedPrimaryCandles[nextIdx].closeTime);
       if (nextIdx >= closedPrimaryCandles.length - 1) {
@@ -964,8 +965,6 @@ export function LiveMarkingPanel({
     return () => window.clearInterval(timer);
   }, [replayActive, replayPlaying, stepReplayBars]);
 
-  const replayEffectiveCutoff = replayActive && replayNextOpenPreview ? replayCutoffMs + 1 : replayCutoffMs;
-
   // Effective candles (sliced without lookahead when Replay Mode is active!)
   const effectiveCandlesByTf = useMemo(() => {
     const map: Partial<Record<LiveTimeframe, LiveCandle[]>> = {};
@@ -976,16 +975,19 @@ export function LiveMarkingPanel({
       const raw = candlesBySeriesKey[key];
       if (!raw || raw.length === 0) continue;
       map[tf] = replayActive
-        ? sliceCandlesForReplay(raw, replayEffectiveCutoff, replayNextOpenPreview && tf === selectedTimeframe)
+        ? replayEvidenceBars(raw, replayCutoffMs)
         : raw;
     }
     return map;
-  }, [candlesBySeriesKey, currentCapabilities, replayActive, replayEffectiveCutoff, replayNextOpenPreview, selectedCoin, selectedTimeframe]);
+  }, [candlesBySeriesKey, currentCapabilities, replayActive, replayCutoffMs, selectedCoin]);
 
-  const rawPrimarySeries = effectiveCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
+  const primaryEvidenceSeries = effectiveCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
+  const rawPrimarySeries = useMemo(() => replayActive
+    ? replayEntrySeries(rawPrimaryCandles, primaryEvidenceSeries, replayCutoffMs, replayNextOpenPreview)
+    : primaryEvidenceSeries, [rawPrimaryCandles, primaryEvidenceSeries, replayActive, replayCutoffMs, replayNextOpenPreview]);
   const effectivePrimaryCandles = useMemo(
-    () => rawPrimarySeries.filter((candle) => candle.isClosed && !candle.isPartial),
-    [rawPrimarySeries],
+    () => primaryEvidenceSeries.filter((candle) => candle.isClosed && !candle.isPartial),
+    [primaryEvidenceSeries],
   );
 
   const continuityByTf = useMemo(() => {
@@ -1062,14 +1064,21 @@ export function LiveMarkingPanel({
     return out;
   }, [effectiveCandlesByTf, newsWindowsUtc, structuresByTf, studySettings, selectedCoin]);
 
-  const primarySignals = signalsByTf[selectedTimeframe] ?? EMPTY_SIGNALS;
+  const primarySignals = useMemo(() => replayActive && rawPrimarySeries !== primaryEvidenceSeries
+    ? evaluateSbtStudySignals({primaryTf:selectedTimeframe, instrument:selectedCoin, candles:rawPrimarySeries,
+        structuresByTf, settings:studySettings, newsWindowsUtc})
+    : signalsByTf[selectedTimeframe] ?? EMPTY_SIGNALS,
+    [replayActive, rawPrimarySeries, primaryEvidenceSeries, selectedTimeframe, selectedCoin,
+      structuresByTf, studySettings, newsWindowsUtc, signalsByTf]);
 
   const lastEffectiveCandle = effectivePrimaryCandles.at(-1);
   const previewOrFormingBar = rawPrimarySeries.at(-1);
   const hasContiguousOpenBar = Boolean(
     previewOrFormingBar && !previewOrFormingBar.isClosed && !previewOrFormingBar.hasGap,
   );
-  const effectiveCutoff = lastEffectiveCandle
+  // Candle closeTime is inclusive, but confirmations are timestamped on the next millisecond.
+  // Never substitute the receiving view's earlier last close for the shared replay instant.
+  const effectiveCutoff = replayActive ? getCloseBoundaryTimeMs(replayCutoffMs) : lastEffectiveCandle
     ? hasContiguousOpenBar
       ? previewOrFormingBar!.openTime
       : getCloseBoundaryTimeMs(lastEffectiveCandle.closeTime)
@@ -1118,15 +1127,19 @@ export function LiveMarkingPanel({
     ? manualCandidates.find(candidate=>candidate.signal.id === manualChoice.id) : null)
     ?? manualCandidates.find(candidate=>candidate.isCurrent && candidate.rows[2].ratio != null)
     ?? manualCandidates.find(candidate=>candidate.isCurrent) ?? null;
-  const latestManualCandidate = manualCandidates[0]?.signal;
-  const latestGapReason = latestManualCandidate?.expectedNextOpenTime != null
-    ? latestManualCandidate.lifecycleReason : null;
+  const studyStatus = useMemo(() => manualStudyEvidenceStatus({
+    loading:loadingSeries, dataAvailable:rawPrimaryCandles.length > 0, dataError:seriesError,
+    replay:replayActive, closed:effectivePrimaryCandles, continuity:continuityByTf[selectedTimeframe],
+    structure:primaryStructure,
+    candidates:manualStudyCandidates(primarySignals,rawPrimarySeries,selectedTimeframe,effectiveCutoff,true),
+  }),[loadingSeries,rawPrimaryCandles,seriesError,replayActive,effectivePrimaryCandles,continuityByTf,selectedTimeframe,
+    primaryStructure,primarySignals,rawPrimarySeries,effectiveCutoff]);
   const manualDirection = manualReview ? (manualReview.signal.direction === 'long' ? 'bullish' : 'bearish')
     : primaryStructure?.parentDirection;
   const linkedStructures = useMemo(() => {
-    if (!manualDetails && !overlays.showCrossTfOverlays) return structuresByTf;
+    if (replayActive || (!manualDetails && !overlays.showCrossTfOverlays && !followH1Parent)) return structuresByTf;
     const out = {...structuresByTf};
-    const relevant = manualDetails ? LIVE_TIMEFRAMES : overlays.crossTfSources;
+    const relevant = manualDetails ? LIVE_TIMEFRAMES : [...overlays.crossTfSources, ...(followH1Parent ? ['1h' as const] : [])];
     for (const tf of relevant) {
       if (tf === selectedTimeframe || (out[tf]?.lastClosedTime ?? 0) <= effectiveCutoff) continue;
       const prefix = effectiveCandlesByTf[tf]?.filter(c=>c.isClosed && !c.isPartial && c.closeTime <= effectiveCutoff) ?? [];
@@ -1136,17 +1149,49 @@ export function LiveMarkingPanel({
       else delete out[tf];
     }
     return out;
-  }, [manualDetails,overlays.showCrossTfOverlays,overlays.crossTfSources,structuresByTf,selectedTimeframe,
+  }, [replayActive,followH1Parent,manualDetails,overlays.showCrossTfOverlays,overlays.crossTfSources,structuresByTf,selectedTimeframe,
     effectiveCutoff,effectiveCandlesByTf,studySettings,studyState.rules,selectedCoin,currentCapabilities]);
-  const crossTfOverlays = useMemo(() => overlays.showCrossTfOverlays
-    ? buildCrossTfOverlays(selectedTimeframe,linkedStructures,overlays.crossTfSources,overlays.showHistoricalBoxes)
-    : [], [overlays.showCrossTfOverlays,overlays.crossTfSources,overlays.showHistoricalBoxes,selectedTimeframe,linkedStructures]);
   const manualLinks = useMemo(() => manualDetails ? manualStudyStructureLinks(selectedTimeframe,linkedStructures,
     currentCapabilities,effectiveCutoff,manualDirection) : [],
     [manualDetails,selectedTimeframe,linkedStructures,currentCapabilities,effectiveCutoff,manualDirection]);
-  const manualConfirmation = manualDetails && manualReview?.isCurrent && manualReview.signal.timeframe === '1h'
-    ? studyPlanContext(manualReview.signal,linkedStructures,{cutoff:effectiveCutoff,capabilities:currentCapabilities})
+  const closedReplayReference = useMemo(() => {
+    if (!replayActive || !manualDetails) return undefined;
+    const candidates = manualStudyCandidates(signalsByTf[selectedTimeframe] ?? EMPTY_SIGNALS,
+      primaryEvidenceSeries,selectedTimeframe,effectiveCutoff).filter(candidate => candidate.isCurrent);
+    return (manualChoice?.scope === viewportSeries ? candidates.find(candidate=>candidate.signal.id === manualChoice.id) : undefined)
+      ?? candidates.find(candidate=>candidate.rows[2].ratio != null) ?? candidates[0];
+  },[replayActive,manualDetails,signalsByTf,selectedTimeframe,primaryEvidenceSeries,effectiveCutoff,manualChoice,viewportSeries]);
+  // The preview may amend Entry/R, never the setup used to compare closed lower-timeframe evidence.
+  const contextReference = replayActive ? closedReplayReference : manualReview;
+  const manualConfirmation = manualDetails && contextReference?.isCurrent
+    ? studyPlanContext(contextReference.signal,linkedStructures,{cutoff:effectiveCutoff,capabilities:currentCapabilities})
     : undefined;
+  const m5Confirmation = manualConfirmation?.confirmations.find(c => c.tf === '5m');
+  const pinnedParent = followH1Parent && LIVE_TIMEFRAMES.indexOf(selectedTimeframe) < LIVE_TIMEFRAMES.indexOf('1h')
+    ? manualStudyStructureLinks(selectedTimeframe, linkedStructures, currentCapabilities, effectiveCutoff, manualDirection)
+        .find(link => link.tf === '1h')
+    : undefined;
+  const h1 = pinnedParent ? linkedStructures['1h'] : undefined;
+  const h1ParentAreas = h1 ? selectContextAreas({...h1, boxes:h1.boxes.filter(box => box.scope === 'parent')},
+    effectiveCandlesByTf['1h'] ?? [], effectiveCutoff) : [];
+  const crossTfOverlays = useMemo(() => (overlays.showCrossTfOverlays
+    ? buildCrossTfOverlays(selectedTimeframe,linkedStructures,overlays.crossTfSources,overlays.showHistoricalBoxes)
+    : []),[overlays.showCrossTfOverlays,overlays.crossTfSources,overlays.showHistoricalBoxes,selectedTimeframe,linkedStructures]);
+  const pinnedH1Overlays = h1 && pinnedParent
+    ? buildCrossTfOverlays(selectedTimeframe, {'1h':{...h1, points:pinnedParent.points, boxes:h1ParentAreas, events:[]}}, ['1h'])
+    : [];
+  const chartImports = pinnedH1Overlays.length
+    ? [...new Map([...crossTfOverlays, ...pinnedH1Overlays].map(item => [item.id, item])).values()]
+    : crossTfOverlays;
+  // Follow H1 opts into only these existing source marks. Type/source layer settings still apply.
+  const chartOverlays = pinnedH1Overlays.length
+    ? {...overlays, showCrossTfOverlays:true, crossTfSources:[...new Set([
+      ...(overlays.showCrossTfOverlays ? overlays.crossTfSources : []), '1h' as const,
+    ])]}
+    : overlays;
+  const h4 = manualDetails ? linkedStructures['4h'] : undefined;
+  const h4ParentAreas = h4 ? selectContextAreas({...h4, boxes:h4.boxes.filter(box => box.scope === 'parent')},
+    effectiveCandlesByTf['4h'] ?? [], effectiveCutoff) : [];
   const reportChartViewport = useCallback((viewport: OverlayViewport | null) => {
     setChartViewport({series:viewportSeries,viewport});
   }, [viewportSeries]);
@@ -1159,7 +1204,7 @@ export function LiveMarkingPanel({
         appearance,
         timeframe: selectedTimeframe,
         structure: primaryStructure,
-        cutoff: lastEffectiveCandle ? lastEffectiveCandle.closeTime + 1 : effectiveCutoff,
+        cutoff: effectiveCutoff,
         lastCandleCloseTime: lastEffectiveCandle?.closeTime ?? 0,
         freshPlan: freshPlan ?? (manualReview?.isCurrent ? manualReview.signal : null),
         viewport,
@@ -1168,8 +1213,9 @@ export function LiveMarkingPanel({
   );
 
   const resolvedSelectedMark = useMemo(
-    () => resolveSelectedMarkFromSourcesAtCutoff(selectedMark, structuresByTf, signalsByTf, freshPlan ?? null),
-    [freshPlan, selectedMark, signalsByTf, structuresByTf],
+    () => resolveSelectedMarkFromSourcesAtCutoff(selectedMark, linkedStructures,
+      {...signalsByTf, [selectedTimeframe]:primarySignals}, freshPlan ?? null),
+    [freshPlan, selectedMark, selectedTimeframe, primarySignals, signalsByTf, linkedStructures],
   );
   useEffect(() => {
     if (primaryStructure && selectedMark && !resolvedSelectedMark) {
@@ -1324,8 +1370,7 @@ export function LiveMarkingPanel({
 
   const replayBarIndex = useMemo(() => {
     if (closedPrimaryCandles.length === 0) return 0;
-    const idx = closedPrimaryCandles.findIndex((c) => c.closeTime >= replayCutoffMs);
-    return idx === -1 ? closedPrimaryCandles.length - 1 : idx;
+    return Math.max(0, replayViewBarIndex(closedPrimaryCandles, replayCutoffMs));
   }, [closedPrimaryCandles, replayCutoffMs]);
 
   const toggleCrossTfSource = (tf: LiveTimeframe) => {
@@ -1549,7 +1594,7 @@ export function LiveMarkingPanel({
                 </span>
               )}
               {visibleContextScenario ? 'Zone scenario only · no entry' :
-                !manualReview && overlays.showSignals ? 'No current setup at or above 0.5R' : null}
+                !manualReview && overlays.showSignals ? studyStatus.label : null}
             </>
           ) : overlays.step2CheckMode && overlays.showSignals ? (
             <span>
@@ -1581,7 +1626,24 @@ export function LiveMarkingPanel({
             </select>}
             <button type="button" className="rounded border border-ivory-line bg-surface px-2 py-0.5"
               aria-expanded={manualDetails} onClick={() => setManualDetails(value=>!value)}>Evidence & timeframe links</button>
+            <label className="inline-flex items-center gap-1">
+              <input type="checkbox" data-testid="ms-follow-h1-parent" checked={followH1Parent}
+                onChange={event => setFollowH1Parent(event.target.checked)} />
+              Follow H1 parent · context only
+            </label>
           </div>
+          {pinnedParent && <div data-testid="ms-pinned-h1-parent">
+            <strong>H1 parent · {pinnedParent.status}</strong> · Not a {selectedTimeframe} entry
+            {pinnedParent.points.map(point => <span key={point.id} data-source-record={point.id}
+              title={`H1 source ${utcCutoff(point.extremeTime)} · confirmed ${utcCutoff(point.confirmTime)}`}>
+              {' · P'}{point.pointKey} {point.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
+            </span>)}
+            {h1ParentAreas.map(zone => <span key={zone.id} data-source-record={zone.id}
+              title={`H1 source ${utcCutoff(zone.sourceCandleTime)} · revealed ${utcCutoff(zone.revealTime)}`}>
+              {' · '}{zone.kind} {zone.bottom.toLocaleString()}–{zone.top.toLocaleString()} ({zone.status})
+            </span>)}
+            {pinnedParent.lastClosed != null && <> · H1 last close {utcCutoff(pinnedParent.lastClosed)}</>}
+          </div>}
           {manualReview ? <div data-testid="ms-manual-study-levels" className="flex flex-wrap gap-x-3 gap-y-0.5 py-0.5">
             <strong>{manualReview.signal.model} {manualReview.signal.direction.toUpperCase()} · {manualReview.isCurrent
               ? manualReview.signal.lifecycleState === 'waiting-next-open' ? 'Waiting next open' : 'Watch · no order'
@@ -1590,15 +1652,29 @@ export function LiveMarkingPanel({
               {row.label} <b>{row.price == null ? row.note : row.price.toLocaleString(undefined,{maximumSignificantDigits:9})}</b>
               {row.ratio == null ? '' : ' · '+row.ratio.toFixed(2)+'R'}
             </span>)}
-          </div> : <div data-testid="ms-manual-study-empty">
-            {seriesError ?? latestGapReason ?? (effectivePrimaryCandles.length ? 'No current model trigger at this cutoff' : 'Waiting for closed candle data')}. Zone scenarios are study only.
+          </div> : <div data-testid="ms-manual-study-empty" data-study-status={studyStatus.code}>
+            {studyStatus.label}. Zone scenarios are study only.
           </div>}
           {manualDetails && <div className="max-h-40 space-y-0.5 overflow-auto break-words py-1" data-testid="ms-manual-study-evidence">
             <div>Closed structure cutoff: {utcCutoff(effectiveCutoff)}. Alignment is context, not entry confirmation.</div>
             {manualReview && <div>{manualReview.signal.rule.lecture} · Source {utcCutoff(manualReview.signal.triggerCandleTime)}
               {' · Confirmation '}{utcCutoff(manualReview.signal.triggerConfirmedAt)}
               {' · '}{manualReview.signal.lifecycleReason}</div>}
-            {manualReview?.signal.timeframe === '1h' && manualConfirmation?.confirmations.map(c => <div key={c.tf}>H1 confirmation study · {c.tf} · {c.status}</div>)}
+            <div data-testid="ms-setup-evidence-checklist" data-study-status={studyStatus.code}
+              data-context-source={contextReference?.signal.id}
+              className="rounded border border-ivory-line px-2 py-1">
+              <strong>Evidence checklist · {studyStatus.label}</strong>
+              <div>{selectedTimeframe} last closed: {utcCutoff(lastEffectiveCandle?.closeTime)} · {rawPrimarySeries !== primaryEvidenceSeries ? 'Next open preview: entry only' : 'Structure confirmed from closed candles only'}</div>
+              <div>H4 parent areas (context only): {h4ParentAreas.length ? h4ParentAreas.map(z => <span key={z.id} data-source-record={z.id}
+                title={`H4 source ${utcCutoff(z.sourceCandleTime)} · revealed ${utcCutoff(z.revealTime)}`}>
+                {' '}{z.kind} {z.bottom.toLocaleString()}–{z.top.toLocaleString()} ({z.status}){' '}
+              </span>) : h4 ? 'No current parent area' : 'Not loaded at cutoff'}</div>
+              <div>5m confirmation evidence: {m5Confirmation?.status ?? 'No current setup to compare'}
+                {m5Confirmation?.event && <span data-source-record={m5Confirmation.event.id}>
+                  {' · Source '}{utcCutoff(m5Confirmation.event.evidence[0]?.openTime ?? m5Confirmation.event.time)}
+                  {' · Confirmed '}{utcCutoff(m5Confirmation.event.confirmationTime ?? m5Confirmation.event.time)}
+                </span>}. Context does not qualify an entry. M6 is context only.</div>
+            </div>
             {manualLinks.map(link => <div key={link.tf}>{link.role} {link.tf} · {link.status}
               {link.points.map(p=><span key={p.id} data-source-record={p.id} title={`Source ${utcCutoff(p.extremeTime)} · confirmed ${utcCutoff(p.confirmTime)}`}>
                 {' · P'}{p.pointKey} {p.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
@@ -2056,8 +2132,8 @@ export function LiveMarkingPanel({
               <span className="rounded bg-amber px-2 py-0.5 font-mono text-[11px] font-bold text-accent-fg">
                 REPLAY · ZERO LOOKAHEAD
               </span>
-              <span className="font-mono text-[11px] font-semibold text-ink tabular-nums">
-                Cutoff: {replayCutoffMs ? new Date(replayCutoffMs).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '—'}
+              <span data-testid="ms-replay-evidence-clock" className="font-mono text-[11px] font-semibold text-ink tabular-nums">
+                Pinned evidence UTC: {utcCutoff(replayCutoffMs)} · View last closed UTC: {utcCutoff(lastEffectiveCandle?.closeTime)}
               </span>
               <span className="font-mono text-[11px] text-ink-muted tabular-nums">
                 ({effectivePrimaryCandles.length} / {closedPrimaryCandles.length} closed bars)
@@ -2393,9 +2469,9 @@ export function LiveMarkingPanel({
         capability={activeCapability}
         candles={effectivePrimaryCandles}
         structure={primaryStructure}
-        crossTfOverlays={crossTfOverlays}
+        crossTfOverlays={chartImports}
         signals={chartStudySignals}
-        overlays={overlays}
+        overlays={chartOverlays}
         loading={loadingSeries}
         loadingOlder={loadingOlder}
         hasMoreHistory={hasMoreHistory}

@@ -641,7 +641,7 @@ export function studyPlanContext(
         )?.direction ?? 'pending'
     );
   };
-  const matching = (tf: '5m' | '15m') => {
+  const matching = (tf: '5m' | '15m'): string | TimeframeStructureResult['events'][number] => {
     if (capabilities?.[tf]?.mode === 'unavailable') return 'unavailable';
     const structure = structures[tf];
     if (!structure || structure.closedCandleCount === 0) return 'not loaded';
@@ -668,11 +668,15 @@ export function studyPlanContext(
         (event.confirmationTime ?? event.time) <= cutoff,
     );
     if (invalidatedByOpposingMss) return 'opposing MSS invalidated confirmation';
-    return aligned.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS';
+    return aligned;
   };
   return {
     biases: (['1w', '1d', '4h', '1h'] as const).map((tf) => ({ tf, direction: bias(tf) })),
-    confirmations: (['5m', '15m'] as const).map((tf) => ({ tf, status: matching(tf) })),
+    confirmations: (['5m', '15m'] as const).map(tf => {
+      const match = matching(tf);
+      return typeof match === 'string' ? {tf, status:match, event:undefined}
+        : {tf, status:match.kind === 'HANDOFF' ? 'A–E handoff' : 'MSS', event:match};
+    }),
   };
 }
 

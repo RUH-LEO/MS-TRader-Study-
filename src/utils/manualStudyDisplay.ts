@@ -1,5 +1,6 @@
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import type { LiveCandle, LiveTimeframe, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
+import type { LiveCandle, LiveTimeframe, SeriesContinuityReport, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
+import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
 import { assessStudyPlan, evaluateSignalLifecycle, isSignalCurrentLifecycleState, validatedStudyTp2 } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
@@ -17,7 +18,7 @@ export function passesManualStudyFloor(signal: StudyTradeSignal): boolean {
 }
 
 export function manualStudyCandidates(
-  signals: readonly StudyTradeSignal[], candles: readonly LiveCandle[], timeframe: LiveTimeframe, cutoff: number,
+  signals: readonly StudyTradeSignal[], candles: readonly LiveCandle[], timeframe: LiveTimeframe, cutoff: number, includeBelowFloor = false,
 ) {
   const candidates = signals.filter(signal => {
     const knownAt = signal.triggerConfirmedAt ?? signal.time;
@@ -48,7 +49,7 @@ export function manualStudyCandidates(
       resolvedAt:lifecycle.resolvedAt,resolvedCandleTime:lifecycle.resolvedCandleTime,expectedNextOpenTime:lifecycle.expectedNextOpenTime,ambiguousOrderReason:lifecycle.ambiguousOrderReason};
     return {signal:observed,isCurrent,rows,geometry};
   });
-  return candidates.filter(candidate => passesManualStudyFloor(candidate.signal)).sort((a,b) => Number(b.isCurrent)-Number(a.isCurrent) ||
+  return candidates.filter(candidate => includeBelowFloor || passesManualStudyFloor(candidate.signal)).sort((a,b) => Number(b.isCurrent)-Number(a.isCurrent) ||
     (b.signal.triggerConfirmedAt ?? b.signal.time) - (a.signal.triggerConfirmedAt ?? a.signal.time));
 }
 
@@ -81,4 +82,63 @@ export function manualStudyStructureLinks(
       structure.parentDirection === direction ? 'Aligned structure' : 'Conflicting structure';
     return {tf,role,status,points:capabilities[tf]?.mode === 'unavailable' ? [] : active,lastClosed:closedKnown ? structure.lastClosedTime : null};
   });
+}
+
+/** Replay cursor is the shared evidence instant; the last completed candle depends on the view. */
+export function replayEvidenceBars(candles: readonly LiveCandle[], pinnedCutoff: number): LiveCandle[] {
+  return candles.filter(bar => bar.closeTime <= pinnedCutoff && isCompleteStudyEvidenceBar(bar));
+}
+
+/** The next-open preview is an entry input only, available at a real contiguous close boundary. */
+export function replayEntrySeries(
+  raw: readonly LiveCandle[], closed: readonly LiveCandle[], pinnedCutoff: number, preview: boolean,
+): readonly LiveCandle[] {
+  const viewLast = closed.at(-1);
+  if (!preview || !viewLast || viewLast.closeTime !== pinnedCutoff) return closed;
+  const boundary = getCloseBoundaryTimeMs(viewLast.closeTime);
+  const next = raw.find(bar => bar.openTime === boundary);
+  if (!next || next.hasGap || next.isPartial || !Number.isFinite(next.open) ||
+      raw.some(bar => bar.openTime === boundary && (bar.open !== next.open || bar.hasGap || bar.isPartial))) return closed;
+  const { open, openTime, closeTime } = next;
+  return [...closed, {open, openTime, closeTime, high:open, low:open, close:open,
+    volume:0, trades:0, isClosed:false, isPartial:true}];
+}
+
+export function replayViewBarIndex(candles: readonly LiveCandle[], pinnedCutoff: number, delta = 0): number {
+  const firstLater = candles.findIndex(bar => bar.closeTime > pinnedCutoff);
+  const lastAtCutoff = (firstLater < 0 ? candles.length : firstLater) - 1;
+  const exact = lastAtCutoff >= 0 && candles[lastAtCutoff].closeTime === pinnedCutoff;
+  const next = lastAtCutoff + (delta < 0 && !exact ? delta + 1 : delta);
+  return Math.min(candles.length - 1, Math.max(delta === 0 ? -1 : 0, next));
+}
+
+export function manualStudyEvidenceStatus(input: {
+  loading: boolean; dataAvailable: boolean; dataError?: string | null; replay: boolean;
+  closed: readonly LiveCandle[]; continuity?: SeriesContinuityReport | null;
+  structure?: TimeframeStructureResult | null; candidates: ReturnType<typeof manualStudyCandidates>;
+}) {
+  const {loading, dataAvailable, dataError, replay, closed, continuity, structure, candidates} = input;
+  const last = closed.at(-1);
+  const lifecycleGap = candidates.find(({ signal }) => signal.lifecycleState === 'blocked' &&
+    signal.expectedNextOpenTime != null && /gap|missing|partial/i.test(signal.lifecycleReason ?? ''));
+  const current = candidates.filter(candidate => candidate.isCurrent);
+  const visible = current.filter(candidate => passesManualStudyFloor(candidate.signal));
+  if (dataError) return { code:'no-data', label:dataError };
+  if (loading && !last) return { code:'not-loaded', label:'Candle data not loaded yet' };
+  if (!last) return dataAvailable && replay
+    ? { code:'cutoff', label:'No closed candle available at this replay cutoff' }
+    : { code:'no-data', label:'No closed candle data available' };
+  if (visible.some(({signal}) => signal.lifecycleState === 'waiting-next-open'))
+    return { code:'next-open', label:'Waiting for the contiguous next open' };
+  if (visible.some(({rows}) => rows[0].price != null && rows[1].price != null && rows[2].price != null))
+    return { code:'watch', label:'Study Watch · no order' };
+  if (visible.length) return { code:'waiting-confirmation', label:'Waiting for confirmation or study anchors' };
+  if (current.some(({rows}) => rows[2].ratio != null && rows[2].ratio < MS_STUDY_MIN_TP1_R - 1e-10))
+    return { code:'below-floor', label:'Current setup hidden by the 0.5R TP1 display floor' };
+  if (lifecycleGap || continuity?.discontinuities.some(gap => gap.nextOpenTime === last.openTime) ||
+      closed.at(-1)?.hasGap)
+    return { code:'gap', label:lifecycleGap?.signal.lifecycleReason ?? 'Candle gap near the cutoff; check continuity' };
+  if (structure?.points.some(point => point.status === 'developing'))
+    return { code:'waiting-confirmation', label:'Waiting for closed structure confirmation' };
+  return { code:'no-trigger', label:'No current model trigger at this cutoff' };
 }
