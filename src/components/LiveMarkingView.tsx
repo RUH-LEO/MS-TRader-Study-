@@ -1477,7 +1477,12 @@ export function LiveMarkingPanel({
     <div ref={panelRef} className={`desk-chart-panel ${maximized?'is-maximized':''} ${fullscreen?'is-fullscreen':''} view-${effectiveCompact}`}>
       <nav className="desk-bar pane-bar" aria-label="Chart display controls">
         {effectiveCompact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
-        {effectiveCompact!=='full' && <span className="quote-readout">{(replayActive ? effectivePrimaryCandles.at(-1)?.close : latestCandle?.close)?.toLocaleString() ?? '—'} · {replayActive ? 'Closed' : 'Live price'}{replayActive?' · Replay':''}</span>}
+        {effectiveCompact!=='full' && <span className="quote-readout" data-testid="ms-compact-evidence-clock">
+          {effectiveCompact === 'chart' && <>{selectedCoin} {selectedTimeframe} · </>}
+          {!replayActive && liveStreamHealthy && allMids[selectedCoin] != null
+            ? `Mid ${allMids[selectedCoin].toLocaleString()} · ` : ''}
+          {replayActive ? 'Replay · ' : ''}Last closed {lastEffectiveCandle?.close.toLocaleString() ?? '—'} · {utcCutoff(viewLastClosedBoundary)}
+        </span>}
         {effectiveCompact!=='chart' && <>
           <button onClick={()=>setMaximized(!maximized)} aria-pressed={maximized} title="Maximize chart (M)">{maximized?'Normal':'Maximize'}</button>
           <button onClick={()=>void toggleFullscreen()} title="Fullscreen (F)">{fullscreen?'Exit fullscreen':'Fullscreen'}</button>

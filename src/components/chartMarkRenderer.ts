@@ -16,6 +16,7 @@ import { fibConfluence, fibLevels } from '../utils/autoFibs';
 import { autoFibIntersectsViewport, selectNativeAutoFib } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
+import { placePriceRail } from './priceRail';
 
 interface Rect {
   x1: number;
@@ -336,16 +337,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     y1: priceToY(c.high) - 3,
     y2: priceToY(c.low) + 3,
   }));
-  function paintLabel(l: Label, showCaption: boolean): boolean {
+  function paintLabel(l: Label, showCaption: boolean, railTop?: number): boolean {
     const st = appearance.layers[l.layer],
       textSize = clamp(st.textSize + s.fontOffset, 8, 24);
     ctx.save();
     ctx.font = `600 ${textSize}px ui-monospace, monospace`;
-    const w = Math.min(width - 4, Math.max(18, ctx.measureText(l.text).width + 8)),
+    const w = Math.min(Math.max(1, width - (railTop === undefined ? 4 : 26)), Math.max(18, ctx.measureText(l.text).width + 8)),
       h = textSize + 6;
     const reserve = l.id === 'scenario-caption' ? 4 : Math.min(100, Math.max(0, width * 0.16)),
       anchor = l.edge ? width - 2 - w : clamp(l.x - w / 2, 2, Math.max(2, width - reserve - w));
-    let rect: Rect | undefined;
+    let rect: Rect | undefined = railTop === undefined ? undefined :
+      { x1: width - 24 - w, x2: width - 24, y1: railTop, y2: railTop + h };
     const shifts = l.edge
       ? [0]
       : l.id === 'scenario-caption'
@@ -368,7 +370,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         }
       }
     }
-    const selected = s.selectedId === l.id;
+    const selected = s.selectedId === l.id || s.selectedId === l.target?.item.id;
     const ink = l.color ?? st.color;
     ctx.fillStyle = ink;
     ctx.beginPath();
@@ -389,7 +391,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       return false;
     }
     occupied.push(rect);
-    line(
+    if (railTop !== undefined) {
+      const mid = rect.y1 + h / 2;
+      line(l.x - 1, l.y, width - 7, l.y, ink, 1, 'solid');
+      line(width - 7, l.y, width - 22, mid, ink, 1, 'solid');
+      line(width - 22, mid, rect.x2, mid, ink, 1, 'solid');
+    } else line(
       l.x,
       l.y,
       clamp(l.x, rect.x1, rect.x2),
@@ -519,7 +526,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       addLabel({
         id: b.id,
         layer: key,
-        text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}`,
+        text: `${b.scope === 'local' ? 'Local ' : ''}${b.kind === 'BRK' ? 'Breaker' : 'QML'} ${displayPointLabels([b.sourcePointLabel])} · ${b.status}${star}${b.oversizedOverrideApplied ? ' · research bounds' : ''}`,
         x: Math.min(width, x1 + 2),
         y: y1,
         status: b.status,
@@ -814,7 +821,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         layer: key,
         text: e.kind === 'CHoCH' && e.assumption
           ? `${displayPointLabels([e.label])} (${e.assumption})`
-          : displayPointLabels([e.label]),
+          : !check && (e.kind === 'FAILED_MSS' || e.kind === 'HANDOFF' || (e.kind === 'BOS' && e.scope === 'local'))
+            ? `${displayPointLabels([e.label])} · ${e.scope === 'parent' ? 'P' : 'L'}${e.sequenceId == null ? '' : '#' + e.sequenceId}`
+            : displayPointLabels([e.label]),
         x,
         y,
         up: e.direction === 'bullish',
@@ -864,9 +873,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
     seen.set(path, p);
     if (!visibleTime(p.extremeTime)) continue;
-    const group = p.scope + '-' + p.extremeTime + '-' + p.price;
+    const group = [p.scope, p.sourceTf, p.sequenceId, p.direction, p.extremeTime, p.price].join(':');
     const g = merged.get(group) ?? { p, labels: [] };
-    g.labels.push(p.pointKey === 'E' && p.status === 'confirmed' ? 'E Done' : p.label);
+    g.labels.push(p.pointKey === 'E' && p.status === 'confirmed' ? `Local E #${p.sequenceId}` : p.label);
     if (
       p.id === s.selectedId ||
       (g.p.id !== s.selectedId &&
@@ -1162,12 +1171,16 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         const st = appearance.layers[level.key],
           y = priceToY(level.price),
           color = st.color;
+        const risk = Math.abs(plan.entryPrice - plan.stopLoss);
+        const ratio = Math.abs(level.price - plan.entryPrice) / risk;
+        const targetR = (level.key === 'tp1' || level.key === 'tp2') && risk > 0 && Number.isFinite(ratio)
+          ? ` · ${ratio.toFixed(2)}R` : '';
         queue(level.key, () => line(start, y, width, y, currentLine ? color : '#94a3b8', st.width,
           currentLine ? st.dash : 'dashed'));
         addLabel({
-          id: plan.id,
+          id: `${plan.id}-${level.key}`,
           layer: level.key,
-          text: `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${currentLine ? ' · Watch' : ' · Review ' + plan.model}`,
+          text: `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${targetR}${currentLine ? ' · Watch' : ' · Review ' + plan.model}`,
           x: width,
           y,
           edge: true,
@@ -1196,14 +1209,14 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         const highY = priceToY(bar.high);
         const lowY = priceToY(bar.low);
         const isUp = bar.close >= bar.open;
-        const stroke = isUp ? appearance.candleUp : appearance.candleDown;
+        const stroke = isUp ? '#8bb6ce' : '#c1a6d9';
         const bodyTop = Math.min(openY, closeY);
         const bodyH = Math.max(3, Math.abs(closeY - openY));
 
         ctx.save();
         ctx.strokeStyle = stroke;
         ctx.fillStyle = stroke;
-        ctx.globalAlpha = 0.78;
+        ctx.globalAlpha = 0.48;
         ctx.lineWidth = 1.25;
         ctx.setLineDash([]);
         // Upper and lower wicks around the hollow dashed body
@@ -1217,13 +1230,21 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         // Hypothetical hollow dashed candlestick body
         ctx.globalAlpha = 0.16;
         ctx.fillRect(center - candleW / 2, bodyTop, candleW, bodyH);
-        ctx.globalAlpha = 0.85;
+        ctx.globalAlpha = 0.58;
         ctx.setLineDash([2, 2]);
         ctx.strokeRect(center - candleW / 2, bodyTop, candleW, bodyH);
         ctx.restore();
       }
       // Lead the eye from the actual close through the very same hypothetical closes.
-      line(x + s.slot / 2, 0, x + s.slot / 2, height, color, 0.8, 'dotted');
+      const boundary = x + s.slot / 2;
+      if (boundary >= 0 && boundary < width) {
+        ctx.save();
+        ctx.fillStyle = '#8798c9';
+        ctx.globalAlpha = 0.08;
+        ctx.fillRect(boundary, 0, Math.min(10 * s.slot, width - boundary), height);
+        ctx.restore();
+        line(boundary, 0, boundary, height, '#aab8df', 1.25, 'dashed');
+      }
       let prev = waypoints[0];
       for (const bar of bars) {
         line(x + prev.bar * s.slot, priceToY(prev.price), x + bar.bar * s.slot, priceToY(bar.close), color, 0.8, 'dotted');
@@ -1261,7 +1282,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         x: width,
         y: priceToY((area.top + area.bottom) / 2),
         target: { kind: 'box', item: area },
-        text: `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope} · ${area.status}`,
+        text: `[${area.sourceTf}] ${area.kind === 'QML' ? 'Area 1 · QML' : 'Area 2 · Breaker'} · ${area.scope} · ${area.status}${area.oversizedOverrideApplied ? ' · research bounds' : ''}`,
       });
     }
   }
@@ -1296,14 +1317,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     points.push({bar:tp2 !== undefined ? 7 : 10,price:plan.tp1});
     if (tp2 !== undefined) points.push({bar:10,price:tp2});
     if (eligibleStudyPlanLines(plan).some(level => level.key === 'tp1')) {
-      drawScenario(x, points, 'Scenario · 10 bars', plan.stopLoss);
+      drawScenario(x, points, 'Hypothetical study · 10 bars', plan.stopLoss);
     }
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();
     for (const label of labels) {
       if (label.target?.kind !== 'point') continue;
-      const key = label.target.item.extremeTime + ':' + label.target.item.price;
+      const p = label.target.item;
+      const key = [p.sourceTf, p.scope, p.sequenceId, p.direction, p.extremeTime, p.price].join(':');
       const group = groups.get(key) ?? [];
       group.push(label);
       groups.set(key, group);
@@ -1351,8 +1373,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   const compactCaptions = !check && (isDenseIntraday || width < 550);
   const optionalCaptionLimit = Math.max(4, Math.floor(width / 110));
+  const orderedRail = !check ? labels.filter(label => label.edge &&
+    (['entry', 'sl', 'tp1', 'tp2'].includes(label.layer) || (label.layer === 'fib' && label.tf != null))) : [];
+  const railHeights = orderedRail.map(label => clamp(appearance.layers[label.layer].textSize + s.fontOffset, 8, 24) + 6);
+  const rail = placePriceRail(orderedRail.map((label, index) => ({ index, y: label.y, height: railHeights[index] })),
+    height, width < 550 ? Math.max(8, Math.floor(height / 35)) : Infinity);
+  // Draw price-ordered badges and their leaders first. Other captions avoid the reserved rows.
+  for (const row of rail) paintLabel(orderedRail[row.index], true, row.top);
+  const railLabels = new Set(orderedRail);
   let optionalCaptions = 0;
   for (const label of labels) {
+    if (railLabels.has(label)) continue;
     const zone = label.target?.kind === 'box' ? label.target.item : undefined;
     if (zone && captionsByZone.get(zone.sourceTf + ':' + zone.id) !== label) continue;
     const essential = label.id === s.selectedId || label.target?.item.id === s.selectedId ||

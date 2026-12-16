@@ -141,7 +141,8 @@ export function manualStudyEvidenceStatus(input: {
   if (lifecycleGap || continuity?.discontinuities.some(gap => gap.nextOpenTime === last.openTime) ||
       closed.at(-1)?.hasGap)
     return { code:'gap', label:lifecycleGap?.signal.lifecycleReason ?? 'Candle gap near the cutoff; check continuity' };
-  if (structure?.points.some(point => point.status === 'developing'))
-    return { code:'waiting-confirmation', label:'Waiting for closed structure confirmation' };
+  const pending = structure?.points.filter(point => point.scope === 'parent' && point.status === 'developing').at(-1);
+  if (pending)
+    return { code:'waiting-confirmation', label: `${pending.sourceTf} parent ${pending.pointKey}: waiting for closed retracement confirmation` };
   return { code:'no-trigger', label:'No current model trigger at this cutoff' };
 }

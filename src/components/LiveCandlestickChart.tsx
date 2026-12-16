@@ -847,7 +847,7 @@ export function LiveCandlestickChart({
     setHoverPos({ x, y });
     const candle = visibleCandles[Math.floor(x / slotWidth)];
     onCrosshairTime?.(x < plotWidth && candle ? candle.openTime : null);
-    const isDenseIntraday = timeframe === '1m' || timeframe === '15m';
+    const isDenseIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m';
     const rawHit = findHit(x, y);
     const hit = rawHit && (!isDenseIntraday || rawHit.priority >= 3) ? rawHit : undefined;
     if (hit?.target?.kind === 'box') {
@@ -1302,15 +1302,16 @@ export function LiveCandlestickChart({
 
         {/* Box Hover Details Tooltip */}
         {hoveredBoxInfo && (() => {
-          const isDenseIntraday = timeframe === '1m' || timeframe === '15m';
+          const isDenseIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m';
           const rect = containerRef.current?.getBoundingClientRect();
           const viewH = containerRef.current?.ownerDocument.defaultView?.innerHeight ?? size.height;
           const visibleTopMin = rect ? Math.max(8, 8 - rect.top) : 8;
           const visibleBottomMax = rect
             ? Math.min(size.height - 10, viewH - rect.top - 10)
             : size.height - 10;
-          const estHeight = isDenseIntraday ? 76 : 195;
-          const cardMaxW = isDenseIntraday ? 334 : 404;
+          // Full evidence remains on click in the inspector; hover should not cover the active marks.
+          const estHeight = 66;
+          const cardMaxW = Math.min(size.width - 24, isDenseIntraday ? 288 : 320);
           const preferAbove =
             hoveredBoxInfo.y > size.height * 0.45 ||
             hoveredBoxInfo.y + estHeight > visibleBottomMax;
@@ -1323,23 +1324,17 @@ export function LiveCandlestickChart({
             <div
               data-testid="chart-hover-tooltip"
               style={{
-                left: Math.min(Math.max(12, size.width - cardMaxW), Math.max(12, hoveredBoxInfo.x + 14)),
+                width: Math.max(1, cardMaxW),
+                left: hoveredBoxInfo.x > size.width * 0.54 ? 12 : Math.max(12, size.width - cardMaxW - 12),
                 top: clampedTop,
               }}
-              className={`pointer-events-none absolute z-20 max-w-[calc(100vw-24px)] rounded border border-slate-600 bg-[#131820]/95 px-2.5 py-1.5 text-[10.5px] leading-snug font-mono text-slate-100 shadow-lg ${
-                isDenseIntraday ? 'w-[320px]' : 'w-[390px]'
-              }`}
+              className={`pointer-events-none absolute z-20 max-w-[calc(100vw-24px)] rounded border border-slate-600 bg-[#131820]/95 px-2.5 py-1.5 text-[10.5px] leading-snug font-mono text-slate-100 shadow-lg`}
             >
-              {hoveredBoxInfo.lines.map((ln, idx) => (
+              {hoveredBoxInfo.lines.slice(0, 2).map((ln, idx) => (
                 <div key={idx} className={idx === 0 ? 'font-semibold text-cyan-300' : 'text-slate-300'}>
                   {ln}
                 </div>
               ))}
-              {!isDenseIntraday && (
-                <div className="mt-1 text-[10px] text-amber-300">
-                  Click mark to open &quot;Why this mark?&quot;
-                </div>
-              )}
             </div>
           );
         })()}

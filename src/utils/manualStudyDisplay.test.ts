@@ -41,7 +41,11 @@ test('explain display floor, missing history or gaps without forcing a model tri
   assert.equal(status({closed:[]}),'cutoff');
   assert.equal(status({closed:[],dataAvailable:false}),'no-data');
   assert.equal(status({closed:[{...candle,hasGap:true}]}),'gap');
-  assert.equal(status({structure:{ points:[{status:'developing'}] } as TimeframeStructureResult}),'waiting-confirmation');
+  const point = {status:'developing', scope:'parent', sourceTf:'15m', pointKey:'3?'} as const;
+  const structure = {points:[point]} as TimeframeStructureResult;
+  assert.equal(status({structure}),'waiting-confirmation');
+  assert.match(manualStudyEvidenceStatus({...base,structure}).label,/15m parent 3\?.*closed retracement/);
+  assert.equal(status({structure:{points:[{...point,scope:'local'}]} as TimeframeStructureResult}),'no-trigger');
   const signal={time:0,timeframe:'1m',triggerConfirmedAt:0,entryPrice:100,stopLoss:98,tp1:100.5,tp2:NaN,
     direction:'long',entryTiming:'touch'} as StudyTradeSignal;
   const touch={...candle,high:100.1,low:99};
