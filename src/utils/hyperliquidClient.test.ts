@@ -6,6 +6,7 @@ import test from 'node:test';
 import type { LiveCandle, LiveTimeframe } from '../types/liveMarking';
 import { candleCacheSeriesKey } from './candleCacheDb';
 import {
+  HyperliquidWsClient,
   discoverHyperliquidAssets,
   fetchCandleHistoryRange,
   parseDiscoveredAssets,
@@ -431,4 +432,54 @@ test('TimeBasis separates cache keys cleanly and preserves 1w/1M native vs calen
   );
   assert.ok(julyGap, '1M series must surface the 2021-07-02 -> 2021-08-01 30-day discontinuity');
   assert.equal(julyGap.gapDays, 30);
+});
+
+test('WebSocket rollover requests one closed-source refill, never a clock-only close', (context) => {
+  class Socket {
+    static OPEN = 1;
+    static current: Socket;
+    readyState = 1;
+    onmessage?: (event: {data:string}) => void;
+    onopen?: () => void;
+    constructor() { Socket.current = this; }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  const descriptors = new Map(['WebSocket','window'].map(k => [k,Object.getOwnPropertyDescriptor(globalThis,k)]));
+  Object.defineProperty(globalThis,'WebSocket',{value:Socket,configurable:true});
+  Object.defineProperty(globalThis,'window',{value:{setInterval:()=>1,clearInterval:()=>undefined},configurable:true});
+  const base=Date.UTC(2026,11,16,15);
+  const clock=context.mock.method(Date,'now',()=>base+30_000);
+  const refills:string[]=[];
+  let candles:LiveCandle[]=[];
+  const manager=new HyperliquidWsClient({
+    onStatusChange:()=>undefined,
+    onCandle:candle=>{candles=mergeCandlesByOpenTime(candles,[candle],Date.now());},
+    onCandleHistoryRefill:(coin,tf,reason)=>refills.push([coin,tf,reason].join('/')),
+  });
+  const emit=(offset:number,coin='BTC',close='101')=>Socket.current.onmessage?.({data:JSON.stringify({channel:'candle',data:{
+    s:coin,i:'1m',t:base+offset*60_000,T:base+(offset+1)*60_000-1,o:'100',h:'104',l:'99',c:close,v:'1',n:1,
+  }})});
+  try {
+    manager.subscribe('BTC','1m');
+    Socket.current.onopen?.();
+    emit(0);
+    clock.mock.mockImplementation(()=>base+70_000);
+    emit(1); emit(1);
+    assert.deepEqual(refills,['BTC/1m/rollover']);
+    assert.equal(candles[0].isClosed,false);
+    emit(0,'BTC','103'); // arrives after the new open
+    assert.deepEqual(refills,['BTC/1m/rollover']);
+    assert.equal(candles[0].isClosed,true);
+    assert.equal(candles[0].close,103);
+    manager.subscribe('ETH','1m');
+    emit(1,'ETH');
+    assert.deepEqual(refills,['BTC/1m/rollover'],'switching instruments must reset the rollover tracker');
+  } finally {
+    manager.dispose();
+    for(const [key,descriptor] of descriptors) {
+      if(descriptor) Object.defineProperty(globalThis,key,descriptor);
+      else Reflect.deleteProperty(globalThis,key);
+    }
+  }
 });

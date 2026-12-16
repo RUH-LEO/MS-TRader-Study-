@@ -119,7 +119,14 @@ export function aggregateCandlesUtc(
 ): LiveCandle[] {
   if (sourceCandles.length === 0) return [];
   const deduped = new Map<number, LiveCandle>();
+  const disputed = new Set<number>();
   for (const c of sourceCandles) {
+    const prior = deduped.get(c.openTime);
+    if (prior && isCompleteStudyEvidenceBar(prior)) {
+      if (!isCompleteStudyEvidenceBar(c)) continue;
+      if (prior.closeTime !== c.closeTime || prior.open !== c.open || prior.high !== c.high ||
+          prior.low !== c.low || prior.close !== c.close) disputed.add(c.openTime);
+    }
     deduped.set(c.openTime, c);
   }
   const sorted = Array.from(deduped.values()).sort((a, b) => a.openTime - b.openTime);
@@ -159,7 +166,7 @@ export function aggregateCandlesUtc(
     let hasInteriorGap = false;
     let anyOpenConstituent = false;
     let anyPartialConstituent = false;
-    let anyGapConstituent = false;
+    const sourceGapBeforeMs = first.hasGap ? first.gapBeforeMs ?? 0 : 0;
 
     for (let idx = 0; idx < items.length; idx += 1) {
       const c = items[idx];
@@ -173,8 +180,8 @@ export function aggregateCandlesUtc(
       if (c.isPartial) {
         anyPartialConstituent = true;
       }
-      if (c.hasGap) {
-        anyGapConstituent = true;
+      if (disputed.has(c.openTime) || (c.hasGap && (idx !== 0 || sourceGapBeforeMs <= 0))) {
+        hasInteriorGap = true;
       }
       const sourceBounds = getUtcBucketBounds(c.openTime, sourceTf);
       if (c.openTime !== sourceBounds.start || c.closeTime + 1 !== sourceBounds.endExclusive ||
@@ -192,8 +199,9 @@ export function aggregateCandlesUtc(
     const closeTime = bucket.endExclusive - 1;
     const missingHead = first.openTime > bucket.start;
     const missingTail = last.closeTime + 1 < bucket.endExclusive;
-    const prevBucketGap = bucketIdx > 0 && out[bucketIdx - 1].closeTime + 1 < bucket.start;
-    const hasGap = hasInteriorGap || missingHead || anyGapConstituent || prevBucketGap;
+    const prevBucketGapMs = bucketIdx > 0 ? Math.max(0, bucket.start - out[bucketIdx - 1].closeTime - 1) : 0;
+    const gapBeforeMs = Math.max(prevBucketGapMs, sourceGapBeforeMs);
+    const hasGap = hasInteriorGap || missingHead || gapBeforeMs > 0;
     const isPartial =
       hasInteriorGap ||
       missingHead ||
@@ -218,6 +226,7 @@ export function aggregateCandlesUtc(
       firstKnownTime: closed ? bucket.endExclusive : undefined,
       isPartial,
       hasGap,
+      gapBeforeMs: gapBeforeMs > 0 ? gapBeforeMs : undefined,
     });
   }
 
@@ -316,7 +325,7 @@ export function buildTimeframeCapabilities(
 
 /**
  * Merges and deduplicates candle arrays by `openTime`, keeping the freshest update per bar.
- * Recalculates `isClosed` cleanly against `nowMs` while preserving `isPartial` protection.
+ * Keeps observed closure only; elapsed wall time never finalizes a stored forming candle.
  */
 export function mergeCandlesByOpenTime(
   existing: readonly LiveCandle[],
@@ -325,7 +334,8 @@ export function mergeCandlesByOpenTime(
 ): LiveCandle[] {
   const map = new Map<number, LiveCandle>();
   const upsert = (c: LiveCandle) => {
-    const isClosed = c.isPartial ? false : isCandleClosedAt(c.closeTime, nowMs);
+    const isClosed = c.isClosed && !c.isPartial && isCandleClosedAt(c.closeTime, nowMs);
+    if (!isClosed && map.get(c.openTime)?.isClosed) return;
     map.set(c.openTime, {
       ...c,
       isClosed,
@@ -344,11 +354,13 @@ export function mergeCandlesByOpenTime(
       sorted[i] = {
         ...curr,
         hasGap: true,
-        gapBeforeMs: curr.openTime - expectedNext,
+        // A confirmed discontinuity before a bar does not repair uncertainty inside it.
+        gapBeforeMs: curr.hasGap && !curr.gapBeforeMs ? undefined : curr.openTime - expectedNext,
       };
     } else if (curr.gapBeforeMs != null) {
       sorted[i] = {
         ...curr,
+        hasGap: Boolean(curr.isPartial && curr.hasGap),
         gapBeforeMs: undefined,
       };
     }

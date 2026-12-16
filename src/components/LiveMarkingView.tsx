@@ -556,15 +556,18 @@ export function LiveMarkingPanel({
     return ()=>owner.removeEventListener('mousedown',onDocClick);
   },[panel.popped]);
 
-  activeContextRef.current = {
-    coin: selectedCoin,
-    tf: selectedTimeframe,
-    capability: activeCapability,
-  };
+  const previousContext = activeContextRef.current;
+  if (previousContext.coin !== selectedCoin || previousContext.tf !== selectedTimeframe ||
+      previousContext.capability.mode !== activeCapability.mode ||
+      previousContext.capability.sourceTimeframe !== activeCapability.sourceTimeframe) {
+    rawSourceCandlesRef.current = [];
+    activeContextRef.current = {coin:selectedCoin, tf:selectedTimeframe, capability:activeCapability};
+  }
 
   // Clear mark selection, stale toasts & replay playback when changing coin/tf/pane
   useEffect(() => {
     setSelectedMark(null);
+    setLoadingOlder(false);
     setReplayPlaying(false);
     setReplayNextOpenPreview(false);
     setToasts([]);
@@ -769,6 +772,8 @@ export function LiveMarkingPanel({
 
   // Persistent WebSocket manager for active coin + sourceTimeframe
   useEffect(() => {
+    const refillController = new AbortController();
+    const refills = new WeakSet<object>();
     const client = new HyperliquidWsClient({
       onStatusChange: (st) => {
         setWsStatus(st);
@@ -815,9 +820,11 @@ export function LiveMarkingPanel({
         }
         setLastSyncedAt(nowMs);
       },
-      onReconnectGapRefill: (coin, _sourceTf) => {
+      onCandleHistoryRefill: (coin, sourceTf, reason) => {
         const ctx = activeContextRef.current;
-        if (ctx.coin !== coin || ctx.capability.mode === 'unavailable') return;
+        if (ctx.coin !== coin || ctx.capability.mode === 'unavailable' ||
+            ctx.capability.sourceTimeframe !== sourceTf || refills.has(ctx)) return;
+        refills.add(ctx);
         const timeBasis = getTimeBasisForCapability(ctx.capability);
         void fetchCandleHistoryRange(
           {
@@ -825,13 +832,14 @@ export function LiveMarkingPanel({
             targetTimeframe: ctx.tf,
             capability: ctx.capability,
             endTimeMs: Date.now(),
-            targetBars: 60,
+            targetBars: reason === 'rollover' ? 4 : 60,
           },
           postHyperliquidInfo,
           Date.now(),
+          refillController.signal,
         )
           .then((res) => {
-            if (activeContextRef.current.coin !== coin || activeContextRef.current.tf !== ctx.tf) return;
+            if (refillController.signal.aborted || activeContextRef.current !== ctx) return;
             const nowMs = Date.now();
             rawSourceCandlesRef.current = mergeCandlesByOpenTime(
               rawSourceCandlesRef.current,
@@ -846,12 +854,14 @@ export function LiveMarkingPanel({
             setLastSyncedAt(nowMs);
           })
           .catch(() => {
-            // Silently ignore transient gap refill error
-          });
+            // Leave the close unconfirmed when the refill fails.
+          })
+          .finally(() => refills.delete(ctx));
       },
     });
     wsClientRef.current = client;
     return () => {
+      refillController.abort();
       client.dispose();
       wsClientRef.current = null;
     };
@@ -878,6 +888,7 @@ export function LiveMarkingPanel({
       return;
     }
     const timeBasis = getTimeBasisForCapability(activeCapability);
+    const requestContext = activeContextRef.current;
     setLoadingOlder(true);
     try {
       const earliestOpen = rawPrimaryCandles[0].openTime;
@@ -894,6 +905,7 @@ export function LiveMarkingPanel({
         Date.now(),
       );
 
+      if (activeContextRef.current !== requestContext) return;
       const nowMs = Date.now();
       rawSourceCandlesRef.current = mergeCandlesByOpenTime(
         res.rawSourceCandles,
@@ -909,7 +921,7 @@ export function LiveMarkingPanel({
     } catch {
       // Allow retry
     } finally {
-      setLoadingOlder(false);
+      if (activeContextRef.current === requestContext) setLoadingOlder(false);
     }
   }, [
     activeCapability,

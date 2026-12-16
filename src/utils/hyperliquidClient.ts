@@ -601,7 +601,7 @@ export async function fetchCandleHistoryRange(
 export interface CandleWsHandlers {
   onStatusChange: (status: FeedConnectionStatus) => void;
   onCandle: (candle: LiveCandle, coin: string, interval: LiveTimeframe) => void;
-  onReconnectGapRefill: (coin: string, interval: LiveTimeframe) => void;
+  onCandleHistoryRefill: (coin: string, interval: LiveTimeframe, reason: 'reconnect' | 'rollover') => void;
   onError?: (message: string) => void;
 }
 
@@ -619,6 +619,7 @@ export class HyperliquidWsClient {
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private hasConnectedOnce = false;
+  private latestCandle: LiveCandle | undefined;
   private disposed = false;
 
   constructor(handlers: CandleWsHandlers) {
@@ -637,6 +638,7 @@ export class HyperliquidWsClient {
       return;
     }
 
+    this.latestCandle = undefined;
     // If socket is already open and only subscription changed, swap cleanly
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.coin && this.interval) {
       this.sendJson({
@@ -740,7 +742,7 @@ export class HyperliquidWsClient {
           },
         });
         if (wasReconnect) {
-          this.handlers.onReconnectGapRefill(this.coin, this.interval);
+          this.handlers.onCandleHistoryRefill(this.coin, this.interval, 'reconnect');
         }
       }
 
@@ -764,7 +766,15 @@ export class HyperliquidWsClient {
           if (row.i && this.interval && row.i !== this.interval) continue;
           const candle = parseHyperliquidCandle(row, nowMs);
           if (candle && this.coin && this.interval) {
+            const prior = this.latestCandle;
+            const rolledWithoutClose = prior && !prior.isClosed && candle.openTime > prior.openTime &&
+              candle.openTime > prior.closeTime && isCandleClosedAt(prior.closeTime, nowMs);
+            if (!prior || candle.openTime > prior.openTime ||
+                (candle.openTime === prior.openTime && (candle.isClosed || !prior.isClosed))) {
+              this.latestCandle = candle;
+            }
             this.handlers.onCandle(candle, this.coin, this.interval);
+            if (rolledWithoutClose) this.handlers.onCandleHistoryRefill(this.coin, this.interval, 'rollover');
           }
         }
       } catch {
