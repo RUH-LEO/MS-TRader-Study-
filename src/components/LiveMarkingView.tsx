@@ -72,7 +72,7 @@ import {
   resolveEffectiveOverlayStates,
   type OverlayViewport,
   resolveInitialDisplayMode,
-  resolveSelectedMarkAtCutoff,
+  resolveSelectedMarkFromSourcesAtCutoff,
   selectContextScenario,
 } from '../utils/chartDisplayModes';
 import {
@@ -1168,8 +1168,8 @@ export function LiveMarkingPanel({
   );
 
   const resolvedSelectedMark = useMemo(
-    () => resolveSelectedMarkAtCutoff(selectedMark, primaryStructure, primarySignals, freshPlan ?? null),
-    [freshPlan, primarySignals, primaryStructure, selectedMark],
+    () => resolveSelectedMarkFromSourcesAtCutoff(selectedMark, structuresByTf, signalsByTf, freshPlan ?? null),
+    [freshPlan, selectedMark, signalsByTf, structuresByTf],
   );
   useEffect(() => {
     if (primaryStructure && selectedMark && !resolvedSelectedMark) {

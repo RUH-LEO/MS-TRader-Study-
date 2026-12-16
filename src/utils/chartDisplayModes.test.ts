@@ -11,6 +11,7 @@ import {
   resolveEffectiveOverlayStates,
   resolveInitialDisplayMode,
   resolveSelectedMarkAtCutoff,
+  resolveSelectedMarkFromSourcesAtCutoff,
   selectContextScenario,
 } from './chartDisplayModes';
 import { evaluateSbtStudySignals } from './signalsAndOverlays';
@@ -337,6 +338,17 @@ test('resolveSelectedMarkAtCutoff tracks live/replay status transitions without 
   // Scrubbing before creation clears selection to null
   const beforeReveal = evaluateTimeframeStructure(bars.slice(0, 2), '15m', DEFAULT_LIVE_STUDY_SETTINGS);
   assert.equal(resolveSelectedMarkAtCutoff({ kind: 'box', item: brkAtRetire }, beforeReveal, []), null);
+  const fromH1 = { ...brkAtRetire, sourceTf: '1h' as const };
+  const h1Cutoff = { ...atTouch, boxes: atTouch.boxes.map(b => ({...b, sourceTf: '1h' as const })) };
+  const selected = resolveSelectedMarkFromSourcesAtCutoff({kind:'box', item:fromH1}, {'15m':atRetire, '1h':h1Cutoff}, {});
+  assert.equal(selected?.kind, 'box');
+  if (selected?.kind === 'box') {
+    assert.equal(selected.item.sourceTf, '1h');
+    assert.equal(selected.item.status, 'tested');
+    assert.equal(selected.item.invalidatedAt, undefined);
+  }
+  assert.equal(resolveSelectedMarkFromSourcesAtCutoff({kind:'box', item:fromH1}, {'15m':atRetire, '1h':beforeReveal}, {}), null);
+  assert.equal(resolveSelectedMarkFromSourcesAtCutoff({kind:'box', item:fromH1}, {'15m':atRetire}, {}), null);
 });
 
 test('resolveEffectiveOverlayStates resolves off, hidden by Layers, waiting for anchors, and enabled across timeframe switches (1h -> 15m -> 1m)', () => {

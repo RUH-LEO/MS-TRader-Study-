@@ -266,7 +266,7 @@ test('selectContextAreas filters opposing-direction and pre-MSS boxes when paren
   assert.deepEqual(selectContextAreas(structure, candles, candles[1].closeTime).map((b) => b.id), ['post-mss-bear']);
 });
 
-test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, P3 extreme fallback works, and stopBufferPips stays ignored', () => {
+test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, and stopBufferPips stays ignored', () => {
   const candles: LiveCandle[] = [
     mkCandle(0, 100, 110, 99, 108),  // source P1=110, bullish QML? Let's make bearish P1/P2/P3 first:
     mkCandle(1, 108, 109, 103, 104),
@@ -358,7 +358,7 @@ test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, P3 ex
   );
 });
 
-test('M7 resolves external confirmed P3 wick for TP1 and P3 extreme fallback avoids false invalid TP1', () => {
+test('M7 keeps its external wick target; M1/M2 use only the P3 source close in both directions', () => {
   // M7 bullish: P1=100 (idx 0), P2=106 (idx 1, confirm 2), prior confirmed external P3=125 (idx 3, confirm 4),
   // sweep + reclaim of P2=106 at idx 6 -> entry at idx 7 open
   const candles: LiveCandle[] = [
@@ -401,13 +401,14 @@ test('M7 resolves external confirmed P3 wick for TP1 and P3 extreme fallback avo
   assert.equal(m7Signals[0].tp1, 125, 'M7 should resolve external confirmed swing high wick as TP1');
   assert.equal(m7Signals[0].planStatus, 'watch');
 
-  // P3 extreme fallback test: P3 candle has high=120 but close=105 (below entry=110) -> must use 120, not emit invalid
+  // P3 candle high=120 lies ahead of the entry, but close=105 does not.
   const bars2: LiveCandle[] = [
     mkCandle(0, 100, 108, 99, 106),
     mkCandle(1, 106, 107, 100, 101),
     mkCandle(2, 101, 120, 100, 105), // P3 extreme=120, close=105
-    mkCandle(3, 105, 106, 101, 102),
-    mkCandle(4, 110, 111, 105, 109), // touch BRK at open=110
+    mkCandle(3, 108, 112, 108, 109),
+    mkCandle(4, 110, 111, 105, 109), // touch zone; closes above zone top
+    mkCandle(5, 108, 112, 108, 110), // contiguous next open for M2
   ];
   const brk2: StructureBoxZone = {
     id: 'bull-brk2', kind: 'BRK', scope: 'parent', sourceTf: '15m', direction: 'bullish', sourcePointLabel: '2',
@@ -427,15 +428,39 @@ test('M7 resolves external confirmed P3 wick for TP1 and P3 extreme fallback avo
       status: 'confirmed', rule: { ruleId: 'L03', lecture: 'L03', summary: '', kind: 'teacher-rule' }, evidence: [],
     },
   ];
-  const m1Fallback = evaluateSbtStudySignals({
-    primaryTf: '15m',
-    candles: bars2,
-    structuresByTf: { '15m': { ...base, points: pts2, boxes: [brk2] } },
-    settings: DEFAULT_LIVE_STUDY_SETTINGS,
-  }).find((s) => s.model === 'M1');
-  assert.ok(m1Fallback);
-  assert.equal(m1Fallback.tp1, 120, 'M1 should fall back to P3 extreme price when P3 close is behind entry');
-  assert.notEqual(m1Fallback.planStatus, 'invalid');
+  for (const model of ['M1', 'M2'] as const) {
+    for (const bearish of [false, true]) {
+      const px = (value: number) => bearish ? 200 - value : value;
+      const direction: 'bearish' | 'bullish' = bearish ? 'bearish' : 'bullish';
+      const box = {
+        ...brk2, direction,
+        kind: model === 'M1' ? 'BRK' : 'QML',
+        sourcePointLabel: model === 'M1' ? '2' : '1',
+        bottom: Math.min(px(brk2.bottom), px(brk2.top)),
+        top: Math.max(px(brk2.bottom), px(brk2.top)),
+      } satisfies StructureBoxZone;
+      const points = pts2.map(p => ({
+        ...p, direction, price: px(p.price),
+        pointKey: p.id === 'b2' && model === 'M2' ? '1' as const : p.pointKey,
+      }));
+      for (const p3Close of [105, 115]) {
+        const input = bars2.map((c, i) => ({
+          ...c, open: px(c.open), close: px(i === 2 ? p3Close : c.close),
+          high: px(bearish ? c.low : c.high), low: px(bearish ? c.high : c.low),
+        }));
+        const plan = evaluateSbtStudySignals({
+          primaryTf: '15m', candles: input,
+          structuresByTf: { '15m': { ...base, points, boxes: [box] } },
+          settings: DEFAULT_LIVE_STUDY_SETTINGS,
+        }).find(s => s.model === model);
+        assert.ok(plan);
+        assert.equal(plan.entryTiming, model === 'M1' ? 'touch' : 'next-open');
+        assert.equal(plan.tp1, p3Close === 105 ? NaN : px(p3Close));
+        assert.match(plan.tp1Label, /P3 source candle close/);
+        if (p3Close === 105) assert.notEqual(plan.planStatus, 'ready');
+      }
+    }
+  }
 });
 
 test('lifecycle resolves entry-bar stop (Dec 10 09:01 BTC 1m M2), later stop while parent P2 holds (M8), and monthly provisional M1', () => {

@@ -536,6 +536,38 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
   assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (2/2)')));
   assert.ok(m4.evidence.some((e) => e.role.includes('FVG')));
 
+  // A later gap may qualify on its own, but cannot take ownership of an older block.
+  for (const kind of ['BRK', 'QML'] as const) for (const bearish of [false, true]) {
+    const px = (n: number) => bearish ? 220 - n : n;
+    const direction: 'bearish' | 'bullish' = bearish ? 'bearish' : 'bullish';
+    const model = kind === 'BRK' ? 'M4' : 'M5';
+    for (const oldGapInBox of [true, false]) {
+      const input = [
+        ...withFvgCandles.slice(0, 6), bar(6, 105, 107, oldGapInBox ? 101 : 99.5, 106),
+        bar(7, 99.5, 101, 99, 100.5), bar(8, 100.5, 105, 100, 104),
+        bar(9, 104, 107, 101.25, 106), bar(10, 106, 107, 97, 104),
+      ].map(c => ({...c, open:px(c.open), close:px(c.close),
+        high:px(bearish ? c.low : c.high), low:px(bearish ? c.high : c.low)}));
+      const originalBox = syntheticStruct.boxes[0];
+      const pointKey: '1' | '2' = kind === 'BRK' ? '2' : '1';
+      const points = syntheticStruct.points.filter(p => p.id === 'p2').map(p => ({
+        ...p, pointKey, direction, price:px(p.price),
+      }));
+      const box = {...originalBox, kind, direction, sourcePointLabel: pointKey,
+        bottom: Math.min(px(94), px(101.5)), top: Math.max(px(94), px(101.5)),
+        revealIdx: 9, revealTime: input[9].closeTime + 1};
+      const found = evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles:input,
+        structuresByTf:{'15m':{...syntheticStruct, parentDirection:direction, points, boxes:[box]}},
+        settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(s=>s.model===model);
+      if (!oldGapInBox) assert.equal(found, undefined, 'Unrelated in-zone gap cannot create a pair');
+      else {
+        assert.ok(found);
+        assert.deepEqual(found.evidence.filter(e=>e.role.startsWith('FVG')).map(e=>e.openTime),
+          input.slice(4,7).map(c=>c.openTime), 'Retain the original displacement evidence');
+      }
+    }
+  }
+
   // The same adjacent array rows are not three contiguous observed candles if a bar is partial/gapped
   // or if the provider skipped an interval; never convert absent history into a price gap.
   const unobservedFixtures = [

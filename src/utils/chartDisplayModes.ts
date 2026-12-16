@@ -556,6 +556,23 @@ export function resolveSelectedMarkAtCutoff(
   }
 }
 
+/** Resolve imported selections against the same-cutoff source, never the active chart's same-ID mark. */
+export function resolveSelectedMarkFromSourcesAtCutoff(
+  selectedMark: WhyMarkTarget | null,
+  structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>,
+  signalsByTf: Partial<Record<LiveTimeframe, readonly StudyTradeSignal[]>>,
+  currentPlan?: StudyTradeSignal | null,
+): WhyMarkTarget | null {
+  if (!selectedMark) return null;
+  const sourceTf = selectedMark.kind === 'signal' ? selectedMark.item.timeframe : selectedMark.item.sourceTf;
+  return resolveSelectedMarkAtCutoff(
+    selectedMark,
+    structuresByTf[sourceTf],
+    signalsByTf[sourceTf] ?? [],
+    currentPlan?.timeframe === sourceTf ? currentPlan : null,
+  );
+}
+
 export type EffectiveOverlayStatus =
   | 'off'
   | 'enabled'
