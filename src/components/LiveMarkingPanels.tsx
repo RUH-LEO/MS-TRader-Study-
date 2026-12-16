@@ -191,7 +191,8 @@ export function WhyMarkInspectorPanel({
       ...(p.scope === 'local' && (p.label === 'D.2' || p.pointKey === 'D') ? [{label:'Evidence note',value:'D-close reference unresolved · short-clip evidence. FU04 16:56–17:35 uses the retracement after C.'}] : []),
       { label: 'Rule / Tag / Grade', value: `${rule.ruleId} · ${ruleTagLabel} · ${ruleGrade} · ${approvalLabel}` },
       { label: 'Source Candle (open + OHLC)', value: srcLine },
-      { label: 'Confirmation Candle', value: confLine },
+      ...(p.pivotConfirmTime == null ? [] : [{ label: 'Pivot confirmed', value: formatUtc(p.pivotConfirmTime) }]),
+      { label: p.pivotConfirmTime == null ? 'Confirmation Candle' : 'P1 confirmed by BOS', value: confLine },
       ...(p.scope === 'parent' && p.extremeIdx === 0
         ? [{ label: 'Evidence note', value: 'Window start · earlier trend not visible [Unresolved – evidence]' }]
         : []),
@@ -307,7 +308,9 @@ export function WhyMarkInspectorPanel({
       { label: 'Mother Candle (UTC)', value: `${formatUtc(m.openTime)} · O ${formatPrice(m.openPrice)} / H ${formatPrice(m.highPrice)} / L ${formatPrice(m.lowPrice)}` },
       { label: 'Band (Open → Far)', value: `${formatPrice(m.openPrice)} → ${formatPrice(m.qualifyBoundaryPrice)}` },
       { label: 'Near Wick Tip', value: formatPrice(isRedMother ? m.highPrice : m.lowPrice) },
-      { label: 'Decision Candle (UTC)', value: m.decisionCandleTime != null ? `${formatUtc(m.decisionCandleTime)} · Close ${formatPrice(m.decisionClosePrice ?? 0)}` : 'Pending closed decision candle' },
+      { label: 'Decision Candle (UTC)', value: m.resolvedAt != null
+        ? `Opens ${formatUtc(m.decisionCandleTime)} · closes ${formatUtc(m.resolvedAt)} · Close ${formatPrice(m.decisionClosePrice)}`
+        : 'Pending closed decision candle' },
       { label: 'Qualify / Cancel Rule', value: `${m.rule.ruleId} · ${m.status === 'unresolved' ? 'L03 case unresolved (frozen)' : m.resolutionNote ?? m.status}` },
       ...(m.unresolvedReadings ? [
         { label: 'Open Reading', value: m.unresolvedReadings[0] },
@@ -419,7 +422,8 @@ export function WhyMarkInspectorPanel({
           <span className="font-mono text-[11px] text-ink tabular-nums">{classified.exactBounds}</span>
         </div>
         <div>
-          <span className="font-semibold text-ink-muted">Formation / Confirmation: </span>
+          <span className="font-semibold text-ink-muted">
+            {selectedMark.kind === 'mother' ? 'Mother / Decision close' : 'Formation / Confirmation'}: </span>
           <span className="font-mono text-[11px] text-ink tabular-nums">
             {classified.formationUtc ?? '—'} → {classified.confirmationUtc ?? 'Pending'}
           </span>

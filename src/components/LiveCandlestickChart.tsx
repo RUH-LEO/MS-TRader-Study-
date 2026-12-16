@@ -1,6 +1,10 @@
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
 import { selectFreshAutoFib } from '../utils/autoFibs';
-import { selectContextScenario, visibleContextAreas, visibleImportedMarks, type OverlayViewport } from '../utils/chartDisplayModes';
+import {
+  describeZoneReference, isReferenceCandle, lastReferenceCandle, selectContextScenario,
+  visibleContextAreas, visibleImportedMarks, type OverlayViewport,
+} from '../utils/chartDisplayModes';
+import { getCloseBoundaryTimeMs } from '../utils/timeframeAggregator';
 import { planScenario } from '../utils/studyScenario';
 import {
   type PointerEvent as ReactPointerEvent,
@@ -329,7 +333,9 @@ export function LiveCandlestickChart({
   const plotHeight = Math.max(10, size.height - bottomAxisHeight);
 
 
-  const resolvedCutoff = effectiveCutoff ?? nextOpenTime ?? candles.at(-1)?.closeTime;
+  const lastClosedReadout = lastReferenceCandle(candles, effectiveCutoff ?? nextOpenTime);
+  const resolvedCutoff = effectiveCutoff ?? nextOpenTime ??
+    (lastClosedReadout && getCloseBoundaryTimeMs(lastClosedReadout.closeTime));
   const canonicalCurrentPlan = useMemo<StudyTradeSignal | null | undefined>(() => {
     if (currentPlan !== undefined) {
       return currentPlan ?? null;
@@ -353,7 +359,6 @@ export function LiveCandlestickChart({
     () => visibleContextAreas(activeContextAreas ?? selectContextAreas(structure, candles, resolvedCutoff ?? 0), overlays, appearance),
     [activeContextAreas, candles, resolvedCutoff, structure, overlays, appearance],
   );
-  const lastClosedReadout = candles.filter(c => c.isClosed && !c.isPartial).at(-1);
   const contextScenario = useMemo(
     () =>
       selectContextScenario({
@@ -366,7 +371,7 @@ export function LiveCandlestickChart({
         lastPrice: lastClosedReadout?.close,
       }),
     [
-      candles,
+      lastClosedReadout?.close,
       canonicalCurrentPlan,
       atLatest,
       overlays.step2CheckMode,
@@ -375,6 +380,7 @@ export function LiveCandlestickChart({
       structure?.parentDirection,
     ],
   );
+  const reference = describeZoneReference(contextScenario, lastClosedReadout);
   const hasScenario = Boolean(projection);
   // Leave the newest candles and illustrative bars clear of the right-hand price labels.
   const hasRail = !overlays.step2CheckMode && (overlays.showFibs || (overlays.showSignals && canonicalCurrentPlan) || resolvedContextAreas.length);
@@ -937,42 +943,24 @@ export function LiveCandlestickChart({
     } else if (hit?.target?.kind === 'mother') {
       const mc = hit.target.item;
       const isRedMother = mc.direction === 'bullish';
-      const tipPrice = isRedMother ? mc.highPrice : mc.lowPrice;
-      const statusText =
-        mc.status === 'unresolved'
-          ? `L03 case unresolved${mc.unresolvedSubcase ? ` (${mc.unresolvedSubcase})` : ''}`
-          : mc.status === 'active'
-            ? (mc.formingNote?.startsWith('Conditional') ? 'Conditional on forming bar' : 'Pending closed decision')
-            : mc.status.toUpperCase();
-      const lines = isDenseIntraday
-        ? [
-            `${mc.sourceTf} · Mother (${isRedMother ? 'Red' : 'Green'}) · ${statusText}`,
-            `Open→Far: ${formatPriceSmart(mc.openPrice)} → ${formatPriceSmart(mc.qualifyBoundaryPrice)} · Tip: ${formatPriceSmart(tipPrice)}`,
-          ]
-        : [
-            `${mc.sourceTf} · Mother Candle (${isRedMother ? 'Red after rise' : 'Green after fall'}) · ${statusText}`,
-            `Mother UTC: ${formatFullTimestamp(mc.openTime, settings.showUtcTimestamps)} · O ${formatPriceSmart(mc.openPrice)} H ${formatPriceSmart(mc.highPrice)} L ${formatPriceSmart(mc.lowPrice)}`,
-            `Band Open→Far: ${formatPriceSmart(mc.openPrice)} → ${formatPriceSmart(mc.qualifyBoundaryPrice)} · Near Tip: ${formatPriceSmart(tipPrice)}`,
-            ...(mc.decisionCandleTime != null && mc.decisionClosePrice != null
-              ? [`Decision UTC: ${formatFullTimestamp(mc.decisionCandleTime, settings.showUtcTimestamps)} · Close ${formatPriceSmart(mc.decisionClosePrice)}`]
-              : []),
-            ...(mc.status === 'unresolved' && mc.unresolvedReadings ? mc.unresolvedReadings : []),
-            ...(mc.formingNote ? [mc.formingNote] : ['[App wording — not a lecture rule]']),
-          ];
+      const status = mc.status === 'active'
+        ? (mc.formingNote?.startsWith('Conditional') ? 'conditional on forming bar' : 'decision pending')
+        : mc.status === 'unresolved' && mc.unresolvedSubcase ? `unresolved (${mc.unresolvedSubcase})` : mc.status;
+      const lines = [
+        `${mc.sourceTf} · ${isRedMother ? 'Red' : 'Green'} mother · ${status}`,
+        mc.resolvedAt == null
+          ? `Open→Far ${formatPriceSmart(mc.openPrice)} → ${formatPriceSmart(mc.qualifyBoundaryPrice)} · Tip ${formatPriceSmart(isRedMother ? mc.highPrice : mc.lowPrice)}`
+          : `Decision close ${formatFullTimestamp(mc.resolvedAt, true)} · ${formatPriceSmart(mc.decisionClosePrice ?? NaN)}`,
+      ];
       setHoveredBoxInfo({ x, y, lines });
     } else if (hit?.target?.kind === 'point') {
       const pt = hit.target.item;
-      const lines = isDenseIntraday
-        ? [
-            `[${pt.sourceTf}] ${pt.scope} ${pt.direction} Point ${pt.label} · ${pt.status}`,
-            `${formatPriceSmart(pt.price)} · ${formatFullTimestamp(pt.extremeTime, settings.showUtcTimestamps)}`,
-          ]
-        : [
-            `[${pt.sourceTf}] ${pt.scope} ${pt.direction} Point ${pt.label} · ${pt.status}`,
-            `Extreme: ${formatFullTimestamp(pt.extremeTime, settings.showUtcTimestamps)} · ${formatPriceSmart(pt.price)}${pt.rawPrice != null ? ` (raw wick ${formatPriceSmart(pt.rawPrice)})` : ''}`,
-            ...(pt.confirmTime != null ? [`Confirmed: ${formatFullTimestamp(pt.confirmTime, settings.showUtcTimestamps)}`] : ['Pending closed RT confirmation']),
-            pt.rule.ruleId,
-          ];
+      const lines = [
+        `[${pt.sourceTf}] ${pt.scope} ${pt.direction} ${pt.label} · ${formatPriceSmart(pt.price)} · ${pt.status}`,
+        pt.pivotConfirmTime != null && pt.confirmTime != null
+          ? `Pivot ${formatFullTimestamp(pt.pivotConfirmTime, true)} → P1 at BOS ${formatFullTimestamp(pt.confirmTime, true)}`
+          : `Extreme ${formatFullTimestamp(pt.extremeTime, settings.showUtcTimestamps)}${pt.rawPrice != null ? ' · raw wick ' + formatPriceSmart(pt.rawPrice) : ''}`,
+      ];
       setHoveredBoxInfo({ x, y, lines });
     } else if (hit?.target?.kind === 'event') {
       const ev = hit.target.item;
@@ -1258,31 +1246,57 @@ export function LiveCandlestickChart({
               if (!canvas) return;
               const exportCanvas = canvas.ownerDocument.createElement('canvas');
               const mode = overlays.step2CheckMode ? 'Step 2 check' : modeLabel ?? 'Study';
-              const close = candles.filter(c => c.isClosed && !c.isPartial);
+              const closedCount = candles.filter(c => isReferenceCandle(c, resolvedCutoff)).length;
               const utc = (ms?: number) => ms == null ? '—' : new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
               const header = [
-                [coinLabel, timeframe, mode, replayActive ? 'Replay' : 'Chart'].join(' · '),
-                `${close.length} closed · ${utc(close.length ? close.at(-1)!.closeTime + 1 : undefined)}`,
+                [coinLabel, timeframe, replayActive ? 'Replay' : 'Chart', mode].join(' · '),
+                `${closedCount} closed · ${utc(lastClosedReadout && getCloseBoundaryTimeMs(lastClosedReadout.closeTime))}`,
                 ...(replayActive ? ['Pinned ' + utc(effectiveCutoff)] : []),
-                ...(projection || contextScenario ? ['Illustrative scenario · no order'] : []),
+                ...(projection ? ['Illustrative scenario · no order'] : []),
+                ...(reference ? [reference.summary, reference.details] : []),
                 ...(scenario?.reason ? ['Scenario paused · ' + scenario.reason] : []),
                 ...(structure?.pendingMss && !overlays.step2CheckMode && overlays.showMss && appearance.layers.mss.visible && appearance.layers.mss.sources.includes(timeframe) ? [`${structure.pendingMss.direction} MSS pending 1/2 · P2 ${formatPriceSmart(structure.pendingMss.price)}`] : []),
               ];
-              const hdrH = 14 + header.length * 18;
               exportCanvas.width = canvas.width;
-              exportCanvas.height = canvas.height + hdrH;
               const ectx = exportCanvas.getContext('2d');
               if (!ectx) return;
+              // Wrap at the displayed width so phone exports stay readable at any pixel density.
+              const ratio = canvas.width / size.width;
+              const font = `bold ${13 * ratio}px "JetBrains Mono", ui-monospace, monospace`;
+              ectx.font = font;
+              const maxWidth = Math.max(1, canvas.width - 18 * ratio);
+              const rows = header.flatMap(text => {
+                const lines: string[] = [];
+                let row = '';
+                for (const part of text.split(' · ')) {
+                  const next = row ? row + ' · ' + part : part;
+                  if (ectx.measureText(next).width <= maxWidth) {
+                    row = next;
+                    continue;
+                  }
+                  if (row) lines.push(row);
+                  row = '';
+                  for (const word of part.split(' ')) {
+                    const phrase = row ? row + ' ' + word : word;
+                    if (row && ectx.measureText(phrase).width > maxWidth) {
+                      lines.push(row);
+                      row = word;
+                    } else row = phrase;
+                  }
+                }
+                return [...lines, row];
+              });
+              const hdrH = Math.ceil((14 + rows.length * 18) * ratio);
+              exportCanvas.height = canvas.height + hdrH;
               ectx.fillStyle = '#131820';
               ectx.fillRect(0, 0, exportCanvas.width, hdrH);
               ectx.fillStyle = '#e2e8f0';
-              ectx.font = 'bold 13px "JetBrains Mono", ui-monospace, monospace';
+              ectx.font = font;
               ectx.textBaseline = 'middle';
-              header.forEach((text, i) => ectx.fillText(text, 9, 16 + i * 18, Math.max(1, canvas.width - 18)));
+              rows.forEach((text, i) => ectx.fillText(text, 9 * ratio, (16 + i * 18) * ratio, maxWidth));
               ectx.drawImage(canvas, 0, hdrH);
               const svg = containerRef.current?.querySelector<SVGSVGElement>('svg[data-study-drawings]');
               if (svg) {
-                const ratio = canvas.width / size.width;
                 await drawManualSvgOnCanvas(svg, ectx, 0, hdrH, plotWidth * ratio, plotHeight * ratio);
               }
               const link = canvas.ownerDocument.createElement('a');
@@ -1302,6 +1316,19 @@ export function LiveCandlestickChart({
           </button>
         </div>
       </div>
+
+      {reference && (
+        <div
+          data-testid="ms-zone-reference"
+          className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b px-3 py-1.5 text-xs leading-5 tabular-nums ${
+            isLightCanvas ? 'border-teal-700/40 bg-teal-50 text-teal-950' : 'border-teal-300/30 bg-[#102c32] text-teal-100'
+          }`}
+          title="Nearest visible area to the last completed candle. Measured to the closest edge."
+        >
+          <strong>{reference.summary}</strong>
+          <span>{reference.details}</span>
+        </div>
+      )}
 
       {/* Interactive Canvas Viewport */}
       <div

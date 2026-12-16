@@ -73,7 +73,8 @@ import {
   resolveEffectiveOverlayStates,
   type OverlayViewport,
   resolveInitialDisplayMode,
-  zoneStudyReference,
+  describeZoneReference,
+  lastReferenceCandle,
   resolveSelectedMarkFromSourcesAtCutoff,
   selectContextScenario,
   visibleContextAreas,
@@ -1272,7 +1273,7 @@ export function LiveMarkingPanel({
 
   const contextAreas = visibleContextAreas(selectContextAreas(primaryStructure, effectivePrimaryCandles, effectiveCutoff), overlays, appearance);
   const scenarioPause = showProjection && freshPlan ? planScenario(freshPlan, effectivePrimaryCandles).reason : null;
-  const zoneReferenceClose = effectivePrimaryCandles.filter(c => c.isClosed && !c.isPartial).at(-1)?.close;
+  const zoneCandle = lastReferenceCandle(effectivePrimaryCandles, effectiveCutoff);
   const visibleContextScenario = selectContextScenario({
     showProjection,
     atLatest: viewport?.atLatest ?? false,
@@ -1280,8 +1281,9 @@ export function LiveMarkingPanel({
     currentPlan: freshPlan ?? null,
     contextAreas,
     parentDirection: primaryStructure?.parentDirection,
-    lastPrice: zoneReferenceClose,
+    lastPrice: zoneCandle?.close,
   });
+  const zoneReference = describeZoneReference(visibleContextScenario, zoneCandle);
 
 
   // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events (suppressed in Step 2 check mode)
@@ -1653,10 +1655,8 @@ export function LiveMarkingPanel({
                   </strong>{showProjection && ' · '}
                 </span>
               )}
-              {visibleContextScenario ? (
-                'Zone reference · ' +
-                (zoneStudyReference(visibleContextScenario, zoneReferenceClose)?.distance ?? 'distance unavailable') +
-                ' · no entry'
+              {zoneReference ? (
+                'Nearest visible area · ' + zoneReference.caption + ' · no entry'
               ) :
                 showProjection && viewport && !viewport.atLatest ? 'Projection paused · return to latest' :
                 showProjection && !freshPlan ? 'No matching zone reference' :

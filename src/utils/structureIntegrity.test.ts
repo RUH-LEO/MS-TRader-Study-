@@ -31,6 +31,58 @@ function run(rows: LiveCandle[], tf: LiveTimeframe, mirror = false) {
 
 for (const mirrored of [false, true]) {
   const side = mirrored ? 'bearish' : 'bullish';
+  test(side + ' alternate pivot becomes P1 only at the formation close', () => {
+    const before = fixture.slice(0, 13);
+    const formation = bar(13, 105.5, 106, 98, 99);
+    const after = run([...before, formation], '15m', mirrored);
+    const item = after.points.find(point => point.pointKey === '1' && point.extremeIdx === 10)!;
+    assert.equal(item.extremeTime, fixture[10].openTime);
+    assert.equal(item.pivotConfirmTime, fixture[11].closeTime + 1);
+    assert.equal(item.confirmCandleOpenTime, formation.openTime);
+    assert.equal(item.confirmTime, formation.closeTime + 1);
+    assert.equal(item.confirmIdx, after.events.find(event => event.kind === 'BOS')!.candleIdx);
+    assert.equal(classifyMarkForInspector({ kind: 'point', item }, []).confirmationUtc, '2026-11-02 11:30 UTC');
+    for (const rows of [before.slice(0, 12), before, [...before, { ...formation, isClosed: false }]]) {
+      assert.ok(!run(rows, '15m', mirrored).points.some(point => point.id === item.id));
+    }
+  });
+
+  test(side + ' first variation void stays on the breaking candle and requires its close', () => {
+    const before = [...fixture, bar(20, 117.5, 120, 117, 119), bar(21, 119, 122, 118, 121),
+      bar(22, 121, 121.5, 116, 117), bar(23, 117, 118, 115, 115.5)];
+    const decision = bar(24, 115.5, 124, 115, 123);
+    const event = (isClosed: boolean) => run([...before, { ...decision, isClosed }], '15m', mirrored)
+      .events.find(row => row.kind === 'FIRST_VAR_VOID');
+    assert.equal(event(false), undefined);
+    const item = event(true)!;
+    assert.equal(item.time, decision.openTime);
+    assert.equal(item.confirmationTime, decision.closeTime + 1);
+    assert.equal(classifyMarkForInspector({ kind: 'event', item }, []).confirmationUtc, '2026-11-02 14:15 UTC');
+  });
+
+  test(side + ' mother candle reports each outcome at the decision close and leaves active bars pending', () => {
+    const mother = bar(1, 110, 111, 106, 107);
+    const before = [bar(0, 100, 110.5, 99.5, 110), mother, bar(2, 108, 109.5, 106.5, 108)];
+    const findMother = (decision: LiveCandle) => run([...before, decision], '15m', mirrored)
+      .motherCandles.find(row => row.openTime === mother.openTime)!;
+    for (const [status, decision, badge] of [
+      ['qualified', bar(3, 107, 108, 105, 105.5), 'CONFIRMED'],
+      ['cancelled', bar(3, 109, 112.5, 108.5, 111.5), 'DRAFT'],
+      ['unresolved', bar(3, 108, 110.5, 107, 109.5), 'UNRESOLVED'],
+    ] as const) {
+      const active = findMother({ ...decision, isClosed: false });
+      assert.equal(active.status, 'active');
+      assert.equal(classifyMarkForInspector({ kind: 'mother', item: active }, []).confirmationUtc, null);
+      const item = findMother(decision);
+      assert.equal(item.status, status);
+      assert.equal(item.decisionCandleTime, decision.openTime);
+      assert.equal(item.resolvedAt, decision.closeTime + 1);
+      const summary = classifyMarkForInspector({ kind: 'mother', item }, []);
+      assert.equal(summary.evidenceBadge, badge);
+      assert.equal(summary.confirmationUtc, '2026-11-02 09:00 UTC');
+    }
+  });
+
   test(side + ' parent changes context only at the MSS decision, preserving pre-shift local history', () => {
     const rows = [...fixture, first, second];
     const shifted = run(rows, '15m', mirrored);

@@ -1149,6 +1149,8 @@ export function evaluateSbtStudySignals(params: {
         const ev = p.evidence.find(e => e.openTime === p.extremeTime);
         return ev ? (isLong ? ev.high : ev.low) : p.price;
       };
+      const reachesWick = (bar: LiveCandle, p: typeof point) =>
+        isLong ? bar.high >= rawWick(p) : bar.low <= rawWick(p);
       const entryRef = next ? next.open : c.close;
       const candidates = primary.points.filter(p => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' &&
         p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i &&
@@ -1157,19 +1159,24 @@ export function evaluateSbtStudySignals(params: {
           e.scope === 'parent' && e.kind === 'MSS' && e.direction !== point.direction &&
           e.candleIdx > p.confirmIdx! && e.candleIdx <= i,
         ) &&
-        // Must remain unswept before trigger candle i
-        !candles.slice(p.confirmIdx + 1, i).some(bar =>
-          bar.isClosed && (isLong ? bar.high >= rawWick(p) : bar.low <= rawWick(p)),
-        ));
+        // Select from the swings still untouched at the start of the trigger.
+        !candles.slice(p.confirmIdx + 1, i).some(bar => bar.isClosed && reachesWick(bar, p)));
       // The next open can spend the trigger's target, never replace it.
       const external = candidates.filter(p => isLong ? rawWick(p) > c.close : rawWick(p) < c.close)
         .sort((a,b) => b.extremeTime-a.extremeTime)[0];
+      // L13 leaves reuse of an M8 swing reached on the recovery candle unresolved.
+      // Keep that swing for review without substituting an older one.
+      const reviewTarget = isM8 && external != null && reachesWick(c, external);
+      const target = external && !reviewTarget ? rawWick(external) : NaN;
+      const targetLabel = reviewTarget ? 'TP1 pending · trigger reached the external swing'
+        : external ? 'External confirmed swing wick · study setting' : isM8 ? 'TP1 pending' : 'TP1 pending evidence';
+      const swingRole = reviewTarget ? 'External swing for review ' : 'External target ';
       const nextEntry = next ? next.open : NaN;
       add(model,isM8 ? 'Model 8 · Clean Level 1 Sweep' : 'Model 7 · Retested Level 2 Sweep',
         isLong ? 'long':'short',point.id,i,i+1,nextEntry,{bottom:Math.min(sweep,entryRef),top:Math.max(sweep,entryRef)},
-        sweep,external ? rawWick(external) : NaN,external ? 'External confirmed swing wick · study setting' : isM8 ? 'TP1 pending' : 'TP1 pending evidence',
+        sweep,target,targetLabel,
         [toEv('Source '+point.pointKey,source),...(priorBeyond ? [toEv('Initial close beyond',prev)] : []),
-          ...(external ? [toEv('External target '+external.id,candles[external.extremeIdx])] : [])],
+          ...(external ? [toEv(swingRole+external.id,candles[external.extremeIdx])] : [])],
         'L13 28:53–37:30', 'Sweep recovery' + (isM8 && isLong ? ' · bullish TP1 word “excel” interpreted as external in translation' : ''),
         sweepSource, 'next-open');
       break;

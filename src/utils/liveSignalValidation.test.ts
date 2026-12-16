@@ -1439,11 +1439,11 @@ test('QML/Breaker labels follow their own layers (independent of Entry/SL/TP), c
   assert.ok(signalsOff.texts.some((t) => t.includes('Area 1 · QML')));
   assert.ok(signalsOff.texts.some((t) => t.includes('Area 2 · Breaker')));
   assert.equal(signalsOff.texts.filter((t) => /breaker/i.test(t)).length, 1);
-  assert.equal(signalsOff.texts.filter((t) => /qml/i.test(t)).length, 1);
+  assert.equal(signalsOff.texts.filter((t) => /Area 1 · QML/i.test(t)).length, 1);
   assert.ok(signalsOff.hits.some((hit) => hit.id === 'brk-area-2-top-edge'));
   assert.ok(signalsOff.hits.some((hit) => hit.id === 'qml-area-1-top-edge'));
   // With no setup, render a distance only, never hypothetical candles or a fill.
-  assert.ok(signalsOff.texts.some((t) => /^Zone reference · .* · no entry$/.test(t)));
+  assert.ok(signalsOff.texts.includes('1m QML 8.77% below last close'));
   assert.equal(signalsOff.texts.some((t) => /\bfilled\b/i.test(t)), false);
 
   // 2. Entry/SL/TP ON, but QML & Breaker boxes OFF -> Area labels MUST be hidden

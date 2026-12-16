@@ -83,6 +83,41 @@ test('both sweep models keep the original wick on valid, equal and through opens
   }
 });
 
+test('M8 keeps TP1 pending when the recovery touches or crosses the selected external wick before entry', () => {
+  for (const bearish of [false, true]) for (const twoBars of [false, true]) {
+    const { candles, flip, px, structure, planAt } = sweepFixture('M8', bearish, twoBars);
+    // The filtered point is 109, but the original wick is 110. An older swing
+    // at 115 must not silently become the target if the trigger reaches 110.
+    const swing = structure.points[2];
+    candles[2] = flip(bar(2, 94, 115, 94, 105));
+    structure.points.push({ ...swing, id: 'older', price: px(115), extremeIdx: 2, extremeTime: candles[2].openTime,
+      confirmIdx: 3, confirmTime: candles[3].closeTime + 1 });
+    swing.price = px(109);
+    swing.evidence = [{ ...candles[3], role: 'Original wick' }];
+    const recovery = (high: number) => [...candles.slice(0, 5), flip(bar(5, twoBars ? 99 : 103, high, 98, 104))];
+    assert.equal(planAt(recovery(109)).tp1, px(110));
+
+    for (const high of [110, 111]) {
+      const trigger = recovery(high);
+      const waiting = planAt(trigger);
+      assert.equal(waiting.lifecycleState, 'waiting-next-open');
+      assert.ok(Number.isNaN(waiting.tp1));
+      const bars = [...trigger, flip(bar(6, 105, 111, 104, 106))];
+      const plan = planAt(bars);
+      assert.equal(plan.id, waiting.id);
+      assert.equal(plan.entryPrice, px(105));
+      assert.equal(plan.stopLoss, px(twoBars ? 96 : 98));
+      assert.equal(plan.lifecycleState, 'active');
+      assert.equal(plan.planStatus, 'watch');
+      assert.match(plan.planReason!, /TP1 pending.*trigger.*external swing/i);
+      assert.ok(Number.isNaN(plan.tp1) && Number.isNaN(plan.tp2));
+      assert.equal(plan.riskReward, null);
+      assert.deepEqual(eligibleStudyPlanLines(plan).map(line => line.key), ['entry', 'sl']);
+      assert.equal(plan.evidence.find(e => e.role.startsWith('External swing for review'))?.openTime, candles[3].openTime);
+    }
+  }
+});
+
 test('sweep stop evidence belongs to the extreme candle, independently of the recovery close', () => {
   for (const model of ['M7', 'M8'] as const) for (const bearish of [false, true]) {
     for (const twoBars of [false, true]) {

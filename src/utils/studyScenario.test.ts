@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { LiveCandle, StructureBoxZone, StudyTradeSignal } from '../types/liveMarking';
-import { getCoreStructureOverlays, selectContextScenario, sweepKey, visibleContextAreas, visibleImportedMarks, zoneStudyReference } from './chartDisplayModes';
+import { describeZoneReference, getCoreStructureOverlays, lastReferenceCandle, selectContextScenario, sweepKey, visibleContextAreas, visibleImportedMarks, zoneStudyReference } from './chartDisplayModes';
 import type { CrossTfOverlayItem, StructureEventMark } from '../types/liveMarking';
 import { DEFAULT_APPEARANCE } from '../components/chartAppearance';
 import { renderChartMarks } from '../components/chartMarkRenderer';
@@ -17,6 +17,47 @@ test('zone reference uses the closest actual edge without a time horizon', () =>
   assert.equal(zoneStudyReference({ bottom: 90, top: 110 }, 100)?.distance, 'inside zone');
   assert.equal(zoneStudyReference({ bottom: 110, top: 90 }, 100), undefined);
   assert.equal(zoneStudyReference({ bottom: 90, top: 110 }, undefined), undefined);
+});
+
+test('5m last close names the tested area, holds through quote updates and rolls at a completed boundary', () => {
+  const closeAt = Date.parse('2026-12-16T18:45:00Z');
+  const breaker = { bottom: 42967, top: 43027, sourceTf: '5m', kind: 'BRK',
+    status: 'tested', scope: 'parent' } as StructureBoxZone;
+  const candle = { ...closed(43004, 90), closeTime: closeAt - 1, firstKnownTime: closeAt };
+  const next = { ...closed(43347, 355), closeTime: closeAt + 299999, firstKnownTime: closeAt + 300000 };
+  const label = 'Last close 43,004 inside tested 5m breaker · 18:45 UTC · no entry';
+  for (const other of [next, { ...next, close: 43243.5, isClosed: false },
+    { ...candle, isPartial: true }, { ...candle, hasConflict: true }]) {
+    const known = lastReferenceCandle([candle, other], closeAt);
+    assert.equal(known, candle);
+    const ref = describeZoneReference(breaker, known);
+    assert.equal(ref?.summary, label);
+    assert.equal(ref?.details, 'parent · 42,967–43,027');
+    assert.equal(ref?.price, 43004);
+  }
+  assert.equal(lastReferenceCandle([{ ...candle, firstKnownTime: undefined }], closeAt - 1), undefined);
+  assert.equal(lastReferenceCandle([{ ...candle, firstKnownTime: closeAt + 1 }], closeAt), undefined);
+  assert.equal(lastReferenceCandle([{ ...candle, hasGap: true, gapBeforeMs: 0 }], closeAt), undefined);
+  const known = lastReferenceCandle([candle, next], closeAt + 300000);
+  const qml = { ...breaker, kind: 'QML' as const, bottom: 43334, top: 43591 };
+  assert.equal(describeZoneReference(qml, known)?.summary, 'Last close 43,347 inside tested 5m QML · 18:50 UTC · no entry');
+  assert.match(describeZoneReference({ ...qml, bottom: 43347, top: 43347 }, known)?.summary ?? '', /at tested 5m QML level/);
+});
+
+test('nearest matching boundary beats midpoint and invalid or hidden references never win', () => {
+  const qml = { bottom: 41717, top: 45499, direction: 'bearish' } as StructureBoxZone;
+  const brk = { ...qml, bottom: 45500, top: 45945 };
+  const params = { showProjection: true, atLatest: true, currentPlan: null, parentDirection: 'bearish' as const,
+    contextAreas: [brk, qml], lastPrice: 45000 };
+  assert.equal(selectContextScenario(params), qml);
+  assert.equal(selectContextScenario({ ...params, lastPrice: 45499 }), qml);
+  assert.equal(selectContextScenario({ ...params, lastPrice: 45500 }), brk);
+  assert.equal(selectContextScenario({ ...params, lastPrice: undefined }), undefined);
+  assert.equal(selectContextScenario({ ...params, contextAreas: [{ ...qml, top: NaN }, brk] }), brk);
+  assert.equal(selectContextScenario({ ...params, contextAreas: [{ ...qml, direction: 'bullish' }, brk] }), brk);
+  assert.equal(selectContextScenario({ ...params, contextAreas: [brk, { ...qml, bottom: 45002, top: 48001 }] })?.bottom, 45002);
+  assert.equal(zoneStudyReference({ bottom: 42924, top: 43004 }, 42922)?.distance, '<0.01% above');
+  assert.equal(zoneStudyReference({ bottom: 42901, top: 42921 }, 42922)?.distance, '<0.01% below');
 });
 
 test('no-entry reference paints a label without any projected candle bodies', () => {
@@ -37,7 +78,7 @@ test('no-entry reference paints a label without any projected candle bodies', ()
     structure: null, imports: [], signals: [], importedPlans: [], selectedId: null,
     priceToY: p => (65000 - p) / 80, timeToX: () => 40, formatPrice: String,
     drawCandles: () => {}, fontOffset: 0 });
-  assert.ok(texts.includes('Zone reference · 24.60% above · no entry'));
+  assert.ok(texts.includes('1d QML 24.60% above last close'));
   assert.equal(bodies, 0);
 });
 
@@ -76,7 +117,7 @@ test('stop review and pending P3 block both trade and fallback scenarios without
   const review = { ...base, entryPrice: 3614.5, stopLoss: 3614.6, tp1: 3603.1,
     stopEvidence: { reviewReason: 'Earlier QML tested' } } as StudyTradeSignal;
   const pending = { ...base, entryPrice: 3604.1, stopLoss: 3628.5, tp1: NaN, tp1Label: 'TP1 pending · P3 confirmation required' };
-  const ctx = { currentPlan: null, atLatest: true, showProjection: true, contextAreas: [
+  const ctx = { currentPlan: null, atLatest: true, showProjection: true, lastPrice: 3612.9, contextAreas: [
     { direction: 'bearish', top: 3628.5, bottom: 3612.3 } as StructureBoxZone] };
   assert.ok(selectContextScenario(ctx));
   for (const plan of [review, pending]) {

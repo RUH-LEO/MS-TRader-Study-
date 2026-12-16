@@ -1,6 +1,7 @@
 import type { ChartAppearance } from '../components/chartAppearance';
 import type {
   AutoFib,
+  LiveCandle,
   CrossTfOverlayItem,
   StructureEventMark,
   LiveDisplayMode,
@@ -13,6 +14,7 @@ import type {
   WhyMarkTarget,
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
+import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
 import { selectFreshAutoFib } from './autoFibs';
 import { eligibleStudyPlanLines, hasNoStudyEntry, requiresStopReview, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
 
@@ -284,7 +286,9 @@ export function classifyMarkForInspector(
         p.scope === 'parent'
           ? `Parent ${p.direction} structure pivot ${p.label} anchoring trend leg & zone origin.`
           : `Local ${p.direction} wave pivot ${p.label} tracking internal retracement or handoff.`,
-      triggerReason: rule.summary,
+      triggerReason: p.pivotConfirmTime == null
+        ? rule.summary
+        : `${rule.summary}. Pivot confirmed at ${fmtUtc(p.pivotConfirmTime)}. The later break of structure established P1.`,
       originDescription: `${p.sourceTf} closed extreme candle (${fmtUtc(p.extremeTime) ?? 'n/a'})`,
       exactBounds:
         p.rawPrice != null
@@ -461,7 +465,7 @@ export function classifyMarkForInspector(
       exactBounds: `Open→Far ${fmtNum(m.openPrice)} → ${fmtNum(m.qualifyBoundaryPrice)} · Near Tip ${fmtNum(tipPrice)}`,
       sourceTf: m.sourceTf,
       formationUtc: fmtUtc(m.openTime),
-      confirmationUtc: fmtUtc(m.decisionCandleTime),
+      confirmationUtc: fmtUtc(m.resolvedAt),
       groundedLectureRef,
       validityStatus:
         m.status === 'unresolved'
@@ -789,8 +793,45 @@ export function zoneStudyReference(area: Pick<StructureBoxZone, 'bottom' | 'top'
   const delta = price - close;
   const percent = Math.abs(delta) / close * 100;
   const distance = delta === 0 ? (area.bottom === area.top ? 'at level' : 'inside zone')
-    : `${percent.toFixed(2)}% ${delta > 0 ? 'above' : 'below'}`;
+    : `${percent < 0.01 ? '<0.01' : percent.toFixed(2)}% ${delta > 0 ? 'above' : 'below'}`;
   return { price, distance };
+}
+
+export function isReferenceCandle(c: LiveCandle, cutoff = Infinity) {
+  return isCompleteStudyEvidenceBar(c) && getCloseBoundaryTimeMs(c.closeTime) <= cutoff &&
+    (c.firstKnownTime == null || c.firstKnownTime <= cutoff);
+}
+
+/** A changing midpoint or an unfinished bar must never change the selected reference. */
+export function lastReferenceCandle(candles: readonly LiveCandle[], cutoff = Infinity) {
+  for (let i = candles.length - 1; i >= 0; i--) {
+    const c = candles[i];
+    if (isReferenceCandle(c, cutoff)) return c;
+  }
+}
+
+const referencePrice = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 15 });
+
+export function describeZoneReference(area?: StructureBoxZone, candle?: LiveCandle) {
+  if (!area || !candle || !isReferenceCandle(candle)) return;
+  const ref = zoneStudyReference(area, candle.close);
+  if (!ref) return;
+  const level = area.top === area.bottom;
+  const kind = area.kind === 'QML' ? 'QML' : 'breaker';
+  const name = `${area.sourceTf} ${kind}${level ? ' level' : ''}`;
+  const qualifier = `${area.status} ${name}`;
+  const location = ref.price === candle.close ? (level ? 'at' : 'inside') : undefined;
+  const price = referencePrice.format(candle.close);
+  const closeUtc = new Date(getCloseBoundaryTimeMs(candle.closeTime)).toISOString().slice(11, 16) + ' UTC';
+  const relation = location ? `${location} ${qualifier}` : `· ${qualifier} ${ref.distance}`;
+  const bounds = level ? referencePrice.format(area.bottom)
+    : `${referencePrice.format(area.bottom)}–${referencePrice.format(area.top)}`;
+  return {
+    price: ref.price,
+    summary: `Last close ${price} ${relation} · ${closeUtc} · no entry`,
+    caption: location ? `Last close ${location} ${name}` : `${name} ${ref.distance} last close`,
+    details: `${area.scope} · ${bounds}${area.oversizedOverrideApplied ? ' · research bounds' : ''}`,
+  };
 }
 
 export function selectContextScenario(params: {
@@ -815,13 +856,14 @@ export function selectContextScenario(params: {
   // A watch owns its scenario even while TP1 is pending or its stop is under review.
   if (currentPlan) return undefined;
   const expectedDir = parentDirection && parentDirection !== 'neutral' ? parentDirection : undefined;
-  const price = lastPrice ?? 0;
-  return [...contextAreas]
-    .filter((area) => !expectedDir || area.direction === expectedDir)
-    .sort(
-      (a, b) =>
-        Math.abs((a.bottom + a.top) / 2 - price) -
-        Math.abs((b.bottom + b.top) / 2 - price),
-    )[0];
+  // Match the chart distance to the nearest visible boundary. A containing zone
+  // has distance zero. Preserve the previous midpoint preference only for ties.
+  if (lastPrice == null || !Number.isFinite(lastPrice) || lastPrice <= 0) return undefined;
+  const gap = (area: StructureBoxZone) => Math.max(area.bottom - lastPrice, lastPrice - area.top, 0);
+  const midpointGap = (area: StructureBoxZone) => Math.abs((area.top + area.bottom) / 2 - lastPrice);
+  return contextAreas
+    .filter(area => (!expectedDir || area.direction === expectedDir) &&
+      Number.isFinite(area.bottom) && Number.isFinite(area.top) && area.bottom <= area.top)
+    .sort((a, b) => gap(a) - gap(b) || midpointGap(a) - midpointGap(b))[0];
 }
 

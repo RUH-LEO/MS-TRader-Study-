@@ -153,6 +153,9 @@ export interface StructurePointMark {
   price: number;
   extremeTime: number;
   extremeIdx: number;
+  /** Earlier retracement close for an alternate pivot that only becomes P1 at the formation break. */
+  pivotConfirmTime?: number;
+  /** Close boundary when this point first becomes known in its structural role. */
   confirmTime: number | null;
   confirmCandleOpenTime?: number | null;
   confirmIdx: number | null;
@@ -277,8 +280,10 @@ export interface MotherCandleBox {
   cancelBoundaryPrice: number;
   qualifyBoundaryPrice: number;
   status: 'active' | 'qualified' | 'cancelled' | 'unresolved';
+  /** Decision close boundary, including cancelled and unresolved outcomes. */
   resolvedAt?: number;
   resolutionNote?: string;
+  /** Decision bar open, used to anchor the chart marker. */
   decisionCandleTime?: number;
   decisionClosePrice?: number;
   unresolvedSubcase?: 'a' | 'b';

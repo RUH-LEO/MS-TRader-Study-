@@ -15,7 +15,7 @@ import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFr
 import { planScenario, type HypotheticalScenarioBar } from '../utils/studyScenario';
 export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
-import { autoFibIntersectsViewport, selectNativeAutoFib, sweepKey, zoneStudyReference } from '../utils/chartDisplayModes';
+import { autoFibIntersectsViewport, selectNativeAutoFib, sweepKey, describeZoneReference, lastReferenceCandle } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { clamp } from './chartNavigation';
 import { placePriceRail } from './priceRail';
@@ -1339,15 +1339,17 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   if (!check && s.contextScenario && !s.currentPlan && !s.projection) {
     const area = s.contextScenario;
-    const candle = (s.seriesCandles ?? s.candles).filter(c => c.isClosed && !c.isPartial).at(-1);
-    const ref = zoneStudyReference(area, candle?.close);
+    const candle = lastReferenceCandle(s.seriesCandles ?? s.candles, s.effectiveCutoff);
+    const ref = describeZoneReference(area, candle);
     if (ref) {
       const y = priceToY(ref.price);
       const color = appearance.layers[area.kind === 'QML' ? 'qml' : 'breaker'].color;
       const right = width - gutter - 3;
       queue('signals', () => line(Math.max(0, right - 64), y, right, y, color, 1.5, 'dashed'));
-      addLabel({ id: 'scenario-caption', layer: 'signals', edge: true, x: right, y, color,
-        status: 'watch', text: `Zone reference · ${ref.distance} · no entry` });
+      // A dedicated row carries the complete reference even off scale or in a narrow pane.
+      // Keep the dashed edge visible without squeezing a second caption over phone candles.
+      if (!narrow) addLabel({ id: 'scenario-caption', layer: 'signals', edge: true, x: right, y,
+        color: '#f8fafc', status: 'watch', text: ref.caption });
     }
   }
   if (s.projection && !check) {

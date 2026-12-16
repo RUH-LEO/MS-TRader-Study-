@@ -691,9 +691,18 @@ test('Frozen BTC 15m window: SHA-256 integrity, determinism, and zero-repaint re
   ]);
   assert.equal(resFilterOff.points.find((p) => p.scope === 'parent' && p.pointKey === '2')?.price, 50823);
   const alternate = resFilterOn.points.find((p) => p.scope === 'parent' && p.pointKey === '1' && p.price === 51251);
-  assert.equal(alternate?.rule.ruleId, 'L03-R03');
-  assert.equal(alternate?.confirmCandleOpenTime, Date.parse('2026-12-04T09:45:00Z'));
-  assert.equal(alternate?.confirmTime, Date.parse('2026-12-04T10:00:00Z'));
+  assert.ok(alternate);
+  assert.equal(alternate.rule.ruleId, 'L03-R03');
+  assert.equal(alternate.pivotConfirmTime, Date.parse('2026-12-04T10:00:00Z'));
+  assert.equal(alternate.evidence.find(row => row.closeTime === alternate.pivotConfirmTime! - 1)?.openTime,
+    Date.parse('2026-12-04T09:45:00Z'));
+  assert.equal(alternate.confirmCandleOpenTime, Date.parse('2026-12-04T10:15:00Z'));
+  assert.equal(alternate.confirmTime, Date.parse('2026-12-04T10:30:00Z'));
+  const alternateInspector = renderToStaticMarkup(createElement(WhyMarkInspectorPanel, {
+    selectedMark: { kind: 'point', item: alternate }, codebookRules: [], onClearSelection: () => {},
+  }));
+  assert.match(alternateInspector, /Pivot confirmed at 2026-12-04 10:00 UTC/);
+  assert.match(alternateInspector, /P1 confirmed by BOS<\/span><span[^>]*>Opens 2026-12-04 10:15 UTC · closes 2026-12-04 10:30 UTC/);
 
   // Zero-repaint check across the last 60 candles of the frozen BTC window
   const seenPts = new Map<string, StructurePointMark>();
