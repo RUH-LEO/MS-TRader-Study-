@@ -50,3 +50,21 @@ test('explain display floor, missing history or gaps without forcing a model tri
   const next={...signal,time:60,triggerConfirmedAt:60,entryTiming:'next-open' as const,entryPrice:NaN};
   assert.equal(status({candidates:manualStudyCandidates([next],[touch],'1m',60,true)}),'next-open');
 });
+
+test('rejected next opens stay inspectable without displaying an executed entry or R', () => {
+  const trigger = bar(0,59);
+  for (const [direction,stopLoss,tp1] of [['long',90,110],['short',110,90]] as const) {
+    for (const [open,expected] of [[stopLoss,'blocked'],[tp1,'spent']] as const) {
+      const opened = bar(60,119,open);
+      const signal={time:60,timeframe:'1m',triggerConfirmedAt:60,entryPrice:open,stopLoss,tp1,tp2:NaN,
+        direction,entryTiming:'next-open'} as StudyTradeSignal;
+      const [row]=manualStudyCandidates([signal],[trigger,opened],'1m',opened.closeTime);
+      assert.ok(row,'keep rejected setup in the study history');
+      assert.equal(row.isCurrent,false);
+      assert.equal(row.signal.lifecycleState,expected);
+      assert.equal(row.rows[0].price,null);
+      assert.equal(row.rows[2].ratio,null);
+      assert.equal(row.rows[0].note,'No entry');
+    }
+  }
+});

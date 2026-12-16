@@ -611,6 +611,14 @@ test('lifecycle handles waiting-next-open at closed trigger, ambiguous intrabar 
   assert.equal(selectFreshStudyPlan([activePlan], [b0, b1Both], b1Both.closeTime), undefined);
   const ordinaryEntry = mkCandle(1,104,108,102,105,true);
   const afterGap = mkCandle(3,105,117,102,114,true);
+  const formingEntry = {...ordinaryEntry,isClosed:false,isPartial:true};
+  const competingOpen = {...formingEntry,open:105};
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,formingEntry],formingEntry.openTime).state,'active');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,formingEntry,{...formingEntry}],formingEntry.openTime).state,'active');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,formingEntry,competingOpen],formingEntry.openTime).state,'blocked');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,competingOpen,formingEntry],formingEntry.openTime).state,'blocked');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,competingOpen],formingEntry.openTime).state,'blocked');
+  assert.equal(evaluateSignalLifecycle(activePlan,[b0,formingEntry,afterGap],formingEntry.openTime).state,'active');
   const entryGap = evaluateSignalLifecycle(activePlan,[b0,afterGap],afterGap.closeTime);
   assert.equal(entryGap.state,'blocked');
   assert.equal(entryGap.expectedNextOpenTime,ordinaryEntry.openTime);

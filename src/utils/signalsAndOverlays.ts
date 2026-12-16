@@ -352,13 +352,22 @@ export function evaluateSignalLifecycle(
       ...(isNextOpen ? { expectedNextOpenTime: signal.time } : {}),
     };
   }
-  const entryBarOpened = candles.some(
-    (c) =>
-      c.openTime === signal.time &&
-      c.openTime <= cutoff &&
-      !c.hasGap &&
-      !(c.isClosed && c.isPartial),
-  );
+  // Only the open is observable before the entry candle closes. Duplicate rows
+  // with different opens or a stale plan price cannot establish an entry.
+  const observedOpens = isNextOpen && signal.time <= cutoff
+    ? new Set(candles.filter(c => c.openTime === signal.time && !c.hasGap &&
+        !(c.isClosed && c.isPartial) && Number.isFinite(c.open) && c.open > 0).map(c => c.open))
+    : new Set<number>();
+  const entryBarOpened = observedOpens.size === 1;
+  if (observedOpens.size > 1 || (entryBarOpened && Number.isFinite(signal.entryPrice) && !observedOpens.has(signal.entryPrice))) {
+    return {
+      state:'blocked',
+      reason: observedOpens.size > 1
+        ? 'Blocked · conflicting observed prices at the scheduled open (no entry)'
+        : 'Blocked · plan price does not match the observed scheduled open (no entry)',
+      resolvedAt:signal.time, resolvedCandleTime:signal.time, expectedNextOpenTime:signal.time,
+    };
+  }
   const firstLaterClosedBar = candles.reduce<LiveCandle | undefined>((first,c) =>
     c.isClosed && !c.isPartial && c.openTime > signal.time && c.closeTime <= cutoff &&
     (!first || c.openTime < first.openTime) ? c : first, undefined);
@@ -406,7 +415,7 @@ export function evaluateSignalLifecycle(
         state: 'blocked',
         reason: 'Blocked · entry opened at or beyond structural SL',
         resolvedAt: signal.time,
-        resolvedCandleTime: signal.time,
+        resolvedCandleTime: signal.time, ...(isNextOpen ? {expectedNextOpenTime:signal.time} : {}),
       };
     }
     if (
@@ -418,14 +427,14 @@ export function evaluateSignalLifecycle(
         state: 'spent',
         reason: 'Spent · next open already cleared TP1',
         resolvedAt: signal.time,
-        resolvedCandleTime: signal.time,
+        resolvedCandleTime: signal.time, ...(isNextOpen ? {expectedNextOpenTime:signal.time} : {}),
       };
     }
     return {
       state: 'blocked',
       reason: signal.planReason ?? geom.reason,
       resolvedAt: signal.time,
-      resolvedCandleTime: signal.time,
+      resolvedCandleTime: signal.time, ...(isNextOpen ? {expectedNextOpenTime:signal.time} : {}),
     };
   }
 
