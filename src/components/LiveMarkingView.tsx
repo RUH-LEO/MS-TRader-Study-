@@ -2,6 +2,9 @@ import { planScenario, stopSummary } from '../utils/studyScenario';
 import { requiresStopReview } from '../utils/signalsAndOverlays';
 import { passesManualStudyFloor, manualStudyCandidates, manualStudyEvidenceStatus, manualStudyStructureLinks, replayEntrySeries, replayEvidenceBars, replayHistoryWindow, replayTimeline } from '../utils/manualStudyDisplay';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { hasCurrentAuxiliaryHistory, linkedHistoryIssue, type LinkedInput } from '../utils/linkedHistory';
+import { useLinkedStudyHistory } from './useLinkedStudyHistory';
+import { Model6Evidence } from './Model6Evidence';
 import {
   Bell,
   ChevronDown,
@@ -86,8 +89,9 @@ import {
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
 } from '../utils/structureEngine';
-import { auditRecord, downloadStudyAudit, evaluateDeskStructure, historyLines, historyRevision, initialStudyBars, studyWindow } from '../utils/studyHistory';
-import { latestReturnShift, returnView, returnName, returnPrice, returnSummary } from '../utils/returnDisplay';
+import { auditRecord, downloadStudyAudit, evaluateDeskStructure, historyLines, historyRevision, initialStudyBars, rememberStudyOrigin, studyWindow } from '../utils/studyHistory';
+import { latestReturnShift, returnView, returnName, returnPrice, returnSummary, returnGroupStatus } from '../utils/returnDisplay';
+import { explainEmptySetup } from '../utils/setupExplanation';
 import {
   aggregateCandlesUtc,
   buildTimeframeCapabilities,
@@ -681,7 +685,7 @@ export function LiveMarkingPanel({
             targetTimeframe: selectedTimeframe,
             capability: cap,
             endTimeMs: Date.now(),
-            targetBars: initialStudyBars(selectedTimeframe, Date.now()),
+            targetBars: initialStudyBars(selectedTimeframe, Date.now(), primarySeriesKey),
           },
           postHyperliquidInfo,
           Date.now(),
@@ -711,7 +715,7 @@ export function LiveMarkingPanel({
       disposed = true;
       controller.abort();
     };
-  }, [capabilitiesByCoin, reloadNonce, selectedCoin, selectedTimeframe, updateSeriesCandles, mergeHistoryPage]);
+  }, [capabilitiesByCoin, reloadNonce, selectedCoin, selectedTimeframe, primarySeriesKey, updateSeriesCandles, mergeHistoryPage]);
 
   const [matrixSyncError, setMatrixSyncError] = useState<string | null>(null);
   const syncController = useRef<AbortController | null>(null);
@@ -731,7 +735,7 @@ export function LiveMarkingPanel({
       if (!cap || cap.mode === 'unavailable' || !cap.sourceTimeframe) return false;
       const timeBasis = getTimeBasisForCapability(cap);
       const key = `${coin}::${tf}::${timeBasis}`;
-      if (mode === 'initial' && (latestSeriesRef.current[key]?.length ?? 0) >= 120) return true;
+      if (mode === 'initial' && hasCurrentAuxiliaryHistory(latestSeriesRef.current[key] ?? [], key, tf, Date.now(), cap)) return true;
 
       const cached = mode === 'initial' ? await loadCachedCandlesFromIndexedDb(coin, tf, timeBasis) : null;
       if (signal?.aborted) return false;
@@ -748,7 +752,7 @@ export function LiveMarkingPanel({
             targetTimeframe: tf,
             capability: cap,
             endTimeMs: Date.now(),
-            targetBars: mode === 'poll' ? 4 : initialStudyBars(tf, Date.now()),
+            targetBars: mode === 'poll' ? 4 : initialStudyBars(tf, Date.now(), key),
           },
           postHyperliquidInfo,
           Date.now(),
@@ -974,7 +978,7 @@ export function LiveMarkingPanel({
   const timeline = useMemo(() => replayTimeline(closedPrimaryCandles, replayCutoffMs, selectedTimeframe),
     [closedPrimaryCandles, replayCutoffMs, selectedTimeframe]);
   const replayWindow = replayHistoryWindow(closedPrimaryCandles, timeline, replayCutoffMs, selectedTimeframe,
-    Date.now(), activeCapability.sourceTimeframe);
+    Date.now(), activeCapability.sourceTimeframe ?? selectedTimeframe, primarySeriesKey);
   const requestThrough = replayActive && capabilitiesByCoin[selectedCoin] &&
     activeCapability.mode !== 'unavailable' && activeCapability.sourceTimeframe ? replayWindow.requestThrough : null;
   const [replayLoad, setReplayLoad] = useState<'pending' | 'done' | 'failed'>('done');
@@ -1064,10 +1068,11 @@ export function LiveMarkingPanel({
     const map: Partial<Record<LiveTimeframe, LiveCandle[]>> = {};
     for (const tf of LIVE_TIMEFRAMES) {
       const displayed = displayCandlesByTf[tf];
-      if (displayed) map[tf] = studyWindow(displayed, tf);
+      if (displayed) map[tf] = studyWindow(displayed, tf,
+        seriesKeyFor(selectedCoin, tf, getTimeBasisForCapability(currentCapabilities[tf])));
     }
     return map;
-  }, [displayCandlesByTf]);
+  }, [displayCandlesByTf, seriesKeyFor, selectedCoin, currentCapabilities]);
   const primaryEvidenceSeries = effectiveCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
   const rawPrimarySeries = useMemo(() => replayActive
     ? replayEntrySeries(rawPrimaryCandles, primaryEvidenceSeries, replayCutoffMs, replayNextOpenPreview)
@@ -1119,6 +1124,16 @@ export function LiveMarkingPanel({
     }
     return out;
   }, [currentCapabilities, effectiveCandlesByTf, selectedCoin, studySettings, studyState.rules]);
+  useEffect(() => {
+    if (replayActive) return;
+    for (const tf of LIVE_TIMEFRAMES) {
+      const result = structuresByTf[tf];
+      if (result) rememberStudyOrigin(
+        seriesKeyFor(selectedCoin, tf, getTimeBasisForCapability(currentCapabilities[tf])),
+        result, currentCapabilities[tf]?.sourceTimeframe ?? tf,
+      );
+    }
+  }, [structuresByTf, replayActive, selectedCoin, currentCapabilities, seriesKeyFor]);
 
   const primaryStructure = structuresByTf[selectedTimeframe] ?? null;
   const previousStudy = useRef<{key:string, bars:LiveCandle[], result:TimeframeStructureResult, settings:typeof studySettings} | null>(null);
@@ -1133,10 +1148,11 @@ export function LiveMarkingPanel({
       // Rewind also clears future revisions, even if the user reopens the audit.
       if (previous) setRevisions([]);
       setRevisionNote('');
-    } else if (history.edition !== prior.edition) {
+    } else if (history.edition !== prior.edition || history.limited !== prior.limited) {
       const revised = historyRevision(previous.bars, primaryEvidenceSeries);
       const reason = revised != null ? 'Revised candle · ' + utcCutoff(revised)
         : history.settings !== prior.settings ? 'Study rules changed'
+        : prior.limited !== history.limited ? (history.limited ? 'Calculation history incomplete' : 'Calculation history restored')
         : history.start !== prior.start ? 'Calculation start changed · ' + utcCutoff(history.start)
         : history.through === prior.through ? 'Candle history revised' : '';
       if (reason) {
@@ -1151,11 +1167,6 @@ export function LiveMarkingPanel({
   const newsWindowsUtc = useMemo(
     () => parseNewsTimestampsInput(newsWindowsInput),
     [newsWindowsInput],
-  );
-
-  const model6Context = useMemo(
-    () => evaluateModel6Context(structuresByTf),
-    [structuresByTf, studySettings],
   );
 
   const signalsByTf = useMemo(() => {
@@ -1249,6 +1260,11 @@ export function LiveMarkingPanel({
     ? manualCandidates.find(candidate => candidate.signal.id === manualChoice.id) : undefined;
   const manualReview = explicitReview ?? manualCandidates.find(c => c.signal.id === freshPlan?.id);
   const reviewingOtherPlan = manualReview != null && manualReview.signal.id !== freshPlan?.id;
+  const setupExplanation = useMemo(() => !manualReview && overlays.showSignals && !overlays.step2CheckMode &&
+    !seriesError && !loadingSeries ? explainEmptySetup(primaryStructure, allCandidates, lastEffectiveCandle,
+      effectiveCutoff, studySettings.boxInvalidation) : null,
+    [manualReview, overlays.showSignals, overlays.step2CheckMode, seriesError, primaryStructure, allCandidates,
+      lastEffectiveCandle, effectiveCutoff, loadingSeries, studySettings.boxInvalidation]);
   const studyStatus = useMemo(() => manualStudyEvidenceStatus({
     loading:loadingSeries, dataAvailable:rawPrimaryCandles.length > 0, dataError:seriesError,
     replay:replayActive, closed:effectivePrimaryCandles, continuity:continuityByTf[selectedTimeframe],
@@ -1258,24 +1274,23 @@ export function LiveMarkingPanel({
     primaryStructure,allCandidates,freshPlan]);
   const manualDirection = manualReview ? (manualReview.signal.direction === 'long' ? 'bullish' : 'bearish')
     : primaryStructure?.parentDirection;
-  const linkedStructures = useMemo(() => {
-    if (replayActive || (!manualDetails && !overlays.showCrossTfOverlays && !followH1Parent)) return structuresByTf;
-    const out = {...structuresByTf};
-    const relevant = manualDetails ? LIVE_TIMEFRAMES : [...overlays.crossTfSources, ...(followH1Parent ? ['1h' as const] : [])];
-    for (const tf of relevant) {
-      if (tf === selectedTimeframe || (out[tf]?.lastClosedTime ?? 0) <= effectiveCutoff) continue;
-      const prefix = displayCandlesByTf[tf]?.filter(c=>c.isClosed && !c.isPartial && c.closeTime < effectiveCutoff) ?? [];
-      if (prefix.length) out[tf] = evaluateDeskStructure(studyWindow(prefix,tf),tf,studySettings,studyState.rules,{
-        feed:'hyperliquid',instrument:selectedCoin,timeBasis:getTimeBasisForCapability(currentCapabilities[tf]),
-      });
-      else delete out[tf];
-    }
-    return out;
-  }, [replayActive,followH1Parent,manualDetails,overlays.showCrossTfOverlays,overlays.crossTfSources,structuresByTf,selectedTimeframe,
-    effectiveCutoff,displayCandlesByTf,studySettings,studyState.rules,selectedCoin,currentCapabilities]);
-  const manualLinks = useMemo(() => manualDetails ? manualStudyStructureLinks(selectedTimeframe,linkedStructures,
-    currentCapabilities,effectiveCutoff,manualDirection) : [],
-    [manualDetails,selectedTimeframe,linkedStructures,currentCapabilities,effectiveCutoff,manualDirection]);
+  const linkedInput = useMemo<LinkedInput>(() => ({
+    coin:selectedCoin, primary:selectedTimeframe, cutoff:effectiveCutoff, reload:reloadNonce,
+    sources:manualDetails ? LIVE_TIMEFRAMES : ['1h','4h','1d','1w',
+      ...(overlays.showCrossTfOverlays ? overlays.crossTfSources : [])],
+    capabilities:currentCapabilities, series:candlesBySeriesKey, windows:effectiveCandlesByTf,
+    structures:structuresByTf, settings:studySettings, rules:studyState.rules,
+  }), [selectedCoin, selectedTimeframe, effectiveCutoff, reloadNonce, manualDetails, overlays.showCrossTfOverlays,
+    overlays.crossTfSources, currentCapabilities, candlesBySeriesKey, effectiveCandlesByTf, structuresByTf, studySettings, studyState.rules]);
+  const loadLinked = manualDetails && !!lastEffectiveCandle && !overlays.step2CheckMode &&
+    !!capabilitiesByCoin[selectedCoin] && !(replayActive && replayPlaying);
+  const { snapshots, verified:linkedStructures, windows:linkedCandlesByTf, requests:linkedRequests, failures:linkedFailures } =
+    useLinkedStudyHistory(linkedInput, loadLinked);
+  const manualLinks = useMemo(() => manualDetails || followH1Parent ? manualStudyStructureLinks(selectedTimeframe,
+    snapshots,currentCapabilities,effectiveCutoff,manualDirection) : [],
+    [manualDetails,followH1Parent,selectedTimeframe,snapshots,currentCapabilities,effectiveCutoff,manualDirection]);
+  const linkedNote = (tf: LiveTimeframe) => linkedFailures[tf] ? ' · ' + linkedFailures[tf] :
+    loadLinked && linkedRequests.some(request => request.params.targetTimeframe === tf) ? ' · Loading history' : '';
   const closedReplayReference = useMemo(() => {
     if (!replayActive || !manualDetails) return undefined;
     const series = replayEntrySeries(rawPrimaryCandles, primaryEvidenceSeries, replayCutoffMs, false);
@@ -1292,14 +1307,12 @@ export function LiveMarkingPanel({
   const manualConfirmation = manualDetails && contextReference?.isCurrent
     ? studyPlanContext(contextReference.signal,linkedStructures,{cutoff:effectiveCutoff,capabilities:currentCapabilities})
     : undefined;
-  const m5Confirmation = manualConfirmation?.confirmations.find(c => c.tf === '5m');
-  const pinnedParent = followH1Parent
-    ? manualStudyStructureLinks(selectedTimeframe, linkedStructures, currentCapabilities, effectiveCutoff, manualDirection)
-        .find(link => link.tf === '1h')
-    : undefined;
+  const m5Issue = manualConfirmation && linkedHistoryIssue('5m', snapshots['5m'], currentCapabilities['5m'], effectiveCutoff);
+  const m5Confirmation = !m5Issue ? manualConfirmation?.confirmations.find(c => c.tf === '5m') : undefined;
+  const pinnedParent = followH1Parent ? manualLinks.find(link => link.tf === '1h') : undefined;
   const h1 = pinnedParent ? linkedStructures['1h'] : undefined;
   const h1ParentAreas = h1 ? selectContextAreas({...h1, boxes:h1.boxes.filter(box => box.scope === 'parent')},
-    effectiveCandlesByTf['1h'] ?? [], effectiveCutoff) : [];
+    linkedCandlesByTf['1h'] ?? [], effectiveCutoff) : [];
   const crossTfOverlays = useMemo(() => (overlays.showCrossTfOverlays
     ? importedStructureLabels(buildCrossTfOverlays(selectedTimeframe,linkedStructures,overlays.crossTfSources,overlays.showHistoricalBoxes), linkedStructures)
     : []),[overlays.showCrossTfOverlays,overlays.crossTfSources,overlays.showHistoricalBoxes,selectedTimeframe,linkedStructures]);
@@ -1315,9 +1328,13 @@ export function LiveMarkingPanel({
       ...(overlays.showCrossTfOverlays ? overlays.crossTfSources : []), '1h' as const,
     ])]}
     : overlays;
-  const h4 = manualDetails ? linkedStructures['4h'] : undefined;
+  const h4Issue = linkedHistoryIssue('4h', snapshots['4h'], currentCapabilities['4h'], effectiveCutoff);
+  const h4 = manualDetails && !h4Issue ? linkedStructures['4h'] : undefined;
   const h4ParentAreas = h4 ? selectContextAreas({...h4, boxes:h4.boxes.filter(box => box.scope === 'parent')},
-    effectiveCandlesByTf['4h'] ?? [], effectiveCutoff) : [];
+    linkedCandlesByTf['4h'] ?? [], effectiveCutoff) : [];
+  const model6Context = useMemo(() => evaluateModel6Context(linkedStructures, linkedCandlesByTf, effectiveCutoff,
+    !!studySettings.chochDetector && studySettings.chochDetector !== 'unselected'),
+    [linkedStructures, linkedCandlesByTf, effectiveCutoff, studySettings.chochDetector]);
   const reportChartViewport = useCallback((viewport: OverlayViewport | null) => {
     setChartViewport({series:viewportSeries,viewport});
   }, [viewportSeries]);
@@ -1775,7 +1792,8 @@ export function LiveMarkingPanel({
             </label>
           </div>
           {pinnedParent && <div data-testid="ms-pinned-h1-parent">
-            <strong>H1 parent · {pinnedParent.status}</strong> · Not a {selectedTimeframe} entry
+            <strong>H1 parent · {pinnedParent.status}{linkedNote('1h')}</strong> · Not a {selectedTimeframe} entry
+            {pinnedParent.pendingP3 && ' · P3 pending'}
             {pinnedParent.points.map(point => <span key={point.id} data-source-record={point.id}
               title={`H1 source ${utcCutoff(point.extremeTime)} · confirmed ${utcCutoff(point.confirmTime)}`}>
               {' · P'}{point.pointKey.startsWith('3.') ? h1?.history?.limited ? '1 (roll)' : '1 (from ' + point.pointKey + ')' : point.pointKey} {point.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
@@ -1800,9 +1818,20 @@ export function LiveMarkingPanel({
             {manualReview.signal.stopEvidence && <span>Stop source · {stopSummary(manualReview.signal)}</span>}
           </div> : <div data-testid="ms-manual-study-empty" data-study-status={studyStatus.code}>
             {studyStatus.label}. Zone scenarios are study only.
+            {setupExplanation && <details data-testid="ms-setup-reason" className="mt-0.5 text-xs break-words">
+              <summary className="cursor-pointer text-ink">
+                <strong>Why no setup?</strong> · {setupExplanation.review ? 'Review' : 'Latest'} · {setupExplanation.label}
+                {setupExplanation.reason && ' · ' + setupExplanation.reason}
+              </summary>
+              <div className="mt-1 space-y-0.5 border-l-2 border-ivory-line pl-2">
+                {setupExplanation.context.map(note=><p key={note}>{note}</p>)}
+                <p>Only completed candles confirm structure. Local swings, teaching areas and Fibonacci overlaps need a separate model trigger.</p>
+              </div>
+            </details>}
           </div>}
           {manualDetails && <div className="max-h-40 space-y-0.5 overflow-auto break-words py-1" data-testid="ms-manual-study-evidence">
-            <div>Closed structure cutoff: {utcCutoff(effectiveCutoff)}. Alignment is context, not entry confirmation.</div>
+            <div>Closed structure cutoff · {utcCutoff(effectiveCutoff)}. Alignment alone cannot confirm an entry.</div>
+            <Model6Evidence context={model6Context} />
             {manualReview && <div>{manualReview.signal.rule.lecture} · Source {utcCutoff(manualReview.signal.triggerCandleTime)}
               {' · Confirmation '}{utcCutoff(manualReview.signal.triggerConfirmedAt)}
               {' · '}{manualReview.signal.lifecycleReason}</div>}
@@ -1814,17 +1843,19 @@ export function LiveMarkingPanel({
               <div>H4 parent areas (context only): {h4ParentAreas.length ? h4ParentAreas.map(z => <span key={z.id} data-source-record={z.id}
                 title={`H4 source ${utcCutoff(z.sourceCandleTime)} · revealed ${utcCutoff(z.revealTime)}`}>
                 {' '}{z.kind} {z.bottom.toLocaleString()}–{z.top.toLocaleString()} ({z.status}){' '}
-              </span>) : h4 ? 'No current parent area' : 'Not loaded at cutoff'}</div>
-              <div>5m confirmation evidence: {m5Confirmation?.status ?? 'No current setup to compare'}
+              </span>) : h4Issue ?? 'No current parent area'}{linkedNote('4h')}</div>
+              <div>5m confirmation evidence: {m5Issue ?? m5Confirmation?.status ?? 'No current setup to compare'}
+                {m5Issue && linkedNote('5m')}
                 {m5Confirmation?.event && <span data-source-record={m5Confirmation.event.id}>
                   {' · Source '}{utcCutoff(m5Confirmation.event.evidence[0]?.openTime ?? m5Confirmation.event.time)}
                   {' · Confirmed '}{utcCutoff(m5Confirmation.event.confirmationTime ?? m5Confirmation.event.time)}
                 </span>}. Context does not qualify an entry. M6 is context only.</div>
             </div>
-            {manualLinks.map(link => <div key={link.tf}>{link.role} {link.tf} · {link.status}
+            {manualLinks.map(link => <div key={link.tf}>{link.role} {link.tf} · {link.status}{linkedNote(link.tf)}
               {link.points.map(p=><span key={p.id} data-source-record={p.id} title={`Source ${utcCutoff(p.extremeTime)} · confirmed ${utcCutoff(p.confirmTime)}`}>
                 {' · P'}{p.pointKey.startsWith('3.') ? linkedStructures[link.tf]?.history?.limited ? '1 (roll)' : '1 (from ' + p.pointKey + ')' : p.pointKey} {p.price.toLocaleString(undefined,{maximumSignificantDigits:9})}
               </span>)}
+              {link.pendingP3 && ' · P3 pending'}
               {link.lastClosed != null && <> · Last close {utcCutoff(link.lastClosed)}</>}
             </div>)}
             {contextAreas.map(z => <div key={z.id} title={`Source ${utcCutoff(z.sourceCandleTime)} · known ${utcCutoff(z.revealTime)}`}>
@@ -1859,12 +1890,12 @@ export function LiveMarkingPanel({
         <details key={selectedCoin + selectedTimeframe + displayMode} data-testid="ms-return-areas"
           className="min-w-0 text-xs text-ink" open={displayMode === 'teacher-marking'}>
           <summary className="cursor-pointer font-semibold">
-            Post-MSS study · {returnSummary(teachingReturns[0],lastEffectiveCandle?.close,latestReturnShift(primaryStructure,effectiveCutoff))}
+            Post-MSS study · {returnSummary(teachingReturns[0],lastEffectiveCandle?.close,latestReturnShift(primaryStructure,effectiveCutoff),teachingReturns)}
             {teachingReturns.length > 1 && ' · ' + teachingReturns.length + ' groups'}
           </summary>
           <div className="max-h-36 overflow-y-auto">
             {teachingReturns.map(group => <div key={group.id} className="flex flex-wrap items-center gap-1 py-1">
-              <span>{group.direction} · known {utcCutoff(group.revealTime)} · {group.status}</span>
+              <span>{group.direction} · known {utcCutoff(group.revealTime)} · {returnGroupStatus(group)}</span>
               {group.areas.map(area => <button key={area.id} type="button" className="rounded border px-1.5 py-1 hover:text-teal"
                 aria-pressed={resolvedSelectedMark?.kind === 'returnArea' && resolvedSelectedMark.item.id === area.id}
                 onClick={() => setSelectedMark({kind:'returnArea',item:area})}>

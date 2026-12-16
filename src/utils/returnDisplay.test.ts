@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { CourseReturnArea, CourseReturnGroup, TimeframeStructureResult } from '../types/liveMarking';
-import { returnExport, returnSummary, returnView } from './returnDisplay';
+import { returnExport, returnGroupStatus, returnSummary, returnView } from './returnDisplay';
 
 const early = Date.UTC(2026, 9, 30, 4);
 const shift = Date.UTC(2026, 10, 9, 4);
@@ -23,7 +23,7 @@ test('Full research and compact exports use exactly the same return group as the
   for (const history of [true,false]) {
     const visible = returnView(structure,expiry,history).at(-1)!;
     const [summary,areas] = returnExport(structure,expiry,98,history);
-    assert.equal(summary,'Post-MSS study · '+returnSummary(visible,98,shift));
+    assert.equal(summary,'Post-MSS study · '+returnSummary(visible,98,shift,returnView(structure,expiry,history)));
     assert.equal(visible.id,history ? 'recent':'older');
     assert.equal(areas.includes('historical'),history);
     assert.equal(summary.includes('Prior cycle'),!history);
@@ -47,4 +47,17 @@ test('the chart and PNG distinguish partial retirement from three active areas',
   assert.match(shown[1],/P1 QML 101–102 historical/);
   assert.match(returnExport(result,expiry,98,false)[0],/2 return areas/);
   assert.doesNotMatch(returnExport(result,expiry,98,false)[1],/P1 QML/);
+});
+
+test('nearest return across groups identifies the earlier shift and ignores retired tests',()=>{
+  const current=group('new',shift,false);
+  for (const a of current.areas) { a.bottom+=25; a.top+=25; }
+  const result={...structure,courseReturnGroups:[old,current]};
+  assert.match(returnExport(result,expiry,100.5)[0],/nearest to last close P2 Breaker 100–101.*from bearish shift 2026-10-30/);
+  assert.match(returnExport(result,expiry,125.5)[0],/nearest to last close P2 Breaker 125–126/);
+  assert.doesNotMatch(returnExport(result,expiry,125.5)[0],/from bearish/);
+  current.status='tested';
+  current.areas[0].status='historical';
+  assert.match(returnGroupStatus(current),/remaining areas untested/);
+  assert.doesNotMatch(returnExport(result,expiry,125.5,true)[0],/nearest to last close P2 Breaker 125/);
 });

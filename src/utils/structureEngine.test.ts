@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LiveCandle } from '../types/liveMarking';
+import { auditRecord } from './studyHistory';
 import {
   buildCrossTfOverlays,
   evaluateModel6Context,
@@ -124,9 +125,26 @@ test('Parent 1-2-3 confirmation, QML/BRK bounds, L03-R08 times, and BOS 3.1 roll
   assert.equal(roll31.confirmTime, candles[7].closeTime + 1);
   assert.equal(res.points.some((p) => p.pointKey === '3' && p.price === 112), true);
 
+  const secondRoll = evaluateTimeframeStructure([...candles,
+    bar(8, 114, 118, 113, 117), bar(9, 117, 117, 111, 112),
+    bar(10, 112, 114, 110, 113), bar(11, 113, 121, 112, 120)], '15m');
+  const anchor = secondRoll.points.find(p => p.pointKey === '3.2')!;
+  assert.match(anchor.evidence[0].role, /3·2 Anchor/);
+
   // QML & Breaker boxes present (QML = close..high = 104..105; BRK = low..open = 95..99)
   assert.ok(res.boxes.some((b) => b.kind === 'QML' && b.bottom === 104 && b.top === 105));
   assert.ok(res.boxes.some((b) => b.kind === 'BRK' && b.bottom === 95 && b.top === 99));
+});
+
+test('audit records the actual opening and decision close of a formation and continuation BOS', () => {
+  const candles = [
+    bar(0,96,105,95.5,104), bar(1,104,104.2,98,99), bar(2,99,99.5,95,96),
+    bar(3,96,108,95.8,107), bar(4,107,112,106.5,111.5), bar(5,111.5,111.8,105.8,106),
+    bar(6,106,109,105.5,108.5), bar(7,108.5,115,108,114),
+  ];
+  const result = evaluateTimeframeStructure(candles, '15m');
+  const events = auditRecord(result, DEFAULT_LIVE_STUDY_SETTINGS).events.filter(e => e.kind === 'BOS');
+  assert.deepEqual(events.map(e => [e.open,e.known]), [3,7].map(i => [candles[i].openTime,candles[i].closeTime+1]));
 });
 
 test('OQ-01 Mother Candle cancel vs qualify boundary setting', () => {
@@ -273,6 +291,12 @@ test('Local A-E handoff promotes local boxes and alone cannot qualify M5', () =>
   assert.equal(handoff.referenceTime,candles[11].openTime);
   assert.equal(handoff.confirmationTime,candles[16].closeTime+1);
   assert.deepEqual([localOne.label, localTwo.label, localTwo.extremeIdx], ['C.1','D.2',14]);
+  assert.equal(localOne.evidence.at(-1)?.role, 'Close < C');
+  assert.equal(res.points.find(p => p.pointKey === 'B')?.evidence.at(-1)?.role, 'Close < Wave A');
+  const inverted = evaluateTimeframeStructure(candles.map(c=>({...c,
+    high:220-c.low,low:220-c.high,open:220-c.open,close:220-c.close})), '15m');
+  assert.equal(inverted.points.find(p => p.pointKey === 'B')?.evidence.at(-1)?.role, 'Close > Wave A');
+  assert.equal(inverted.points.find(p => p.scope==='local' && p.pointKey === '1')?.evidence.at(-1)?.role, 'Close > C');
   assert.match(localTwo.rule.summary,/D-close reference unresolved/);
   const withBreakSpike = candles.map((c,i) => i === 16 ? { ...c, high: 119 } : c);
   const spiked = evaluateTimeframeStructure(withBreakSpike, '15m');
@@ -459,7 +483,7 @@ test('2x 20-bar oversized zone narrowing respects oversizedZoneOverride setting 
   assert.equal(brkOff.top, 104);
 });
 
-test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-MSS P3 targets', () => {
+test('M4/M5 require a fresh linked OB and FVG, and M8 excludes swept or prior-MSS P3 targets', () => {
   // Synthetic bullish structure with Breaker [94..101.5], NO FVG inside bar 3..6, then bullish touch on bar 8
   const baseCandles: LiveCandle[] = Array.from({ length: 10 }, (_, idx) =>
     bar(idx, 102, 106, 99, 104),
@@ -486,15 +510,15 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
       price: 94, extremeTime: baseCandles[4].openTime, extremeIdx: 4, confirmTime: baseCandles[6].closeTime + 1, confirmIdx: 6,
       status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P2', kind: 'teacher-rule' }, evidence: [],
     },
-    // Swept old P3 (at bar 2, swept at bar 5 when high 104 >= 103.5 -> invalid external target for M7)
+    // Swept old P3 (at bar 2, swept at bar 5 when high 104 >= 103.5)
     {
       id: 'p3-swept', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 1, pointKey: '3', label: '3',
       price: 103.5, rawPrice: 103.5, extremeTime: baseCandles[2].openTime, extremeIdx: 2, confirmTime: baseCandles[2].closeTime + 1, confirmIdx: 2,
       status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P3 swept', kind: 'teacher-rule' }, evidence: [],
     },
-    // Unswept opposing P3 far above at 120 (later cycle) -> valid external target for M7
+    // Unswept external P3 from the same cycle
     {
-      id: 'p3-fresh', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 2, pointKey: '3', label: '3',
+      id: 'p3-fresh', scope: 'parent', sourceTf: '15m', direction: 'bullish', sequenceId: 1, pointKey: '3', label: '3',
       price: 120, rawPrice: 120, extremeTime: baseCandles[7].openTime, extremeIdx: 7, confirmTime: baseCandles[7].closeTime + 1, confirmIdx: 7,
       status: 'confirmed', rule: { ruleId: 'L03-R01', lecture: 'L03', summary: 'P3 fresh', kind: 'teacher-rule' }, evidence: [],
     },
@@ -535,6 +559,11 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
   assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (1/2)')));
   assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (2/2)')));
   assert.ok(m4.evidence.some((e) => e.role.includes('FVG')));
+  assert.deepEqual(m4.entryZone,[94,100], 'L12 uses the final candle of the run');
+  const earlierOnly = withFvgCandles.map((c, i) => i===8 ? {...c, low:100.5} : c);
+  assert.equal(evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles:earlierOnly,
+    structuresByTf:{'15m':syntheticStruct},settings:DEFAULT_LIVE_STUDY_SETTINGS})
+    .some(s=>s.model==='M4'),false,'a touch limited to an earlier candle of the block is insufficient');
 
   // A later gap may qualify on its own, but cannot take ownership of an older block.
   for (const kind of ['BRK', 'QML'] as const) for (const bearish of [false, true]) {
@@ -544,8 +573,8 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
     for (const oldGapInBox of [true, false]) {
       const input = [
         ...withFvgCandles.slice(0, 6), bar(6, 105, 107, oldGapInBox ? 101 : 99.5, 106),
-        bar(7, 99.5, 101, 99, 100.5), bar(8, 100.5, 105, 100, 104),
-        bar(9, 104, 107, 101.25, 106), bar(10, 106, 107, 97, 104),
+        bar(7, 105, 106, 103, 105.5), bar(8, 105.5, 107, 104, 106),
+        bar(9, 106, 108, 106.25, 107), bar(10, 106, 107, 97, 104),
       ].map(c => ({...c, open:px(c.open), close:px(c.close),
         high:px(bearish ? c.low : c.high), low:px(bearish ? c.high : c.low)}));
       const originalBox = syntheticStruct.boxes[0];
@@ -554,7 +583,7 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
         ...p, pointKey, direction, price:px(p.price),
       }));
       const box = {...originalBox, kind, direction, sourcePointLabel: pointKey,
-        bottom: Math.min(px(94), px(101.5)), top: Math.max(px(94), px(101.5)),
+        bottom: Math.min(px(94), px(107.5)), top: Math.max(px(94), px(107.5)),
         revealIdx: 9, revealTime: input[9].closeTime + 1};
       const found = evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles:input,
         structuresByTf:{'15m':{...syntheticStruct, parentDirection:direction, points, boxes:[box]}},
@@ -564,6 +593,19 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
         assert.ok(found);
         assert.deepEqual(found.evidence.filter(e=>e.role.startsWith('FVG')).map(e=>e.openTime),
           input.slice(4,7).map(c=>c.openTime), 'Retain the original displacement evidence');
+        const areaOnly = input.map((c,i) => i===10 ? {...c,...(bearish
+          ? {high:px(103)} : {low:px(103)})} : c);
+        assert.equal(evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles:areaOnly,
+          structuresByTf:{'15m':{...syntheticStruct, parentDirection:direction, points, boxes:[box]}},
+          settings:DEFAULT_LIVE_STUDY_SETTINGS}).some(s=>s.model===model),model==='M5',
+          'M5 observes the Area 1 return. M4 waits for the actual order block.');
+        // An earlier wick into that same gap before the structure is
+        // revealed prevents a later return from being its first visit.
+        const stale = input.map((c, i) => i === 7 ? { ...c, ...(bearish
+          ? {high:px(100.5)} : {low:px(100.5)}) } : c);
+        assert.equal(evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles:stale,
+          structuresByTf:{'15m':{...syntheticStruct, parentDirection:direction, points, boxes:[box]}},
+          settings:DEFAULT_LIVE_STUDY_SETTINGS}).some(s=>s.model===model),false);
       }
     }
   }
@@ -575,8 +617,12 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
     withFvgCandles.map((c, i) => i >= 5 ? {...c, openTime:c.openTime+900_000, closeTime:c.closeTime+900_000} : c),
   ];
   for (const candles of unobservedFixtures) {
+    const structure = { ...syntheticStruct,
+      boxes: syntheticStruct.boxes.map(b => ({...b, revealTime:candles[b.revealIdx].closeTime + 1})),
+      points: syntheticStruct.points.map(p => ({...p, extremeTime:candles[p.extremeIdx].openTime,
+        confirmTime:candles[p.confirmIdx!].closeTime + 1})) };
     const m4s = evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles,
-      structuresByTf:{'15m':syntheticStruct},settings:DEFAULT_LIVE_STUDY_SETTINGS});
+      structuresByTf:{'15m':structure},settings:DEFAULT_LIVE_STUDY_SETTINGS});
     assert.ok(m4s.some(s=>s.model==='M1'), 'Independent breaker touch remains visible');
     assert.equal(m4s.some(s=>s.model==='M4'),false,'Unobserved displacement cannot establish FVG/OB');
   }
@@ -591,11 +637,9 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
   // M8 clean sweep below P1 (103) at bar 8 (low=97, close=104 > 103) with only swept P3 vs fresh P3 above entry (104):
   // Ensure swept P3 (103.5 < 104 anyway, AND even if raised to 110 after bar 5 swept 110) and prior-MSS P3 are excluded!
   const sweepCandles = withFvgCandles.map((c, idx) =>
-    idx === 5
-      ? bar(5, 95, 111, 94.5, 103) // bar 5 sweeps 110
-      : idx === 8
-        ? bar(8, 105.5, 106, 97, 104)
-        : c,
+    idx === 5 ? bar(5, 95, 111, 94.5, 103) // bar 5 sweeps 110
+      : idx === 7 ? bar(7, 105, 106, 103, 105.5) // earlier P1 contact
+      : idx === 8 ? bar(8, 105.5, 106, 97, 104) : c,
   );
   const sweepStruct = {
     ...syntheticStruct,

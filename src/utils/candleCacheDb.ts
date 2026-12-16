@@ -3,7 +3,8 @@ import type { LiveCandle, LiveTimeframe, TimeBasis } from '../types/liveMarking'
 const CANDLE_DB_NAME = 'ms-trader-live-candles-v2';
 const CANDLE_STORE_NAME = 'candle-series';
 const CANDLE_DB_VERSION = 1;
-const MAX_CACHED_CANDLES_PER_SERIES = 3000;
+// A reopened chart must be able to recover the complete calculation window.
+const MAX_CACHED_CANDLES_PER_SERIES = 4800;
 const DEFAULT_FEED = 'hyperliquid';
 
 export interface CachedCandleSeriesRecord {

@@ -283,6 +283,8 @@ export interface StructureEventMark {
   label: string;
   price: number;
   time: number;
+  /** Opening timestamp of the decision candle. Legacy BOS time is its close boundary. */
+  candleOpenTime?: number;
   candleIdx: number;
   referenceTime?: number;
   markedReferencePrice?: number;
@@ -352,6 +354,8 @@ export interface TimeframeStructureResult {
   history?: {
     start: number;
     referenceStart: number;
+    origin?: number;
+    version?: number;
     through: number;
     count: number;
     limited: boolean;

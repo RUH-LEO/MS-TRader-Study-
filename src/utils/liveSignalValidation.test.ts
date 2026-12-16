@@ -45,6 +45,7 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
     openTime: i * 60_000, closeTime: (i + 1) * 60_000 - 1,
     open: 107, high: 112, low: 104, close: 108, volume: 0, trades: 0, isClosed: true,
   }));
+  bars[7] = { ...bars[7], low: 100 }; // prior mitigation
   bars[8] = { ...bars[8], low: 97, close: 106 };
   bars[9] = { ...bars[9], open: 109 };
   const make = (
@@ -266,7 +267,7 @@ test('selectContextAreas filters opposing-direction and pre-MSS boxes when paren
   assert.deepEqual(selectContextAreas(structure, candles, candles[1].closeTime).map((b) => b.id), ['post-mss-bear']);
 });
 
-test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, and stopBufferPips stays ignored', () => {
+test('signals stop at opposing MSS, M3 rejects failed retests and old pip buffers have no effect', () => {
   const candles: LiveCandle[] = [
     mkCandle(0, 100, 110, 99, 108),  // source P1=110, bullish QML? Let's make bearish P1/P2/P3 first:
     mkCandle(1, 108, 109, 103, 104),
@@ -274,9 +275,8 @@ test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, and s
     mkCandle(3, 103, 103.5, 96, 97), // FVG mid (bearish)
     mkCandle(4, 97, 99, 92, 93),     // FVG right: left.low=101, c.high=99 => FVG 99..101 inside QML
     mkCandle(5, 93, 94, 88, 89),     // P3 extreme low = 88, close = 89
-    // Bar 6 touches FVG 99..101 but closes above overlap top (101.5) -> must NOT lock M3 done!
+    // Bar 6 closes through the FVG. Bar 7 cannot restore it.
     mkCandle(6, 96, 102, 95, 101.5),
-    // Bar 7 touches FVG 99..101 and closes <= overlap top (100.2) -> triggers M3 for next open (bar 8)
     mkCandle(7, 101.5, 102, 99.5, 100.2),
     mkCandle(8, 100, 101, 95, 96),
     // Bullish MSS at bar 9 -> must stop any subsequent bearish setups
@@ -321,6 +321,13 @@ test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, and s
     rule: { ruleId: 'L04', lecture: 'L04', summary: '', kind: 'teacher-rule' }, evidence: [],
   }];
 
+  const invalidated = evaluateSbtStudySignals({
+    primaryTf: '15m', candles, settings: DEFAULT_LIVE_STUDY_SETTINGS,
+    structuresByTf: { '15m': { ...base, points, boxes: [qmlBox, brkBox], events } },
+  });
+  assert.equal(invalidated.some(s => s.model === 'M3'), false);
+  // A separate run where the first retest occurs on bar 7 remains eligible.
+  candles[6] = mkCandle(6, 96, 98, 95, 97);
   const sigs = evaluateSbtStudySignals({
     primaryTf: '15m',
     candles,
@@ -339,7 +346,8 @@ test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, and s
 
   const m3 = sigs.find((s) => s.model === 'M3');
   const m3NoBuf = sigsNoBuf.find((s) => s.model === 'M3');
-  assert.ok(m3 && m3NoBuf, 'M3 should fire on bar 7 qualifying close after bar 6 non-qualifying touch');
+  assert.ok(m3 && m3NoBuf, 'M3 qualifies on its first valid retest');
+  assert.ok(Number.isNaN(m3.tp1) && Number.isNaN(m3.tp2));
   assert.equal(m3.time, candles[8].openTime);
   assert.equal(m3.stopLoss, 109);
   assert.equal(m3.stopLoss, m3NoBuf.stopLoss, 'stopBufferPips and pipSizes must remain completely ignored on structural SL');
@@ -358,7 +366,7 @@ test('signals stop at opposing MSS, M7 resolves TP1, M3 preserves retries, and s
   );
 });
 
-test('M7 keeps its external wick target; M1/M2 use only the P3 source close in both directions', () => {
+test('M7 keeps TP1 pending and M1/M2 use only the P3 source close in both directions', () => {
   // M7 bullish: P1=100 (idx 0), P2=106 (idx 1, confirm 2), prior confirmed external P3=125 (idx 3, confirm 4),
   // sweep + reclaim of P2=106 at idx 6 -> entry at idx 7 open
   const candles: LiveCandle[] = [
@@ -398,7 +406,9 @@ test('M7 keeps its external wick target; M1/M2 use only the P3 source close in b
     instrument: 'BTC',
   }).filter((s) => s.model === 'M7');
   assert.equal(m7Signals.length, 1);
-  assert.equal(m7Signals[0].tp1, 125, 'M7 should resolve external confirmed swing high wick as TP1');
+  assert.ok(Number.isNaN(m7Signals[0].tp1));
+  assert.equal(m7Signals[0].tp1Label, 'TP1 pending evidence');
+  assert.equal(m7Signals[0].riskReward, null);
   assert.equal(m7Signals[0].planStatus, 'watch');
 
   // P3 candle high=120 lies ahead of the entry, but close=105 does not.
@@ -434,6 +444,7 @@ test('M7 keeps its external wick target; M1/M2 use only the P3 source close in b
       const direction: 'bearish' | 'bullish' = bearish ? 'bearish' : 'bullish';
       const box = {
         ...brk2, direction,
+        ...(model === 'M2' ? { sourceCandleTime: bars2[0].openTime, sourceCandleIdx: 0 } : {}),
         kind: model === 'M1' ? 'BRK' : 'QML',
         sourcePointLabel: model === 'M1' ? '2' : '1',
         bottom: Math.min(px(brk2.bottom), px(brk2.top)),
@@ -441,6 +452,7 @@ test('M7 keeps its external wick target; M1/M2 use only the P3 source close in b
       } satisfies StructureBoxZone;
       const points = pts2.map(p => ({
         ...p, direction, price: px(p.price),
+        ...(p.id === 'b2' && model === 'M2' ? { extremeTime: bars2[0].openTime, extremeIdx: 0 } : {}),
         pointKey: p.id === 'b2' && model === 'M2' ? '1' as const : p.pointKey,
       }));
       for (const p3Close of [105, 115]) {
@@ -964,6 +976,7 @@ test('Batch 1 §5: waiting-next-open -> active/blocked transition agrees across 
     openTime: i * 60_000, closeTime: (i + 1) * 60_000 - 1,
     open: 107, high: 112, low: 104, close: 108, volume: 0, trades: 0, isClosed: true,
   }));
+  m8Bars[7] = { ...m8Bars[7], low: 100 }; // prior mitigation
   m8Bars[8] = { ...m8Bars[8], low: 97, close: 106 };
   m8Bars[9] = { ...m8Bars[9], open: 109 }; // risk=12, reward=13 -> R:R 1.08 (< 2.0)
   const makePt = (pointKey: StructurePointMark['pointKey'], price: number, extremeIdx: number, confirmIdx: number): StructurePointMark => ({
@@ -1021,7 +1034,7 @@ test('Next-open continuity: gap before next open prevents fill on later bar and 
     barAt(4, 108, 112, 104, 108),
     barAt(5, 108, 112, 104, 108),
     barAt(6, 108, 112, 104, 108),
-    barAt(7, 108, 112, 104, 108),
+    barAt(7, 108, 112, 100, 108), // prior mitigation
     barAt(8, 107, 110, 97, 106), // sweeps P1=100, closes 106 > 100 (expected next open = 9 * step)
     // MISSING idx 9!
     barAt(10, 109, 130, 108, 128), // later closed bar must NOT act as next-open fill!

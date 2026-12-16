@@ -1298,7 +1298,7 @@ export function evaluateTimeframeStructure(
           confirmIdx: i,
           status: 'confirmed',
           rule: makeRule('L05-AE', 'Lecture 05 / SBT Part 09', 'Body close beyond Wave A confirms Wave B.', 'draft', codebookRules),
-          evidence: [toEvidence('Wave B Extreme', bC), toEvidence('Close > Wave A', curr)],
+          evidence: [toEvidence('Wave B Extreme', bC), toEvidence(isBearLocal ? 'Close < Wave A' : 'Close > Wave A', curr)],
         };
         points.push(pt);
         lt.emittedPoints.push(pt);
@@ -1503,7 +1503,7 @@ export function evaluateTimeframeStructure(
             'draft',
             codebookRules,
           ),
-          evidence: [toEvidence('C→1 Candle', cC), toEvidence('Close > C', curr)],
+          evidence: [toEvidence('C→1 Candle', cC), toEvidence(isBearLocal ? 'Close < C' : 'Close > C', curr)],
         });
 
         // Reveal Local QML (C candle) & Local Breaker (D candle)
@@ -2500,7 +2500,7 @@ export function evaluateTimeframeStructure(
               codebookRules,
             ),
             evidence: [
-              toEvidence('Old P3 Wick (3·1 Anchor)', oldP3Candle),
+              toEvidence(`Old P3 Wick (${rollDisplay} Anchor)`, oldP3Candle),
               toEvidence('Continuation BOS Close', curr),
             ],
           });
@@ -2625,7 +2625,7 @@ export function evaluateTimeframeStructure(
               codebookRules,
             ),
             evidence: [
-              toEvidence('Old P3 Wick (3·1 Anchor)', oldP3Candle),
+              toEvidence(`Old P3 Wick (${rollDisplay} Anchor)`, oldP3Candle),
               toEvidence('Continuation BOS Close', curr),
             ],
           });
@@ -2975,6 +2975,13 @@ export function evaluateTimeframeStructure(
   const pendingClose = mssFirstCloseIdx === closedCandles.length - 1 ? closedCandles.at(-1) : undefined;
   const protectedP2 = p2Idx == null ? undefined : closedCandles[p2Idx];
   updateCourseReturns(courseReturnGroups, closedCandles, points, settings.boxInvalidation);
+  // Keep the legacy event.time used by model decisions and chart coordinates.
+  // Inspector and export need separate opening and knowable timestamps.
+  for (const event of events) {
+    const decision = closedCandles[event.candleIdx];
+    event.candleOpenTime = decision.openTime;
+    event.confirmationTime ??= getCloseBoundaryTime(decision);
+  }
   return {
     feed,
     instrument,

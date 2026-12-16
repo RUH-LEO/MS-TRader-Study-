@@ -492,6 +492,7 @@ test('10-candle scenario bars always produce visible candlesticks with wicks & z
 
   // 2) Replay lifecycle: Spent Before Entry, Next Open Fill, Post-Fill SL w/ intact Parent, Legacy Pip non-interference
   const bars = Array.from({ length: 12 }, (_, i): LiveCandle => bar(i, 107, 112, 104, 108));
+  bars[7] = { ...bars[7], low: 100 }; // prior mitigation of P1
   bars[8] = { ...bars[8], low: 97, close: 106 }; // Sweep recovery bar closing > 100
   bars[9] = { ...bars[9], open: 109, low: 108, high: 112, close: 111 }; // Next-open fill bar @ 109
   bars[10] = { ...bars[10], open: 111, high: 112, low: 95.5, close: 101 }; // Intrabar SL wick (< 97) closing inside P2 (95)

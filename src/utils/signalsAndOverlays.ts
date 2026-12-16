@@ -15,6 +15,7 @@ import type {
   TimeframeStructureResult,
 } from '../types/liveMarking';
 import { areContiguousStudyEvidenceBars } from './timeframeAggregator';
+import { model6Evidence } from './model6Evidence';
 
 function toEv(role: string, c: LiveCandle): CandleEvidence {
   return {
@@ -163,25 +164,36 @@ export function buildCrossTfOverlays(
 }
 
 export interface Model6HtfContext {
+  available?: boolean;
   htfTf: LiveTimeframe;
   direction: StructureDirection | 'neutral';
   summary: string;
   keyQmlPrice: number | null;
   keyBreakerPrice: number | null;
   h4CancelRuleLabel: string;
+  blocks?: ReturnType<typeof model6Evidence>;
 }
 
 export function evaluateModel6Context(
   structuresByTf: Partial<Record<LiveTimeframe, TimeframeStructureResult>>,
+  candlesByTf?: Partial<Record<LiveTimeframe, readonly LiveCandle[]>>,
+  cutoff?: number,
+  chochEnabled = false,
 ): Model6HtfContext {
-  const h4 = structuresByTf['4h'];
-  const h1 = structuresByTf['1h'];
+  const comparable = (s?: TimeframeStructureResult) => {
+    if (cutoff == null) return s;
+    if (!s || s.history?.limited || !s.closedCandleCount || s.lastClosedTime == null ||
+        s.lastClosedTime > cutoff || cutoff - s.lastClosedTime >= (s.timeframe==='4h'?4:1)*3600000) return;
+    return s;
+  };
+  const h4 = comparable(structuresByTf['4h']);
+  const h1 = comparable(structuresByTf['1h']);
   const driver =
     h4 && h4.parentDirection !== 'neutral'
       ? { tf: '4h' as LiveTimeframe, res: h4 }
       : h1 && h1.parentDirection !== 'neutral'
         ? { tf: '1h' as LiveTimeframe, res: h1 }
-        : { tf: '4h' as LiveTimeframe, res: h4 ?? h1 };
+        : { tf: h4 || !h1 ? '4h' : '1h', res: h4 ?? h1 } as const;
 
   const activeQml = driver.res?.boxes
     .filter((b) => b.scope === 'parent' && b.kind === 'QML' && b.status !== 'historical')
@@ -191,20 +203,23 @@ export function evaluateModel6Context(
     .slice(-1)[0];
 
   const dir = driver.res?.parentDirection ?? 'neutral';
-  const h4CancelRuleLabel = 'L10: one H4 close beyond the area cancels the pending setup only before qualifying M5 CHoCH. H4 MSS is separate (two closes beyond protected H4 P2).';
+  const h4CancelRuleLabel = 'Under L10 one H4 close beyond the area cancels its pending setup only before a qualifying M5 CHoCH. H4 MSS requires two consecutive closes beyond protected H4 P2.';
 
   return {
     htfTf: driver.tf,
+    available: !!driver.res,
     direction: dir,
     keyQmlPrice: activeQml ? (activeQml.top + activeQml.bottom) / 2 : null,
     keyBreakerPrice: activeBrk ? (activeBrk.top + activeBrk.bottom) / 2 : null,
     h4CancelRuleLabel,
+    blocks: candlesByTf && cutoff != null ? model6Evidence(structuresByTf,candlesByTf,cutoff,chochEnabled) : undefined,
     summary:
-      dir === 'neutral'
-        ? `Model 6 (Context Only): Awaiting ${driver.tf} confirmed 1-2-3 structure. ${h4CancelRuleLabel}.`
+      !driver.res ? 'Model 6 (Context Only) · H4 and H1 parent evidence unavailable at this cutoff.'
+      : dir === 'neutral'
+        ? `Model 6 (Context Only) · No confirmed ${driver.tf} parent direction at this cutoff.`
         : `Model 6 (Context Only · No Entry Signal): ${driver.tf} parent bias is ${dir.toUpperCase()}${
             activeQml
-              ? ` · active QML ${activeQml.bottom.toFixed(2)}–${activeQml.top.toFixed(2)}`
+              ? ` · ${activeQml.status} QML ${activeQml.bottom.toFixed(2)}–${activeQml.top.toFixed(2)}`
               : ''
           }${
             activeBrk
@@ -848,7 +863,7 @@ export function evaluateSbtStudySignals(params: {
     triggerBar: LiveCandle,
     candidate: LiveCandle | undefined,
   ): candidate is LiveCandle => {
-    if (!candidate || candidate.hasGap) return false;
+    if (!candidate || candidate.hasGap || candidate.hasConflict || triggerBar.hasConflict) return false;
     if (candidate.isClosed && candidate.isPartial) return false;
     return candidate.openTime === triggerBar.closeTime + 1;
   };
@@ -873,26 +888,35 @@ export function evaluateSbtStudySignals(params: {
     const resolvedEntry = bar ? entry : NaN;
     const sweepSource = stopOwner && !('kind' in stopOwner) ? stopOwner : undefined;
     const stopBox = stopOwner && 'kind' in stopOwner ? stopOwner : undefined;
-    const freezeTargetAtTrigger = model === 'M2' || model === 'M3';
-    const referencePriceForH4 = !freezeTargetAtTrigger && Number.isFinite(resolvedEntry) ? resolvedEntry : triggerBar.close;
-
+    // A touch cannot use information first established at the end of its candle.
+    // The H4 alternative is a complete, aligned parent leg, never a way to
+    // manufacture a missing local target from an unrelated later swing.
+    const reference = nextOpen ? triggerBar.close : entry;
+    const knownAt = nextOpen ? confirmationTime : triggerBar.openTime;
     const h4 = structuresByTf['4h'];
     const contextDirection = direction === 'long' ? 'bullish' : 'bearish';
-    const alignedH4Area = primaryTf === '1h' && !sweepSource && h4?.boxes.find(box =>
-      box.direction === contextDirection && box.revealTime < confirmationTime &&
-      (box.invalidatedAt == null || box.invalidatedAt > confirmationTime) &&
-      referencePriceForH4 >= box.bottom && referencePriceForH4 <= box.top);
-    const h4Target = alignedH4Area && settings.firstTpRule === 'h4-p3'
-      ? h4?.points.filter(point => point.scope === 'parent' && point.pointKey === '3' &&
-          point.direction === contextDirection && point.confirmTime != null && point.confirmTime <= confirmationTime &&
-          point.extremeTime >= alignedH4Area.sourceCandleTime)
-        .sort((a,b) => b.confirmTime! - a.confirmTime!)[0]
-      : undefined;
-    const contextTarget = h4Target?.evidence.find(candle => candle.openTime === h4Target.extremeTime);
-    if (contextTarget && (direction === 'long' ? contextTarget.close > referencePriceForH4 : contextTarget.close < referencePriceForH4)) {
-      target = contextTarget.close;
-      targetLabel = 'H4 Point 3 close · aligned L10 area';
-      evidence = [...evidence, {...contextTarget, role:targetLabel}];
+    if (primaryTf === '1h' && !sweepSource && settings.firstTpRule === 'h4-p3' &&
+        Number.isFinite(target) && h4 && !h4.history?.limited && h4.instrument === primary.instrument &&
+        h4.feed === primary.feed && (!h4.timeBasis || h4.timeBasis === timeBasis) &&
+        h4.lastClosedTime != null && knownAt < h4.lastClosedTime + 4*3600000) {
+      const regime = parentRegimeStart(h4, knownAt) ?? -Infinity;
+      const area = h4.boxes.filter(b => b.scope === 'parent' && b.direction === contextDirection &&
+        b.sourceTf === '4h' && b.revealTime >= regime && b.revealTime <= triggerBar.openTime &&
+        (b.invalidatedAt == null ? b.status !== 'historical' : b.invalidatedAt > knownAt) &&
+        reference >= b.bottom && reference <= b.top).sort((a,b) => b.revealTime - a.revealTime)[0];
+      const owner = area && h4.points.find(p => p.scope === 'parent' && p.direction === contextDirection &&
+        p.sourceTf === '4h' && p.status === 'confirmed' && p.confirmTime != null && p.confirmTime <= area.revealTime &&
+        p.extremeTime === area.sourceCandleTime && (area.kind === 'BRK'
+          ? p.pointKey === '2' : p.pointKey === '1' || p.pointKey.startsWith('3.')));
+      const third = owner && h4.points.find(p => p.scope === 'parent' && p.pointKey === '3' &&
+        p.sourceTf === '4h' && p.direction === contextDirection && p.sequenceId === owner.sequenceId &&
+        p.status === 'confirmed' && p.confirmTime != null && p.confirmTime >= area.revealTime && p.confirmTime <= knownAt);
+      const candle = third?.evidence.find(c => c.openTime === third.extremeTime && c.isClosed);
+      if (third && candle && (direction === 'long' ? candle.close > reference : candle.close < reference)) {
+        target = candle.close;
+        targetLabel = 'H4 Point 3 close · aligned L10 area';
+        evidence = [...evidence, {...candle, role:targetLabel + ' · ' + third.id}];
+      }
     }
     const stop = stopAnchor;
     const geometry = assessStudyPlan(direction, resolvedEntry, stop, target);
@@ -911,7 +935,7 @@ export function evaluateSbtStudySignals(params: {
       if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
       if (!Number.isFinite(target)) pending.push(targetLabel);
       if (pending.length) reason = pending.join(' · ');
-      else if (!stopEvidence?.reviewReason && geometry.ratio !== null && geometry.ratio < 2) reason = 'Below lecture minimum 1:2 · provisional study only';
+      else if (!stopEvidence?.reviewReason && geometry.ratio !== null && distance != null && Math.abs(target - resolvedEntry) < 2 * distance) reason = 'Below lecture minimum 1:2 · provisional study only';
       if (stopEvidence?.reviewReason) reason = 'Stop needs review · ' + stopEvidence.reviewReason +
         (pending.length ? ' · ' + pending.join(' · ') : '');
     }
@@ -969,8 +993,9 @@ export function evaluateSbtStudySignals(params: {
     if (!source) continue;
     const sourcePoint = primary.points
       .filter(p => p.scope === box.scope && p.direction === box.direction &&
-        p.extremeIdx === box.sourceCandleIdx &&
-        (p.confirmIdx == null || p.confirmIdx <= box.revealIdx) &&
+        p.extremeIdx === box.sourceCandleIdx && p.extremeTime === box.sourceCandleTime &&
+        p.status === 'confirmed' && p.confirmIdx != null && p.confirmIdx <= box.revealIdx &&
+        p.confirmTime != null && p.confirmTime <= box.revealTime &&
         (box.kind === 'BRK'
           ? p.pointKey === '2'
           : box.sourcePointLabel.startsWith('3')
@@ -985,73 +1010,90 @@ export function evaluateSbtStudySignals(params: {
       e.scope === 'parent' && e.kind === 'MSS' && e.direction !== box.direction && e.candleIdx > box.revealIdx,
     )?.candleIdx ?? Infinity;
     const availableFrom = box.revealIdx + 1;
+    const leg = candles.slice(box.sourceCandleIdx, box.revealIdx + 1);
+    if (!leg.at(-1)?.isClosed || source.openTime !== box.sourceCandleTime ||
+        candles[box.revealIdx]?.closeTime + 1 !== box.revealTime) continue;
+    const continuousLeg = leg.every((bar, idx) => !idx || areContiguousStudyEvidenceBars(leg[idx - 1], bar));
+    type Gap = { area: PriceArea; origin: LiveCandle; displacement: LiveCandle; confirmation: LiveCandle };
+    const gaps: Gap[] = [];
     let ftr: LiveCandle | undefined;
-    let gap: PriceArea | undefined;
-    let gapStart: LiveCandle | undefined;
-    let obFvg: Readonly<{ orderBlockBounds: PriceArea; orderBlockCandles: LiveCandle[]; origin: LiveCandle; displacement: LiveCandle; confirmation: LiveCandle }> | undefined;
-    for (let k = box.sourceCandleIdx; k <= box.revealIdx; k++) {
+    let obFvg: (Gap & { orderBlockBounds: PriceArea; orderBlockCandles: LiveCandle[] }) | undefined;
+    // L07: an opposite candle aligns with an existing Area 1 before the
+    // break. Neither the P1 candle itself nor the break can provide it.
+    for (let k = box.sourceCandleIdx + 1; continuousLeg && k <= box.revealIdx; k++) {
       const c = candles[k];
       const opposite = bullish ? c.close < c.open : c.close > c.open;
       if (opposite && touches(c, box) && k < box.revealIdx) ftr = c;
-      if (k < 2 || k - 2 < box.sourceCandleIdx) continue;
-      const left = candles[k - 2];
-      const middle = candles[k - 1];
-      if (!areContiguousStudyEvidenceBars(left, middle) || !areContiguousStudyEvidenceBars(middle, c)) continue;
+      if (k - 2 < box.sourceCandleIdx) continue;
+      const left = candles[k - 2], middle = candles[k - 1];
       if (bullish ? middle.close <= middle.open : middle.close >= middle.open) continue;
       const candidate = bullish ? {bottom:left.high, top:c.low} : {bottom:c.high, top:left.low};
-      if (candidate.bottom >= candidate.top) continue;
-      const gapInBox = inside(candidate, box);
-      if (gapInBox) { gap = candidate; gapStart = left; }
-      // Detect single- or multi-candle contiguous opposite OB run prior to displacement leg
+      if (candidate.bottom >= candidate.top || !inside(candidate, box)) continue;
+      // Ignore a gap that was already revisited before this zone became
+      // observable. A later gap cannot replace the original block's evidence.
+      const prior = candles.slice(k + 1, box.revealIdx + 1);
+      if (prior.some(bar => touches(bar, candidate))) continue;
+      const gap: Gap = {area:candidate, origin:left, displacement:middle, confirmation:c};
+      gaps.push(gap);
       const isLeftOpp = bullish ? left.close < left.open : left.close > left.open;
-      if (isLeftOpp) {
+      if (!obFvg && isLeftOpp) {
         let runStart = k - 2;
-        while (runStart > Math.max(0, box.sourceCandleIdx - 3)) {
+        while (runStart > 0) {
           const prevBar = candles[runStart - 1];
           if (!areContiguousStudyEvidenceBars(prevBar, candles[runStart]) ||
               !(bullish ? prevBar.close < prevBar.open : prevBar.close > prevBar.open)) break;
           runStart -= 1;
         }
         const obSlice = candles.slice(runStart, k - 1);
-        const obArea = {
-          bottom: Math.min(...obSlice.map((bar) => bar.low)),
-          top: Math.max(...obSlice.map((bar) => bar.high)),
-        };
+        // L12 10:37–11:30 keeps the whole run as evidence but focuses on
+        // its final opposite candle. A wick on an earlier bar is insufficient.
+        const obArea = {bottom:left.low, top:left.high};
         const displacedThroughOb = bullish ? c.close > left.open : c.close < left.open;
-        // M4/M5 use the same three-bar gap that displaced this specific block.
-        // Area 1's standalone gap for M3 is deliberately tracked separately.
-        if (gapInBox && displacedThroughOb && inside(obArea, box)) {
-          obFvg = { orderBlockBounds: obArea, orderBlockCandles: obSlice, origin: left, displacement: middle, confirmation: c };
+        if (displacedThroughOb && inside(obArea, box) && !prior.some(bar => touches(bar, obArea))) {
+          obFvg = { ...gap, orderBlockBounds: obArea, orderBlockCandles: obSlice };
         }
       }
     }
     const done = new Set<string>();
-    for (let i = availableFrom; i < candles.length && i < opposingMssIdx && isZoneAvailable(box, i); i++) {
+    for (let i = availableFrom; i < candles.length && i < opposingMssIdx; i++) {
       const c = candles[i];
       if (!isContiguousNextBar(candles[i-1], c) || !c.isClosed) break;
-      if (!touches(c, box)) continue;
-      const stopBox = primary.boxes.filter(b => b.direction === box.direction && isZoneAvailable(b, i) &&
-        (bullish ? b.bottom < box.top : b.top > box.bottom))
-        .sort((a,b) => bullish ? b.bottom - a.bottom : a.top - b.top)[0];
-      const stop = stopBox ? (bullish ? stopBox.bottom : stopBox.top) : NaN;
-      const targetBar = third?.confirmIdx != null && third.confirmIdx <= i ? candles[third.extremeIdx] : undefined;
-      const resolveBoxTarget = (entryPrice: number, model: StudyTradeSignal['model']) => {
-        const suffix = model !== 'M1' ? ' (provisional ref)' : '';
-        if (!targetBar || !third) {
-          return { target: NaN, tpLabel: 'TP1 pending · P3 confirmation required', targetBarForEv: undefined };
+      // A closing invalidation is learned *after* a possible first touch.
+      // Keep that candle for touch models only, with the original stop owner.
+      const atOpen = (b: StructureBoxZone) => b.revealIdx < i && (b.endIdx == null ||
+        b.endIdx > i || (b.endIdx === i && b.invalidatedAt === c.closeTime + 1));
+      if (!atOpen(box)) break;
+      if (!touches(c, box)) {
+        // A prior wick may have entered a projecting part of a gap without
+        // ever reaching Area 1. It is no longer an untested gap.
+        for (let j = gaps.length - 1; j >= 0; j--) {
+          if (touches(c, gaps[j].area)) gaps.splice(j, 1);
         }
-        const closeValid = bullish ? targetBar.close > entryPrice : targetBar.close < entryPrice;
-        if (closeValid) {
+        continue;
+      }
+      const stopAt = (onTouch: boolean) => {
+        const owner = primary.boxes.filter(b => b.direction === box.direction &&
+          (onTouch ? atOpen(b) : isZoneAvailable(b, i)) &&
+          (bullish ? b.bottom < box.top : b.top > box.bottom))
+          .sort((a,b) => bullish ? b.bottom - a.bottom : a.top - b.top)[0];
+        return {stopBox:owner, stop:owner ? (bullish ? owner.bottom : owner.top) : NaN};
+      };
+      const resolveBoxTarget = (entryPrice: number, model: StudyTradeSignal['model']) => {
+        if (model === 'M3') {
+          return { target: NaN, tpLabel: 'TP1 pending · Area 3 exact anchor unresolved', targetBarForEv: undefined };
+        }
+        const knownIdx = model === 'M2' ? i : i - 1;
+        const targetBar = third?.confirmIdx != null && third.confirmIdx <= knownIdx &&
+          third.confirmTime != null && third.confirmTime <= candles[knownIdx].closeTime + 1
+          ? candles[third.extremeIdx] : undefined;
+        if (!targetBar || !third || targetBar.openTime !== third.extremeTime || !targetBar.isClosed) {
+          return { target: NaN, tpLabel: 'TP1 pending · P3 unconfirmed at trigger', targetBarForEv: undefined };
+        }
+        if (bullish ? targetBar.close > entryPrice : targetBar.close < entryPrice) {
+          const suffix = model === 'M1' ? '' : ' (provisional ref)';
           return { target: targetBar.close, tpLabel: `TP1 · P3 source candle close${suffix}`, targetBarForEv: targetBar };
         }
-        if (model === 'M1' || model === 'M2') {
-          return { target: NaN, tpLabel: 'TP1 unavailable · P3 source candle close is not beyond entry', targetBarForEv: targetBar };
-        }
-        const extremeValid = bullish ? third.price > entryPrice : third.price < entryPrice;
-        if (extremeValid) {
-          return { target: third.price, tpLabel: `TP1 · P3 extreme price${suffix}`, targetBarForEv: targetBar };
-        }
-        return { target: NaN, tpLabel: 'TP1 pending · P3 extreme cleared before trigger', targetBarForEv: undefined };
+        return { target: NaN, tpLabel: 'TP1 unavailable · P3 source candle close is not beyond entry', targetBarForEv: targetBar };
       };
       const touch = (
         model: StudyTradeSignal['model'],
@@ -1064,11 +1106,15 @@ export function evaluateSbtStudySignals(params: {
         done.add(model);
         const entry = Math.min(region.top, Math.max(region.bottom, c.open));
         const { target, tpLabel, targetBarForEv } = resolveBoxTarget(entry, model);
+        // A P3/E first confirmed by the touch candle was not known at the
+        // touch. The area has still been visited and cannot be reused as fresh.
+        if (model === 'M1' && !targetBarForEv) return;
         const evidence = [
           toEv('Source zone', source),
           ...extraEvidence,
           ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : []),
         ];
+        const {stopBox, stop} = stopAt(true);
         add(model, label, direction, box.id, i, i, entry, region, stop, target, tpLabel, evidence, citation,
           'First closed touch of ' + box.scope + ' ' + box.kind + ' · ' + (model === 'M1' ? 'P2' : 'OB + FVG candidate'), stopBox);
       };
@@ -1084,12 +1130,16 @@ export function evaluateSbtStudySignals(params: {
         touch(
           box.kind === 'BRK' ? 'M4' : 'M5',
           box.kind === 'BRK' ? 'Model 4 · OB and FVG at Area 2' : 'Model 5 · OB and FVG at Area 1',
-          { bottom: Math.max(box.bottom, orderBlockBounds.bottom), top: Math.min(box.top, orderBlockBounds.top) },
+          box.kind === 'QML' ? box :
+            { bottom: Math.max(box.bottom, orderBlockBounds.bottom), top: Math.min(box.top, orderBlockBounds.top) },
           'L12 10:33–19:55',
           obFvgEv,
         );
       }
       if (box.kind !== 'QML') continue;
+      if (!isZoneAvailable(box, i) ||
+          (bullish ? c.close < box.bottom : c.close > box.top)) break;
+      const {stopBox, stop} = stopAt(false);
       const rawNext = candles[i + 1];
       const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
       const nextEntry = next ? next.open : NaN;
@@ -1101,59 +1151,84 @@ export function evaluateSbtStudySignals(params: {
           [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
           'FTR zone test of ' + box.scope + ' QML closed on the qualifying side', stopBox, 'next-open');
       }
-      if (gap && gapStart && !done.has('M3')) {
-        const overlap = {bottom:Math.max(box.bottom, gap.bottom), top:Math.min(box.top, gap.top)};
-        if (touches(c,overlap) && (bullish ? c.close >= overlap.bottom : c.close <= overlap.top)) {
-          done.add('M3');
-          const { target, tpLabel, targetBarForEv } = resolveBoxTarget(c.close, 'M3');
-          const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
-          add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,nextEntry,overlap,stop,target,tpLabel,
-            [...evidence,toEv('Breaking-leg FVG origin', gapStart)],'L07 16:28–20:40 / L08 02:36–06:53',
-            'Closed test of the overlapping FVG and ' + box.scope + ' Area 1', stopBox, 'next-open');
-        }
+      if (!done.has('M3')) {
+        // The first return belongs to the gap actually tested. A failed
+        // close through the overlap ends Model 3 for this formation (L07).
+        const gap = gaps.find(g => touches(c, g.area));
+        if (!gap) continue;
+        done.add('M3');
+        const overlap = {bottom:Math.max(box.bottom, gap.area.bottom), top:Math.min(box.top, gap.area.top)};
+        if (bullish ? c.close < overlap.bottom : c.close > overlap.top) continue;
+        const { target, tpLabel } = resolveBoxTarget(c.close, 'M3');
+        add('M3','Model 3 · Area 1 FVG test',direction,box.id,i,i+1,nextEntry,overlap,stop,target,tpLabel,
+          [toEv('Source zone', source), toEv('Breaking-leg FVG origin', gap.origin),
+            toEv('Breaking-leg FVG displacement', gap.displacement), toEv('Breaking-leg FVG confirmation', gap.confirmation)],
+          'L07 16:28–20:40 / L08 02:36–06:53',
+          'Closed test of the overlapping FVG and ' + box.scope + ' Area 1', stopBox, 'next-open');
       }
     }
   }
 
-  for (const point of primary.points.filter(p => p.scope === 'parent' && p.status === 'confirmed' && (p.pointKey === '1' || p.pointKey === '2'))) {
-    const isM8 = point.pointKey === '1';
+  for (const point of primary.points.filter(p => p.scope === 'parent' && p.status === 'confirmed' &&
+    (p.pointKey === '1' || p.pointKey.startsWith('3.') || p.pointKey === '2'))) {
+    // A continuation's rolled 3.x is the new P1, with its own formation time.
+    const isM8 = point.pointKey !== '2';
     const model = isM8 ? 'M8' : 'M7';
     const isLong = point.direction === 'bullish';
-    const formation = primary.points.find(p => p.scope === 'parent' && p.sequenceId === point.sequenceId && p.pointKey === '2');
-    if (formation?.confirmIdx == null) continue;
-    const opposingMssIdx = primary.events.find(e =>
-      e.scope === 'parent' && e.kind === 'MSS' && e.direction !== point.direction && e.candleIdx > formation.confirmIdx!,
-    )?.candleIdx ?? Infinity;
+    const formation = primary.points.find(p => p.scope === 'parent' && p.sequenceId === point.sequenceId &&
+      p.direction === point.direction && p.pointKey === '2' && p.status === 'confirmed');
+    if (formation?.confirmIdx == null || point.confirmIdx == null || point.confirmIdx > formation.confirmIdx) continue;
+    // When a continuation forms a new P1/P2, the old prices remain history.
+    // Do not turn a later visit to a retired level into another sweep.
+    const nextFormation = primary.points.find(p => p.scope === 'parent' && p.pointKey === '2' &&
+      p.status === 'confirmed' && p.sequenceId !== point.sequenceId && p.confirmIdx != null &&
+      p.confirmIdx > formation.confirmIdx!);
+    const opposingMss = primary.events.find(e => e.scope === 'parent' && e.kind === 'MSS' &&
+      e.direction !== point.direction && e.candleIdx > formation.confirmIdx!);
+    const until = Math.min(nextFormation?.confirmIdx ?? Infinity, opposingMss?.candleIdx ?? Infinity);
     const level = point.price;
     const source = candles[point.extremeIdx];
-    if (!source) continue;
-    let touched = false;
-    for (let i = Math.max(1,formation.confirmIdx+1); i < candles.length && i < opposingMssIdx; i++) {
+    if (!source || source.openTime !== point.extremeTime) continue;
+    const owner = primary.boxes.find(b => b.scope === 'parent' && b.direction === point.direction &&
+      b.kind === (isM8 ? 'QML' : 'BRK') && b.revealIdx === formation.confirmIdx && b.sourceCandleIdx === point.extremeIdx);
+    const zone = owner ?? {bottom:level, top:level};
+    const beyond = (price:number) => isLong ? price < level : price > level;
+    let firstVisit: LiveCandle | undefined;
+    let beyondCloses = 0;
+    for (let i = formation.confirmIdx + 1; i < candles.length && i < until; i++) {
       const prev = candles[i - 1], c = candles[i], rawNext = candles[i + 1];
       const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
       if (!c.isClosed || !isContiguousNextBar(prev, c)) break;
-      const wick = isLong ? c.low < level : c.high > level;
-      const beyond = (price:number) => isLong ? price < level : price > level;
-      if (!isM8 && beyond(prev.close) && beyond(c.close) && i > formation.confirmIdx + 1) break;
-      const priorBeyond = i > formation.confirmIdx + 1 && beyond(prev.close);
+      if (!firstVisit && touches(c, zone)) firstVisit = c;
+      const priorBeyond = beyondCloses === 1;
+      const wick = beyondCloses === 0 && !beyond(c.open) && beyond(isLong ? c.low : c.high);
+      beyondCloses = beyond(c.close) ? beyondCloses + 1 : 0;
+      // M7 expires on two closes. M8 can still form a *new* sweep, but
+      // recovering from an old run of closes is neither a wick nor the next bar.
+      if (!isM8 && beyondCloses >= 2) break;
       const reclaim = isLong ? c.close > level : c.close < level;
-      const previouslyTested = touched;
-      touched ||= c.low <= level && c.high >= level;
-      if (!reclaim || !(wick || priorBeyond) || (!isM8 && !previouslyTested && !priorBeyond)) continue;
-      const competing = primary.boxes.some(b => isZoneAvailable(b,i) && (b.touchedAt == null || b.touchedAt >= c.closeTime+1) &&
-        b.sourceCandleIdx !== point.extremeIdx && level >= b.bottom && level <= b.top);
-      if (competing) continue;
+      if (!reclaim || !(wick || priorBeyond)) continue;
+      const sweepStart = priorBeyond ? prev : c;
+      if (!firstVisit || firstVisit.openTime >= sweepStart.openTime) continue;
+      const freshAtSweep = (area: PriceArea & {revealTime:number; touchedAt?:number; invalidatedAt?:number}) =>
+        area.revealTime <= sweepStart.openTime && (area.touchedAt == null || area.touchedAt > sweepStart.openTime) &&
+        (area.invalidatedAt == null || area.invalidatedAt > sweepStart.openTime);
+      const competing = primary.boxes.some(b => b.id !== owner?.id && freshAtSweep(b) &&
+        level >= b.bottom && level <= b.top);
+      const freshGap = primary.fvgs?.some(g => freshAtSweep(g) && inside(g, zone));
+      if (competing || freshGap) continue;
       const sweepSource = priorBeyond && (isLong ? prev.low < c.low : prev.high > c.high) ? prev : c;
       const sweep = isLong ? sweepSource.low : sweepSource.high;
       const rawWick = (p: typeof point) => {
         const ev = p.evidence.find(e => e.openTime === p.extremeTime);
-        return ev ? (isLong ? ev.high : ev.low) : p.price;
+        return ev ? (isLong ? ev.high : ev.low) : p.rawPrice ?? p.price;
       };
       const reachesWick = (bar: LiveCandle, p: typeof point) =>
         isLong ? bar.high >= rawWick(p) : bar.low <= rawWick(p);
       const entryRef = next ? next.open : c.close;
-      const candidates = primary.points.filter(p => p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' &&
+      const candidates = primary.points.filter(p => isM8 && p.scope === 'parent' && p.pointKey === '3' && p.status === 'confirmed' &&
         p.direction === point.direction && p.confirmIdx != null && p.confirmIdx <= i &&
+        p.confirmTime != null && p.confirmTime <= c.closeTime + 1 && candles[p.extremeIdx]?.openTime === p.extremeTime &&
         // Must belong to same active structural cycle (no opposing parent MSS between P3 confirm and trigger)
         !primary.events.some(e =>
           e.scope === 'parent' && e.kind === 'MSS' && e.direction !== point.direction &&
@@ -1162,20 +1237,24 @@ export function evaluateSbtStudySignals(params: {
         // Select from the swings still untouched at the start of the trigger.
         !candles.slice(p.confirmIdx + 1, i).some(bar => bar.isClosed && reachesWick(bar, p)));
       // The next open can spend the trigger's target, never replace it.
-      const external = candidates.filter(p => isLong ? rawWick(p) > c.close : rawWick(p) < c.close)
+      // Choose the swing before checking the recovery high/low. Even a close
+      // beyond it cannot promote an older target in its place.
+      const external = candidates.filter(p => isLong ? rawWick(p) > level : rawWick(p) < level)
         .sort((a,b) => b.extremeTime-a.extremeTime)[0];
-      // L13 leaves reuse of an M8 swing reached on the recovery candle unresolved.
-      // Keep that swing for review without substituting an older one.
-      const reviewTarget = isM8 && external != null && reachesWick(c, external);
+      // Decision 5 leaves M7 unscored. M8 may use only the external study
+      // anchor, and never an older substitute after touching it on recovery.
+      const reviewTarget = external != null && reachesWick(c, external);
       const target = external && !reviewTarget ? rawWick(external) : NaN;
       const targetLabel = reviewTarget ? 'TP1 pending · trigger reached the external swing'
         : external ? 'External confirmed swing wick · study setting' : isM8 ? 'TP1 pending' : 'TP1 pending evidence';
       const swingRole = reviewTarget ? 'External swing for review ' : 'External target ';
       const nextEntry = next ? next.open : NaN;
-      add(model,isM8 ? 'Model 8 · Clean Level 1 Sweep' : 'Model 7 · Retested Level 2 Sweep',
+      add(model,isM8 ? 'Model 8 · Retested Level 1 Sweep' : 'Model 7 · Retested Level 2 Sweep',
         isLong ? 'long':'short',point.id,i,i+1,nextEntry,{bottom:Math.min(sweep,entryRef),top:Math.max(sweep,entryRef)},
         sweep,target,targetLabel,
-        [toEv('Source '+point.pointKey,source),...(priorBeyond ? [toEv('Initial close beyond',prev)] : []),
+        [toEv(point.pointKey.startsWith('3.') ? 'Source rolled P1' : 'Source '+point.pointKey,source),
+          toEv('Prior area visit',firstVisit),
+          ...(priorBeyond ? [toEv('Initial close beyond',prev)] : []),
           ...(external ? [toEv(swingRole+external.id,candles[external.extremeIdx])] : [])],
         'L13 28:53–37:30', 'Sweep recovery' + (isM8 && isLong ? ' · bullish TP1 word “excel” interpreted as external in translation' : ''),
         sweepSource, 'next-open');

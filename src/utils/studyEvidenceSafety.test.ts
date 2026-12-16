@@ -12,7 +12,7 @@ const bar = (i:number, open:number, high:number, low:number, close:number):LiveC
 });
 const rule = {ruleId:'L04',lecture:'L04',summary:'Fixture',kind:'teacher-rule'} as const;
 
-test('M2 and M3 keep the trigger-time target across equal, through and valid next opens in both directions', () => {
+test('M2 fixes the target and M3 keeps the exact reference pending across all next opens', () => {
   for (const model of ['M2','M3'] as const) for (const bearish of [false,true]) {
     const m3 = model === 'M3';
     const direction: 'bearish' | 'bullish' = bearish ? 'bearish' : 'bullish';
@@ -21,22 +21,35 @@ test('M2 and M3 keep the trigger-time target across equal, through and valid nex
       high:px(bearish ? c.low : c.high),low:px(bearish ? c.high : c.low)});
     const bars = [bar(0,100,103,98,101),bar(1,106,m3?106:108,100,102),bar(2,110,120,109,115),
       bar(3,115,117,m3?107.5:108,110),bar(4,110,111,105,108)].map(flip);
-    const revealIdx=m3?3:2;
+    const revealIdx=m3?3:2, sourceIdx=m3?1:0;
     const box:StructureBoxZone={id:'qml',kind:'QML',scope:'parent',sourceTf:tf,direction,sourcePointLabel:'1',
-      sourceCandleTime:bars[1].openTime,sourceCandleIdx:1,revealTime:bars[revealIdx].closeTime+1,revealIdx,
+      sourceCandleTime:bars[sourceIdx].openTime,sourceCandleIdx:sourceIdx,revealTime:bars[revealIdx].closeTime+1,revealIdx,
       bottom:Math.min(px(100),px(107)),top:Math.max(px(100),px(107)),endTime:null,endIdx:null,status:'active',rule,evidence:[]};
     const point=(idx:number,confirmIdx:number,key:'1'|'3',price:number):StructurePointMark=>({id:'p'+key,
       scope:'parent',sourceTf:tf,direction,sequenceId:1,pointKey:key,label:key,price:px(price),extremeTime:bars[idx].openTime,
       extremeIdx:idx,confirmTime:bars[confirmIdx].closeTime+1,confirmIdx,status:'confirmed',rule,evidence:[]});
     const structure={...evaluateTimeframeStructure([],tf),parentDirection:direction,
-      points:[point(1,2,'1',100),point(2,3,'3',120)],boxes:[box]};
+      points:[point(sourceIdx,2,'1',100),point(2,3,'3',120)],boxes:[box]};
+    if (!m3) {
+      const probe = (candles:LiveCandle[]) => evaluateSbtStudySignals({primaryTf:tf,candles,
+        structuresByTf:{[tf]:structure},settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(p=>p.model==='M2');
+      const sourceOnly = [flip(bar(0,103,107,98,101)),flip(bar(1,101,106,99,104)),...bars.slice(2)];
+      assert.equal(probe(sourceOnly),undefined,'the P1 source cannot itself supply the FTR');
+      const partialOverlap = [bars[0],flip(bar(1,101,102,96,98)),...bars.slice(2)];
+      const signal = probe(partialOverlap)!;
+      assert.equal(signal.evidence.find(e=>e.role==='Pre-break opposite candle')?.openTime,bars[1].openTime);
+      assert.equal(signal.lifecycleState,'waiting-next-open','L07 permits an overlapping opposite candle');
+      const failed = [...bars.slice(0,3),flip(bar(3,110,111,97,98)),bars[4]];
+      assert.equal(probe(failed),undefined,'a close through the area cancels this FTR');
+    }
     for (const open of [undefined,112,115,116]) {
       const candles=open==null?bars:[...bars,flip(bar(5,open,open+1,open,open+0.5))];
       const cutoff=candles.at(-1)!.closeTime;
       const plan=evaluateSbtStudySignals({primaryTf:tf,candles,structuresByTf:{[tf]:structure},
         settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(p=>p.model===model)!;
-      const spent=open!=null && open>=115;
-      assert.equal(plan.tp1,px(115));
+      const spent=!m3 && open!=null && open>=115;
+      assert.equal(plan.tp1,m3?NaN:px(115));
+      if (m3) assert.match(plan.tp1Label,/pending.*Area 3/);
       assert.equal(plan.lifecycleState,open==null?'waiting-next-open':spent?'spent':'active');
       assert.equal(Boolean(selectFreshStudyPlan([plan],candles,cutoff)),!spent);
       if(spent) {

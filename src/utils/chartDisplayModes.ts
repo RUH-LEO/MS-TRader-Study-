@@ -445,7 +445,7 @@ export function classifyMarkForInspector(
           ? `Break ref ${fmtNum(e.price)} (filtered mark ${fmtNum(e.markedReferencePrice)})`
           : `Break level ${fmtNum(e.price)}`,
       sourceTf: e.sourceTf,
-      formationUtc: fmtUtc(e.firstCloseTime ?? e.time),
+      formationUtc: fmtUtc(e.firstCloseTime ?? e.candleOpenTime ?? e.time),
       confirmationUtc: fmtUtc(e.confirmationTime ?? e.time),
       groundedLectureRef,
       validityStatus: `${e.kind} confirmed on closed candle`,

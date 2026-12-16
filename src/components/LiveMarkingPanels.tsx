@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Model6Evidence } from './Model6Evidence';
 import { displayStructureText, sweepKey } from '../utils/chartDisplayModes';
 import { stopSummary } from '../utils/studyScenario';
 import { requiresStopReview } from '../utils/signalsAndOverlays';
@@ -300,7 +301,7 @@ export function WhyMarkInspectorPanel({
       ...(e.secondCloseTime ? [{ label: '2nd Close Candle', value: formatEvidenceCandleLine(secondEv) ?? formatUtc(e.secondCloseTime) }] : []),
       ...(e.confirmationTime == null ? [] : [{ label: 'Confirmation candle closes', value: formatUtc(e.confirmationTime) }]),
       ...(e.kind === 'HANDOFF' ? [{ label: 'Evidence note', value: 'D-close reference unresolved · short-clip evidence.' }] : []),
-      { label: 'Chart candle opens', value: formatUtc(e.time) },
+      { label: 'Chart candle opens', value: formatUtc(e.candleOpenTime ?? e.time) },
     ];
   } else if (selectedMark.kind === 'mother') {
     const m = selectedMark.item;
@@ -564,13 +565,14 @@ export function StudySignalsPanel({
                   : 'text-ink-muted'
             }`}
           >
-            Bias: {model6Context.direction.toUpperCase()}
+            Bias · {model6Context.available===false ? 'Unavailable' : model6Context.direction.toUpperCase()}
           </span>
         </div>
         <p className="text-ink-muted leading-relaxed">{model6Context.summary}</p>
         <p className="font-mono text-[10px] text-amber">
-          {model6Context.h4CancelRuleLabel} · user setting – not a teacher rule
+          {model6Context.h4CancelRuleLabel}
         </p>
+        <Model6Evidence context={model6Context} />
       </div>
 
       {continuityReport && (continuityReport.gapCount > 0 || continuityReport.incompleteBarCount > 0) && (

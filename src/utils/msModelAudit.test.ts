@@ -23,7 +23,7 @@ function generate(candles: LiveCandle[], structure = evaluateTimeframeStructure(
 test('real structure replay keeps M8 spent from the exact target open through a later pullback and stop', () => {
   const series = [
     bar(0, 96, 105, 95.5, 104), bar(1, 104, 104.2, 98, 99), bar(2, 99, 99.5, 95, 96),
-    bar(3, 96, 108, 95.8, 107), bar(4, 107, 112, 106.5, 111.5), bar(5, 111.5, 111.8, 105.8, 106),
+    bar(3, 96, 108, 95.8, 107), bar(4, 107, 112, 106.5, 111.5), bar(5, 111.5, 111.8, 105, 105),
     bar(6, 106, 109, 103, 107), bar(7, 112, 112, 110, 111), bar(8, 111, 123, 110, 122),
     bar(9, 122, 123, 109, 110), bar(10, 110, 112, 102, 105),
   ];
@@ -50,8 +50,8 @@ function sweepFixture(model: 'M7' | 'M8', bearish = false, twoBars = false) {
   const level = m7 ? 90 : 100;
   const candles = [
     bar(0, 98, 100, 95, 98), bar(1, 98, 99, 90, 94), bar(2, 94, 106, 94, 105),
-    bar(3, 105, 110, 104, 108),
-    twoBars ? bar(4, 108, 109, level - 4, level - 1) : bar(4, 108, 109, m7 ? 90 : 102, 103),
+    bar(3, 105, 110, level, 108), // prior contact before either sweep variant
+    twoBars ? bar(4, 108, 109, level - 4, level - 1) : bar(4, 108, 109, 102, 103),
     bar(5, twoBars ? level - 1 : 103, 105, level - 2, 104),
   ].map(flip);
   const point = (key: '1' | '2' | '3', price: number, extremeIdx: number, confirmIdx: number): StructurePointMark => ({
@@ -65,20 +65,64 @@ function sweepFixture(model: 'M7' | 'M8', bearish = false, twoBars = false) {
   return { candles, flip, px, structure, planAt };
 }
 
-test('both sweep models keep the original wick on valid, equal and through opens in both directions', () => {
+test('a rolled P1 needs earlier mitigation and a wick or immediate recovery, with a new sweep allowed later', () => {
+  for (const bearish of [false, true]) {
+    const { candles, flip, structure, planAt } = sweepFixture('M8', bearish, true);
+    structure.points[0].pointKey = '3.2';
+    const original = planAt(candles);
+    assert.ok(original.evidence.some(e => e.role === 'Source rolled P1'));
+    assert.equal(original.evidence.find(e => e.role === 'Prior area visit')?.openTime, candles[3].openTime);
+    const fresh = candles.map((c, i) => i === 3 ? flip(bar(3,105,110,104,108)) : c);
+    assert.equal(planAt(fresh), undefined, 'both bars of the initial test belong to the same sweep');
+    const delayed = [...candles.slice(0,5), flip(bar(5,99,100,98,99)), flip(bar(6,99,106,98,104))];
+    assert.equal(planAt(delayed), undefined, 'a second close through is too late for the original recovery');
+    const clean = [...delayed, flip(bar(7,104,105,98,103))];
+    assert.equal(planAt(clean).triggerCandleTime, clean[7].openTime);
+    const replaced = { ...structure.points[1], id:'next-p2', sequenceId:2,
+      confirmIdx:6, confirmTime:clean[6].closeTime+1 };
+    structure.points.push(replaced);
+    assert.equal(planAt(clean), undefined, 'the later parent formation retires this sweep level');
+  }
+});
+
+test('a first wick, a gap opening beyond the level or an untested FVG cannot earn a clean sweep', () => {
+  for (const bearish of [false, true]) for (const model of ['M7','M8'] as const) {
+    const { candles, flip, px, structure, planAt } = sweepFixture(model, bearish);
+    const level = model === 'M7' ? 90 : 100;
+    const fresh = candles.map((c, i) => i === 3 ? flip(bar(3,105,110,104,108)) : c);
+    assert.equal(planAt(fresh), undefined);
+    assert.equal(planAt([...candles.slice(0,5), flip(bar(5, level-1,105,level-2,104))]), undefined);
+    const area: NonNullable<TimeframeStructureResult['fvgs']>[number] = {id:'gap', sourceTf:tf, direction:structure.points[0].direction, status:'active' as const,
+      bottom:px(level)-1, top:px(level)+1, rule, evidence:[], startTime:2*step, leftCandleTime:2*step,
+      middleCandleTime:3*step, rightCandleTime:4*step, revealTime:5*step, revealIdx:4, endTime:null, endIdx:null};
+    structure.fvgs = [area];
+    assert.equal(planAt(candles), undefined);
+    structure.fvgs = [{...area, revealTime:6*step, revealIdx:5}];
+    assert.ok(planAt(candles), 'a later gap was not known at sweep start');
+  }
+});
+
+test('M8 keeps the external wick across later opens and M7 never scores that wick as its own target', () => {
   for (const model of ['M7', 'M8'] as const) for (const bearish of [false, true]) {
     const { candles, flip, px, planAt } = sweepFixture(model, bearish);
     const waiting = planAt(candles);
     assert.equal(waiting.lifecycleState, 'waiting-next-open');
-    assert.equal(waiting.tp1, px(110));
+    assert.equal(waiting.tp1, model === 'M8' ? px(110) : NaN);
     for (const open of [105, 110, 111]) {
       const bars = [...candles, flip(bar(6, open, open + 1, open - 1, open))];
       const plan = planAt(bars);
       assert.equal(plan.id, waiting.id);
       assert.equal(plan.tp1, waiting.tp1);
-      assert.equal(plan.lifecycleState, open >= 110 ? 'spent' : 'active');
-      assert.equal(Boolean(selectFreshStudyPlan([plan], bars, bars.at(-1)!.closeTime)), open < 110);
-      if (open >= 110) assert.deepEqual(eligibleStudyPlanLines(plan), []);
+      const spent = model === 'M8' && open >= 110;
+      assert.equal(plan.lifecycleState, spent ? 'spent' : 'active');
+      assert.equal(Boolean(selectFreshStudyPlan([plan], bars, bars.at(-1)!.closeTime)), !spent);
+      if (spent) assert.deepEqual(eligibleStudyPlanLines(plan), []);
+      if (model === 'M7') {
+        const [candidate] = manualStudyCandidates([plan], bars, tf, bars.at(-1)!.closeTime);
+        assert.equal(candidate.geometry.ratio, null);
+        assert.ok(candidate.rows.every(row => row.ratio == null));
+        assert.deepEqual(eligibleStudyPlanLines(plan).map(l => l.key), ['entry','sl']);
+      }
     }
   }
 });
@@ -209,6 +253,59 @@ function shortTouchFixture(top: number, touchedAt?: number) {
   const evaluate = () => generate(candles, structure).find(s => s.model === 'M1')!;
   return { candles, structure, evaluate };
 }
+
+test('the first P2 touch needs prior P3, and a close through the breaker cannot erase a proved touch', () => {
+  for (const mirror of [false,true]) {
+    const { candles, structure } = shortTouchFixture(3615);
+    const px = (value: number) => mirror ? 7200-value : value;
+    const direction = mirror ? 'bullish' : 'bearish';
+    const bars = [...candles.slice(0,7),bar(7,3611.3,3617,3610,3616)].map(c => ({...c,
+      open:px(c.open),close:px(c.close),high:px(mirror?c.low:c.high),low:px(mirror?c.high:c.low)}));
+    const box = structure.boxes[1];
+    const breaker: StructureBoxZone = {...box,direction,top:px(mirror?box.bottom:box.top),bottom:px(mirror?box.top:box.bottom),
+      status:'historical' as const,endIdx:7,endTime:bars[7].openTime,invalidatedAt:bars[7].closeTime+1};
+    const run = (confirmIdx:number, input=bars) => generate(input,{...structure,boxes:[breaker],
+      points:structure.points.map(p=>({...p,direction,price:px(p.price),...(p.pointKey==='3' ?
+        {confirmIdx,confirmTime:input[confirmIdx].closeTime+1} : {})}))}).find(s=>s.model==='M1');
+    assert.equal(run(7),undefined,'no assumption about confirmation before touch within a single bar');
+    const early = bars.map((c,i) => i===6 ? {...c,...(mirror ? {low:px(3614.6)} : {high:px(3614.6)})} : c);
+    assert.equal(run(6,early),undefined,'an early return cannot become fresh again after confirmation');
+    const observed = run(6)!;
+    assert.equal(observed.lifecycleState,'stopped');
+    assert.equal(observed.entryPrice,px(3614.5));
+    assert.equal(observed.stopLoss,px(3615));
+    assert.equal(observed.stopEvidence?.sourceId,breaker.id);
+  }
+});
+
+test('H1 touch reads only its matching confirmed H4 parent leg available before the touch', () => {
+  const { candles, structure } = shortTouchFixture(3615);
+  const local = {...structure, boxes:structure.boxes.slice(1)};
+  const higher = evaluateTimeframeStructure([], '4h');
+  const box = local.boxes[0];
+  higher.lastClosedTime = candles[6].closeTime + 1;
+  higher.boxes = [{...box,sourceTf:'4h', id:'higher-zone'}];
+  higher.points = local.points.map(p => ({...p,sourceTf:'4h',id:'higher-'+p.id, evidence:[
+    {...candles[p.extremeIdx],role:'H4 source',low:3585,close:3590},
+  ]}));
+  const run = () => evaluateSbtStudySignals({primaryTf:'1h',candles,structuresByTf:{'1h':local,'4h':higher},
+    settings:{...DEFAULT_LIVE_STUDY_SETTINGS, firstTpRule:'h4-p3'}}).find(s=>s.model==='M1')!;
+  assert.equal(run().tp1,3590);
+  higher.lastClosedTime = null;
+  assert.equal(run().tp1,3603.1,'missing H4 cutoff cannot override the local target');
+  higher.lastClosedTime = candles[6].closeTime + 1;
+  higher.history = {limited:true} as typeof higher.history;
+  assert.equal(run().tp1,3603.1,'incomplete H4 evidence cannot override the local target');
+  higher.history = undefined;
+  higher.points[1].confirmTime = candles[7].closeTime+1;
+  assert.equal(run().tp1,3603.1,'same-bar close cannot change a touch target');
+  higher.points[1].confirmTime = candles[6].closeTime+1;
+  higher.points[1].sequenceId++;
+  assert.equal(run().tp1,3603.1,'a separate H4 leg cannot supply this objective');
+  higher.points[1].sequenceId--;
+  higher.boxes[0].scope = 'local';
+  assert.equal(run().tp1,3603.1,'local H4 area is not a parent confirmation');
+});
 
 test('a zero-width M1 with a borrowed tested stop preserves all prices and life history without awarding R', () => {
   const { candles, structure, evaluate } = shortTouchFixture(3614.5, 3 * step);

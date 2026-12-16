@@ -1246,14 +1246,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time)
         ?? (sig.triggerCandleTime != null ? s.candles.find((c) => c.openTime === sig.triggerCandleTime) : undefined);
       const up = sig.direction === 'long';
+      const missingP3 = /P3 (confirmation required|unconfirmed at trigger)/.test(sig.tp1Label ?? '');
       const statusSuffix = sig.lifecycleState === 'waiting-next-open'
         ? 'WAITING NEXT OPEN'
         : requiresStopReview(sig) ? 'WATCH · Stop unverified'
-        : !Number.isFinite(sig.tp1) ? 'WATCH · ' + (sig.tp1Label?.includes('P3') ? 'TP1 pending P3' : sig.tp1Label || 'TP1 pending')
+        : !Number.isFinite(sig.tp1) ? 'WATCH · ' + (missingP3 ? 'TP1 pending P3 at trigger' : sig.tp1Label || 'TP1 pending')
         : sig.planStatus === 'watch' ? 'WATCH · Provisional' : sig.planStatus?.toUpperCase() ?? '';
       const compactWatch = sig.lifecycleState === 'waiting-next-open' ? 'Waiting next open'
         : requiresStopReview(sig) ? 'WATCH · Stop unverified'
-        : !Number.isFinite(sig.tp1) ? (sig.tp1Label?.includes('P3') ? 'WATCH · TP1 pending P3' : 'WATCH · TP1 pending')
+        : !Number.isFinite(sig.tp1) ? (missingP3 ? 'WATCH · TP1 pending P3 at trigger' : 'WATCH · TP1 pending')
         : 'Study watch';
       addLabel({
         id: sig.id,

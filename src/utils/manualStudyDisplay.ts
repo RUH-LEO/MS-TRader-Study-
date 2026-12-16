@@ -1,7 +1,8 @@
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import type { LiveCandle, LiveTimeframe, SeriesContinuityReport, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
 import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs, getUtcBucketBounds, isCompleteStudyEvidenceBar, TIMEFRAME_APPROX_MS } from './timeframeAggregator';
-import { referenceStart } from './studyHistory';
+import { nextStudyClose, referenceStart } from './studyHistory';
+import { linkedHistoryIssue } from './linkedHistory';
 import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, requiresStopReview, validatedStudyTp2 } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
@@ -47,7 +48,8 @@ export function manualStudyCandidates(
     const rows = [
       {label:'Entry',price:entry,ratio:null,note:rejectedBeforeEntry ? 'No entry' : lifecycle.state === 'waiting-next-open' ? 'Next open pending' : 'Pending'},
       {label:'SL',price:stop,ratio:null,note:'Pending anchor'},
-      {label:'TP1',price:tp1,ratio:rr(tp1),note:'Pending anchor'},
+      {label:'TP1',price:tp1,ratio:rr(tp1),note:/P3 (confirmation required|unconfirmed at trigger)/.test(signal.tp1Label ?? '')
+        ? 'P3 unconfirmed at trigger' : signal.tp1Label?.replace(/^TP1\s*/i,'') || 'Pending anchor'},
       {label:'TP2',price:tp2,ratio:rr(tp2),note:Number.isFinite(signal.tp2) && tp2 == null ? 'Check target evidence' : 'Pending / not defined'},
     ] as const;
     const observed = {...signal,entryPrice:entry ?? NaN,lifecycleState:lifecycle.state,lifecycleReason:lifecycle.reason,
@@ -67,19 +69,21 @@ export function manualStudyStructureLinks(
   direction?: 'bullish' | 'bearish' | 'neutral',
 ) {
   const index = LIVE_TIMEFRAMES.indexOf(timeframe);
+  const primaryIssue = structures[timeframe] && linkedHistoryIssue(timeframe, structures[timeframe], capabilities[timeframe], cutoff);
   return LIVE_TIMEFRAMES.filter(tf => tf !== timeframe).map(tf => {
     const structure = structures[tf];
     const role = LIVE_TIMEFRAMES.indexOf(tf) > index ? 'Top-down' : 'Bottom-up';
+    const issue = linkedHistoryIssue(tf, structure, capabilities[tf], cutoff);
     const closedKnown = structure?.lastClosedTime != null && structure.lastClosedTime <= cutoff;
     const active: StructurePointMark[] = [];
-    if (closedKnown) {
+    if (!issue && closedKnown) {
       const levels = [structure.activeParentP1, structure.activeParentP2, structure.activeParentP3];
       // A 3.n roll takes the P1 role but keeps the original wick, key and decision time.
       // The active sequence outranks a matching price on an older leg.
       for (const point of structure.points) {
         if (point.sourceTf !== tf || point.scope !== 'parent' || point.direction !== structure.parentDirection ||
-            point.status !== 'confirmed' || point.confirmTime == null || point.confirmTime > cutoff ||
-            point.extremeTime > cutoff || (structure.activeParentSequenceId != null &&
+            point.status !== 'confirmed' || point.confirmTime == null || point.confirmTime > structure.lastClosedTime! ||
+            point.extremeTime > structure.lastClosedTime! || (structure.activeParentSequenceId != null &&
               point.sequenceId !== structure.activeParentSequenceId)) continue;
         const rolled = point.pointKey.startsWith('3.');
         const slot = rolled ? 0 : ['1', '2', '3'].indexOf(point.pointKey);
@@ -91,13 +95,12 @@ export function manualStudyStructureLinks(
     }
     const points = active.filter(Boolean);
     const p2 = points.find(p=>p.pointKey === '2');
-    const status = capabilities[tf]?.mode === 'unavailable' ? 'Unavailable' :
-      !structure || structure.closedCandleCount === 0 ? 'Not loaded' :
-      !closedKnown ? 'No comparable snapshot at this cutoff' :
-      !p2 || structure.parentDirection === 'neutral' ? 'Structure pending' :
+    const status = issue ?? (!p2 || structure?.parentDirection === 'neutral' ? 'Structure pending' :
+      primaryIssue ? 'Structure available · primary history incomplete' :
       direction == null || direction === 'neutral' ? 'Structure available' :
-      structure.parentDirection === direction ? 'Aligned structure' : 'Conflicting structure';
-    return {tf,role,status,points:capabilities[tf]?.mode === 'unavailable' ? [] : points,lastClosed:closedKnown ? structure.lastClosedTime : null};
+      structure?.parentDirection === direction ? 'Aligned structure' : 'Conflicting structure');
+    return {tf,role,status,points, pendingP3: !!p2 && !active[2],
+      lastClosed:closedKnown && capabilities[tf]?.mode !== 'unavailable' ? structure.lastClosedTime : null};
   });
 }
 
@@ -130,10 +133,8 @@ export function replayEntrySeries(
 }
 
 // Native weeks may start on a different weekday from a calendar aggregate.
-function nextReplayBoundary(closeTime: number, tf: LiveTimeframe) {
-  const open = closeTime + 1;
-  return tf === '1M' && new Date(open).getUTCDate() === 1
-    ? getUtcBucketBounds(open, tf).endExclusive : open + TIMEFRAME_APPROX_MS[tf];
+function nextReplayBoundary(bar: LiveCandle, tf: LiveTimeframe) {
+  return nextStudyClose(tf, bar.closeTime + 1, bar.timeBasis, {start:bar.openTime, count:1});
 }
 
 /** Only the uninterrupted run containing the pin is seekable. A higher interval
@@ -146,7 +147,7 @@ export function replayTimeline(candles: readonly LiveCandle[], pinnedCutoff: num
   const inside = following && following.openTime <= pinnedCutoff && isCompleteStudyEvidenceBar(following);
   const covered = !!prior && isCompleteStudyEvidenceBar(prior) && (exact ||
     (inside && areContiguousStudyEvidenceBars(prior, following)) ||
-    (tf != null && pinnedCutoff + 1 < nextReplayBoundary(prior.closeTime, tf)));
+    (tf != null && pinnedCutoff + 1 < nextReplayBoundary(prior, tf)));
   let start = index, end = index;
   if (covered) {
     while (start > 0 && areContiguousStudyEvidenceBars(candles[start - 1], candles[start])) start--;
@@ -172,17 +173,17 @@ export function replayViewBarIndex(candles: readonly LiveCandle[], pinnedCutoff:
 /** Request a bounded page around the pin, never a page anchored only to today.
  * The stable 64-bar key avoids one request per playback tick on short histories. */
 export function replayHistoryWindow(candles: readonly LiveCandle[], timeline: ReturnType<typeof replayTimeline>,
-  pinnedCutoff: number, tf: LiveTimeframe, now = Date.now(), sourceTf: LiveTimeframe = tf) {
+  pinnedCutoff: number, tf: LiveTimeframe, now = Date.now(), sourceTf: LiveTimeframe = tf, seriesKey?: string) {
   const { covered, index, start, end } = timeline;
   const interval = TIMEFRAME_APPROX_MS[tf];
   const atEdge = covered && end === index;
-  const forming = atEdge && nextReplayBoundary(candles[index].closeTime, tf) > now;
-  const needsForward = covered && end - index < 5 && nextReplayBoundary(candles[end].closeTime, tf) <= now;
+  const forming = atEdge && nextReplayBoundary(candles[index], tf) > now;
+  const needsForward = covered && end - index < 5 && nextReplayBoundary(candles[end], tf) <= now;
   // An absent page has no native timestamp yet. The prior UTC bucket gives us
   // an initial request, then the provider's actual open selects the checkpoint.
   const lastOpen = covered ? candles[index].openTime :
     getUtcBucketBounds(getUtcBucketBounds(pinnedCutoff + 1, tf).start - 1, tf).start;
-  const seed = referenceStart(lastOpen, tf);
+  const seed = referenceStart(lastOpen, tf, seriesKey);
   const needsHistory = !covered || candles[start].openTime > seed || needsForward;
   // A range request can read at most 4,800 source candles. For large
   // aggregates a 64-bar buffer could consume that entire budget after the pin.

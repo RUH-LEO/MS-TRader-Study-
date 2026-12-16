@@ -25,9 +25,23 @@ export function latestReturnShift(result: TimeframeStructureResult | null | unde
   return result?.courseReturnGroups?.filter(g => g.sourceTf === result.timeframe && g.revealTime <= cutoff).at(-1)?.revealTime;
 }
 
-export function returnSummary(group: CourseReturnGroup, close?: number, latestShift?: number) {
+export function returnGroupStatus(group: CourseReturnGroup) {
+  if (group.status !== 'tested') return group.status;
+  const surviving = group.areas.filter(a => a.status !== 'historical');
+  if (surviving.some(a => a.status === 'tested')) return 'tested';
+  return surviving.length ? 'previous test retired · remaining areas untested' : 'previous test retired';
+}
+
+export function returnSummary(group: CourseReturnGroup, close?: number, latestShift?: number,
+  visibleGroups: readonly CourseReturnGroup[] = [group]) {
   const distance = (a:CourseReturnArea) => close == null ? Infinity : Math.max(a.bottom-close, close-a.top,0);
-  const nearest = group.areas.filter(a => a.status !== 'historical').sort((a,b) => distance(a)-distance(b))[0];
+  // The heading describes the latest shift. The closest surviving return
+  // can belong to a different shift, including one in the opposite direction.
+  const nearest = visibleGroups.filter(g => g.status !== 'historical' && g.sourceTf === group.sourceTf)
+    .flatMap(g => g.areas.filter(a => a.status !== 'historical').map(area => ({owner:g,area})))
+    .sort((a,b) => distance(a.area)-distance(b.area) || b.owner.revealTime-a.owner.revealTime)[0];
+  const origin = nearest && nearest.owner.id !== group.id
+    ? ' · from ' + nearest.owner.direction + ' shift ' + new Date(nearest.owner.revealTime).toISOString().slice(0,16).replace('T',' ') + ' UTC' : '';
   const title = group.status === 'pending' ? 'Return areas pending' : group.areas.some(a=>['C','D'].includes(a.sourcePointLabel)) ?
     'C/D handoff' : group.areas.length + (group.areas.length === 1 ? ' return area' : ' return areas');
   const flag = group.ambiguousAt != null ? ' · touch order uncertain' : '';
@@ -36,13 +50,14 @@ export function returnSummary(group: CourseReturnGroup, close?: number, latestSh
   const retired = group.areas.filter(area => area.status === 'historical').length;
   return prefix + group.direction + ' shift ' + date + ' · ' + title +
     (group.status === 'historical' ? ' · retired' : retired ? ' · ' + retired + ' retired' : '') +
-    (nearest && close != null ? ' · nearest to last close ' + returnName(nearest) + ' ' +
-    returnPrice(nearest) + ' · ' + nearest.status : '') + flag;
+    flag + (nearest && close != null ? ' · nearest to last close ' + returnName(nearest.area) + ' ' +
+    returnPrice(nearest.area) + ' · ' + nearest.area.status + origin : '');
 }
 
 export function returnExport(result: TimeframeStructureResult | null | undefined, cutoff: number, close?:number, history = false) {
-  const group = returnView(result,cutoff,history).at(-1);
+  const groups = returnView(result,cutoff,history);
+  const group = groups.at(-1);
   if (!group) return [];
-  return ['Post-MSS study · ' + returnSummary(group,close,latestReturnShift(result,cutoff)),
+  return ['Post-MSS study · ' + returnSummary(group,close,latestReturnShift(result,cutoff),groups),
     group.areas.map(a=>[returnName(a),returnPrice(a),a.status].join(' ')).join(' · ') || group.reason || 'Source evidence pending'];
 }
