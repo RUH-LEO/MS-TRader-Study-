@@ -984,7 +984,7 @@ export function LiveMarkingPanel({
 
   const rawPrimarySeries = effectiveCandlesByTf[selectedTimeframe] ?? EMPTY_CANDLES;
   const effectivePrimaryCandles = useMemo(
-    () => rawPrimarySeries.filter((candle) => candle.isClosed),
+    () => rawPrimarySeries.filter((candle) => candle.isClosed && !candle.isPartial),
     [rawPrimarySeries],
   );
 

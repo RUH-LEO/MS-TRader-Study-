@@ -11,7 +11,7 @@ import type {
   WhyMarkTarget,
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan, validatedStudyTp2 } from '../utils/signalsAndOverlays';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
 import { autoFibIntersectsViewport, selectNativeAutoFib } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
@@ -1289,13 +1289,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     const candle = s.candles.at(-1)!;
     const x = timeToX(candle.openTime);
     const start = candle.close;
-    const target = Number.isFinite(plan.tp2) ? plan.tp2 : plan.tp1;
+    const tp2 = validatedStudyTp2(plan);
     const points = [{bar:0,price:start}];
     const entryAhead = plan.direction === 'long' ? start > plan.entryPrice : start < plan.entryPrice;
     if (entryAhead) points.push({bar:3,price:plan.entryPrice});
-    points.push({bar:Number.isFinite(plan.tp2) ? 7 : 10,price:plan.tp1});
-    if (Number.isFinite(plan.tp2)) points.push({bar:10,price:target});
-    if (Number.isFinite(target)) drawScenario(x, points, 'Scenario · 10 bars', plan.stopLoss);
+    points.push({bar:tp2 !== undefined ? 7 : 10,price:plan.tp1});
+    if (tp2 !== undefined) points.push({bar:10,price:tp2});
+    if (eligibleStudyPlanLines(plan).some(level => level.key === 'tp1')) {
+      drawScenario(x, points, 'Scenario · 10 bars', plan.stopLoss);
+    }
   }
   if (appearance.groupPivotLabels) {
     const groups = new Map<string, Label[]>();

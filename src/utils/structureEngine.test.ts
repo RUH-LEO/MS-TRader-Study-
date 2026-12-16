@@ -198,6 +198,26 @@ test('SWEEP vs FAILED_MSS (1 close) vs MSS (2 consecutive closes past protected 
   const mssRes = evaluateTimeframeStructure(withMss, '15m');
   assert.ok(mssRes.events.some((e) => e.kind === 'MSS' && e.direction === 'bearish'));
   assert.equal(mssRes.parentDirection, 'bearish');
+
+  const shift = (c: LiveCandle, ms: number) => ({...c, openTime:c.openTime+ms, closeTime:c.closeTime+ms});
+  const first = withMss[6];
+  const later = shift(withMss[7], 900_000);
+  const settings = {...DEFAULT_LIVE_STUDY_SETTINGS, chochDetector:'assume-two-close' as const};
+  for (const candles of [
+    [...base, first, later],
+    [...base, first, {...withMss[7], hasGap:true}],
+    [...base, first, {...withMss[7], isPartial:true}],
+  ]) {
+    const outcome=evaluateTimeframeStructure(candles,'15m',settings);
+    assert.equal(outcome.events.some(e=>e.kind === 'MSS' || e.kind === 'CHoCH'),false,
+      'Calendar adjacency and complete input are required for two-close confirmation');
+  }
+  const recovered=evaluateTimeframeStructure([...base,first,{...later,hasGap:true,gapBeforeMs:900_000},
+    bar(9,92,93,89,90)],'15m',settings);
+  const mss = recovered.events.find(e=>e.kind==='MSS');
+  assert.equal(mss?.firstCloseTime,later.openTime,'Two observed closes can rebuild the streak after the hole');
+  assert.equal(mss?.confirmationTime,bar(9,92,93,89,90).closeTime+1);
+
 });
 
 test('Local A-E handoff promotes local boxes and alone cannot qualify M5', () => {
@@ -374,6 +394,16 @@ test('Causal FvgZone tracks 3-candle outer-wick gaps, lifecycle (active/tested/h
   assert.equal(revealed.fvgs?.[0].status, 'active');
   assert.equal(revealed.fvgs?.[0].revealTime, bullFvgBars[2].closeTime + 1);
 
+  for (const candles of [
+    [bullFvgBars[0], {...bullFvgBars[1], hasGap:true}, bullFvgBars[2]],
+    [bullFvgBars[0], {...bullFvgBars[1], isPartial:true}, bullFvgBars[2]],
+    [bullFvgBars[0], bar(2,101,110,100.5,109), bar(3,109,112,105,111)],
+  ]) {
+    assert.equal(evaluateTimeframeStructure(candles,'15m').fvgs?.length,0,
+      'The chart cannot display an FVG inferred across unobserved evidence');
+  }
+
+
   // Bar 3 touches inside gap (low=103.5) and closes above bottom (106) -> status becomes 'tested'
   const tested = evaluateTimeframeStructure(
     [...bullFvgBars, bar(3, 111, 111.5, 103.5, 106)],
@@ -505,6 +535,26 @@ test('M4/M5 require BOTH Order Block and FVG, and M7/M8 exclude swept or prior-M
   assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (1/2)')));
   assert.ok(m4.evidence.some((e) => e.role.includes('Order Block (2/2)')));
   assert.ok(m4.evidence.some((e) => e.role.includes('FVG')));
+
+  // The same adjacent array rows are not three contiguous observed candles if a bar is partial/gapped
+  // or if the provider skipped an interval; never convert absent history into a price gap.
+  const unobservedFixtures = [
+    withFvgCandles.map((c, i) => i === 5 ? {...c, hasGap:true} : c),
+    withFvgCandles.map((c, i) => i >= 5 ? {...c, openTime:c.openTime+900_000, closeTime:c.closeTime+900_000} : c),
+  ];
+  for (const candles of unobservedFixtures) {
+    const m4s = evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles,
+      structuresByTf:{'15m':syntheticStruct},settings:DEFAULT_LIVE_STUDY_SETTINGS});
+    assert.ok(m4s.some(s=>s.model==='M1'), 'Independent breaker touch remains visible');
+    assert.equal(m4s.some(s=>s.model==='M4'),false,'Unobserved displacement cannot establish FVG/OB');
+  }
+  const olderGap = withFvgCandles.map((c, i) => i === 3 ? {...c, hasGap:true} : c);
+  const knownOb = evaluateSbtStudySignals({primaryTf:'15m',instrument:'BTC',candles:olderGap,
+    structuresByTf:{'15m':syntheticStruct},settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(s=>s.model==='M4');
+  assert.ok(knownOb);
+  assert.deepEqual(knownOb.evidence.filter(e=>e.role.includes('Order Block')).map(e=>e.openTime),
+    [withFvgCandles[4].openTime], 'OB may not extend into a flagged older candle');
+
 
   // M8 clean sweep below P1 (103) at bar 8 (low=97, close=104 > 103) with only swept P3 vs fresh P3 above entry (104):
   // Ensure swept P3 (103.5 < 104 anyway, AND even if raised to 110 after bar 5 swept 110) and prior-MSS P3 are excluded!

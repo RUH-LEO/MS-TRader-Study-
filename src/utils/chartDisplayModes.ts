@@ -12,7 +12,7 @@ import type {
 } from '../types/liveMarking';
 import type { StudyRule } from '../types/study';
 import { selectFreshAutoFib } from './autoFibs';
-import { eligibleStudyPlanLines, resolveSignalApprovalStatus } from './signalsAndOverlays';
+import { eligibleStudyPlanLines, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
   id: LiveDisplayMode;
@@ -483,8 +483,9 @@ export function classifyMarkForInspector(
   if (approvalStatus === 'provisional') {
     incompleteConditions.push('Provisional signal: full teacher model rule chain requires verification.');
   }
-  if (!Number.isFinite(sig.tp2)) {
-    incompleteConditions.push('TP2 pending opposing confirmed parent extreme.');
+  const tp2 = validatedStudyTp2(sig);
+  if (tp2 === undefined) {
+    incompleteConditions.push('TP2 pending · confirmed extension and structure overlap required.');
   }
   if (sig.ambiguousOrderReason) {
     incompleteConditions.push(sig.ambiguousOrderReason);
@@ -497,7 +498,7 @@ export function classifyMarkForInspector(
     meaning: `${sig.modelTitle} (${sig.direction.toUpperCase()}) study plan anchored to ${sig.timeframe} closed structure.`,
     triggerReason: sig.lifecycleReason ?? sig.planReason ?? sig.notes,
     originDescription: `${sig.timeframe} trigger (${fmtUtc(sig.triggerCandleTime ?? sig.time) ?? 'n/a'}) · Context ${sig.htfContextTf}`,
-    exactBounds: `Entry ${fmtNum(sig.entryPrice)} · SL ${fmtNum(sig.stopLoss)} · TP1 ${fmtNum(sig.tp1)}${Number.isFinite(sig.tp2) ? ` · TP2 ${fmtNum(sig.tp2)}` : ''}`,
+    exactBounds: `Entry ${fmtNum(sig.entryPrice)} · SL ${fmtNum(sig.stopLoss)} · TP1 ${fmtNum(sig.tp1)}${tp2 !== undefined ? ` · TP2 ${fmtNum(tp2)}` : ''}`,
     sourceTf: sig.timeframe,
     formationUtc: fmtUtc(sig.triggerCandleTime ?? sig.time),
     confirmationUtc: fmtUtc(sig.triggerConfirmedAt ?? sig.time),

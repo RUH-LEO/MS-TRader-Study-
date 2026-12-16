@@ -1,6 +1,6 @@
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import type { LiveCandle, LiveTimeframe, StructurePointMark, StudyTradeSignal, TimeframeCapability, TimeframeStructureResult } from '../types/liveMarking';
-import { assessStudyPlan, evaluateSignalLifecycle, isSignalCurrentLifecycleState } from './signalsAndOverlays';
+import { assessStudyPlan, evaluateSignalLifecycle, isSignalCurrentLifecycleState, validatedStudyTp2 } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
 
@@ -33,17 +33,16 @@ export function manualStudyCandidates(
     const isCurrent = isSignalCurrentLifecycleState(lifecycle.state);
     const entry = lifecycle.state === 'waiting-next-open' ||
       (lifecycle.state === 'blocked' && lifecycle.expectedNextOpenTime != null) || signal.time > cutoff ? null : price(signal.entryPrice);
-    const stop = price(signal.stopLoss), tp1 = price(signal.tp1), tp2 = price(signal.tp2);
+    const stop = price(signal.stopLoss), tp1 = price(signal.tp1), tp2 = validatedStudyTp2(signal) ?? null;
     const sign = signal.direction === 'long' ? 1 : -1;
     const geometry = assessStudyPlan(signal.direction,entry ?? NaN,stop ?? NaN,tp1 ?? NaN);
     const rr = (target: number | null) => entry != null && stop != null && target != null &&
       (entry-stop)*sign>0 && (target-entry)*sign>0 ? (target-entry)/(entry-stop) : null;
-    const orderedTp2 = tp1 != null && tp2 != null && (tp2-tp1)*sign >= 0;
     const rows = [
       {label:'Entry',price:entry,ratio:null,note:lifecycle.state === 'waiting-next-open' ? 'Next open pending' : 'Pending'},
       {label:'SL',price:stop,ratio:null,note:'Pending anchor'},
       {label:'TP1',price:tp1,ratio:rr(tp1),note:'Pending anchor'},
-      {label:'TP2',price:orderedTp2 ? tp2 : null,ratio:orderedTp2 ? rr(tp2) : null,note:tp2 != null ? 'Check target evidence' : 'Pending / not defined'},
+      {label:'TP2',price:tp2,ratio:rr(tp2),note:Number.isFinite(signal.tp2) && tp2 == null ? 'Check target evidence' : 'Pending / not defined'},
     ] as const;
     const observed = {...signal,entryPrice:entry ?? NaN,lifecycleState:lifecycle.state,lifecycleReason:lifecycle.reason,
       resolvedAt:lifecycle.resolvedAt,resolvedCandleTime:lifecycle.resolvedCandleTime,expectedNextOpenTime:lifecycle.expectedNextOpenTime,ambiguousOrderReason:lifecycle.ambiguousOrderReason};

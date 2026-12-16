@@ -1,4 +1,5 @@
 import { buildAutoFibs } from './autoFibs';
+import { areContiguousStudyEvidenceBars, isCompleteStudyEvidenceBar } from './timeframeAggregator';
 import type {
   CandleEvidence,
   DoubleReturnZone,
@@ -726,7 +727,7 @@ export function evaluateTimeframeStructure(
     context.timeBasis ?? allCandles[0]?.timeBasis ?? 'provider-native';
   const idPrefix = `${feed}:${instrument}:${timeBasis}:${timeframe}`;
 
-  const closedCandles = allCandles.filter((c) => c.isClosed);
+  const closedCandles = allCandles.filter((c) => c.isClosed && !c.isPartial);
   const formingCandle =
     allCandles.length > 0 && !allCandles[allCandles.length - 1].isClosed
       ? allCandles[allCandles.length - 1]
@@ -1921,6 +1922,13 @@ export function evaluateTimeframeStructure(
     const checkChochOnProtectedP2 = () => {
       const mode = settings.chochDetector ?? 'unselected';
       if (mode === 'unselected' || chochEmittedForSeq || p2Price === null || p2Idx === null) return;
+      if (!isCompleteStudyEvidenceBar(curr)) {
+        chochFirstCloseIdx = null;
+        return;
+      }
+      if (chochFirstCloseIdx !== null && !areContiguousStudyEvidenceBars(closedCandles[chochFirstCloseIdx], curr)) {
+        chochFirstCloseIdx = null;
+      }
       const isBull = direction === 'bullish';
       const nextDir: StructureDirection = isBull ? 'bearish' : 'bullish';
       const rawP2 = isBull ? closedCandles[p2Idx].low : closedCandles[p2Idx].high;
@@ -2010,6 +2018,13 @@ export function evaluateTimeframeStructure(
     const checkMssOnProtectedP2 = (): boolean => {
       checkChochOnProtectedP2();
       if (p2Price === null || p2Idx === null) return false;
+      if (!isCompleteStudyEvidenceBar(curr)) {
+        mssFirstCloseIdx = null;
+        return false;
+      }
+      if (mssFirstCloseIdx !== null && !areContiguousStudyEvidenceBars(closedCandles[mssFirstCloseIdx], curr)) {
+        mssFirstCloseIdx = null;
+      }
       const isBull = direction === 'bullish';
       const rawP2 = isBull ? closedCandles[p2Idx].low : closedCandles[p2Idx].high;
       const closedBeyond = isBull
@@ -2817,7 +2832,7 @@ export function evaluateTimeframeStructure(
     const left = closedCandles[i - 2];
     const middle = closedCandles[i - 1];
     const right = closedCandles[i];
-    if (!left.isClosed || !middle.isClosed || !right.isClosed) continue;
+    if (!areContiguousStudyEvidenceBars(left, middle) || !areContiguousStudyEvidenceBars(middle, right)) continue;
     const isUp = middle.close > middle.open && left.high < right.low;
     const isDown = middle.close < middle.open && left.low > right.high;
     if (!isUp && !isDown) continue;

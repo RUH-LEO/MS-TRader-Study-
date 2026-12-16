@@ -1,3 +1,4 @@
+import { classifyMarkForInspector } from './chartDisplayModes';
 import { manualStudyCandidates, manualStudyStructureLinks } from './manualStudyDisplay';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -76,7 +77,7 @@ test('M8 uses confirmed P1 only, buys a bullish recovery at the next open, and n
   assert.equal(withPip.stopLoss, signal.stopLoss);
   assert.deepEqual(eligibleStudyPlanLines(withPip).map(l => l.key),['entry','sl','tp1']);
   assert.deepEqual(eligibleStudyPlanLines({...withPip,stopLoss:110}),[]);
-  assert.deepEqual(eligibleStudyPlanLines({...withPip,tp2:100}),[]);
+  assert.deepEqual(eligibleStudyPlanLines({...withPip,tp2:100}).map(l => l.key),['entry','sl','tp1']);
   const [pendingTarget] = run([pointOne, pointTwo, { ...pointThree, confirmIdx: 10 }]);
   assert.ok(pendingTarget);
   const departure = {...bars[9], openTime: bars[9].closeTime + 1,
@@ -1529,4 +1530,33 @@ test('non-positive source prices cannot render Entry/SL/TP lines or earn a ratio
   }
   const short = {direction:'short', entryPrice:100, stopLoss:110, tp1:80, tp2:0, planStatus:'watch'} as StudyTradeSignal;
   assert.deepEqual(eligibleStudyPlanLines(short).map(row => row.key), ['entry','sl','tp1']);
+});
+
+
+test('an optional invalid TP2 cannot rank a Watch, remove valid anchors, or leak into the inspector', () => {
+  for (const direction of ['long','short'] as const) {
+    const sign = direction === 'long' ? 1 : -1;
+    const plan = {
+      id:'original', model:'M1', modelTitle:'Model 1', direction, timeframe:'1m', htfContextTf:'4h',
+      time:0, candleIdx:0, entryPrice:100, entryZone:[99,101], stopLoss:100-sign*10, tp1:100+sign*20,
+      tp1Label:'TP1', tp2:NaN, tp2Label:'TP2 pending', riskReward:null, planStatus:'watch',
+      newsCaution:false, rule:{ruleId:'test', lecture:'test', summary:'fixture',kind:'draft'},
+      evidence:[], notes:'',
+    } satisfies StudyTradeSignal;
+    const bar = mkCandle(0,100,103,97,101,true);
+    for (const badPrice of [0, -5, Infinity, plan.tp1, 100+sign*15]) {
+      const bad = {...plan,id:'invalid-optional-tp2',tp2:badPrice,tp2Label:'invalid marker'};
+      assert.equal(selectFreshStudyPlan([plan,bad],[bar],bar.closeTime)?.id,plan.id);
+      assert.equal(selectFreshStudyPlan([bad],[bar],bar.closeTime)?.id,bad.id);
+      assert.deepEqual(eligibleStudyPlanLines(bad).map(l=>l.key),['entry','sl','tp1']);
+      assert.equal(manualStudyCandidates([bad],[bar],'1m',bar.closeTime)[0]?.rows[3].price,null);
+      const summary=classifyMarkForInspector({kind:'signal',item:bad},[]);
+      assert.doesNotMatch(summary.exactBounds,/TP2/);
+      assert.ok(summary.incompleteConditions.some(line=>line.includes('TP2 pending')));
+    }
+    const good = {...plan,id:'with-valid-tp2',tp2:100+sign*30};
+    assert.equal(selectFreshStudyPlan([plan,good],[bar],bar.closeTime)?.id,good.id);
+    assert.deepEqual(eligibleStudyPlanLines(good).map(l=>l.key),['entry','sl','tp1','tp2']);
+    assert.equal(manualStudyCandidates([good],[bar],'1m',bar.closeTime)[0]?.rows[3].ratio,3);
+  }
 });

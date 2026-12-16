@@ -26,6 +26,7 @@ import type { StudyRule } from '../types/study';
 import {
   isSignalCurrentLifecycleState,
   resolveSignalApprovalStatus,
+  validatedStudyTp2,
   type Model6HtfContext,
 } from '../utils/signalsAndOverlays';
 import {
@@ -313,6 +314,7 @@ export function WhyMarkInspectorPanel({
     ];
   } else {
     const s = selectedMark.item;
+    const tp2 = validatedStudyTp2(s);
     sourceTf = s.timeframe;
     scopeLabel = 'signal';
     const lifecycleState = s.lifecycleState ?? 'active';
@@ -340,7 +342,7 @@ export function WhyMarkInspectorPanel({
       { label: 'Entry Price / Zone', value: `${formatPrice(s.entryPrice)} (${formatPrice(s.entryZone[0])}–${formatPrice(s.entryZone[1])})` },
       { label: 'Stop Loss', value: formatPrice(s.stopLoss) },
       { label: 'Pip Setting', value: pipSetting != null ? `${pipSetting} (${pipKey} · ${studySettings?.stopBufferPips ?? 3} pips)` : `Structural stop · ${pipKey} pip not set` },
-      { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${formatPrice(s.tp2)} (${s.tp2Label})` },
+      { label: 'TP1 / TP2', value: `${formatPrice(s.tp1)} (${s.tp1Label}) · ${tp2 !== undefined ? `${formatPrice(tp2)} (${s.tp2Label})` : 'TP2 pending'}` },
       { label: 'R:R & HTF', value: s.planReason ?? `${s.riskReward ?? '—'}:1 · Context ${s.htfContextTf}` },
     ];
   }

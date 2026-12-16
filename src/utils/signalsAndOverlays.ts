@@ -13,6 +13,7 @@ import type {
   TimeframeCapability,
   TimeframeStructureResult,
 } from '../types/liveMarking';
+import { areContiguousStudyEvidenceBars } from './timeframeAggregator';
 
 function toEv(role: string, c: LiveCandle): CandleEvidence {
   return {
@@ -278,6 +279,20 @@ export function assessStudyPlan(
 
 type PlanLine = { key: 'entry' | 'sl' | 'tp1' | 'tp2'; price: number };
 
+function isOrderedStudyTp2(direction: StudyTradeSignal['direction'], tp1: number, tp2: number): boolean {
+  return Number.isFinite(tp1) && tp1 > 0 && Number.isFinite(tp2) && tp2 > 0 &&
+    (direction === 'long' ? tp2 > tp1 : tp2 < tp1);
+}
+
+/** An unproved optional later target does not invalidate the separate Entry/SL/TP1 geometry. */
+export function validatedStudyTp2(signal: StudyTradeSignal): number | undefined {
+  return isOrderedStudyTp2(signal.direction, signal.tp1, signal.tp2) &&
+    signal.planStatus !== 'invalid' &&
+    assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).status !== 'invalid'
+    ? signal.tp2
+    : undefined;
+}
+
 /** A provisional card can supply grey levels only when its required anchors are present. */
 export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
   if (
@@ -290,10 +305,8 @@ export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
   const levels: PlanLine[] = [{ key: 'entry', price: signal.entryPrice }];
   if (Number.isFinite(signal.stopLoss)) levels.push({ key: 'sl', price: signal.stopLoss });
   if (Number.isFinite(signal.tp1)) levels.push({ key: 'tp1', price: signal.tp1 });
-  if (Number.isFinite(signal.tp1) && Number.isFinite(signal.tp2) && signal.tp2 > 0) {
-    if (signal.direction === 'long' ? signal.tp2 < signal.tp1 : signal.tp2 > signal.tp1) return [];
-    levels.push({ key: 'tp2', price: signal.tp2 });
-  }
+  const tp2 = validatedStudyTp2(signal);
+  if (tp2 !== undefined) levels.push({ key: 'tp2', price: tp2 });
   return levels;
 }
 
@@ -557,7 +570,7 @@ export function selectFreshStudyPlan(
     b.time - a.time ||
     Number(b.lifecycleState === 'waiting-next-open') - Number(a.lifecycleState === 'waiting-next-open') ||
     Number(Number.isFinite(b.tp1)) - Number(Number.isFinite(a.tp1)) ||
-    Number(Number.isFinite(b.tp2)) - Number(Number.isFinite(a.tp2)) ||
+    Number(validatedStudyTp2(b) !== undefined) - Number(validatedStudyTp2(a) !== undefined) ||
     Number(Number.isFinite(b.stopLoss)) - Number(Number.isFinite(a.stopLoss)),
   );
   for (const signal of sorted) {
@@ -785,7 +798,7 @@ export function evaluateSbtStudySignals(params: {
               fib.confirmedTime > confirmationTime ||
               fib.direction !== (direction === 'long' ? 'bullish' : 'bearish')) return [];
           return fib.levels.flatMap(level => {
-            if (!(direction === 'long' ? level.price > target : level.price < target)) return [];
+            if (!isOrderedStudyTp2(direction, target, level.price)) return [];
             const zone = primary.boxes.find(box => (box.kind === 'QML' || box.kind === 'BRK') && isZoneAvailable(box, trigger) &&
               level.price >= box.bottom && level.price <= box.top);
             return zone ? [{fib, level, zone}] : [];
@@ -864,6 +877,7 @@ export function evaluateSbtStudySignals(params: {
       if (k < 2 || k - 2 < box.sourceCandleIdx) continue;
       const left = candles[k - 2];
       const middle = candles[k - 1];
+      if (!areContiguousStudyEvidenceBars(left, middle) || !areContiguousStudyEvidenceBars(middle, c)) continue;
       if (bullish ? middle.close <= middle.open : middle.close >= middle.open) continue;
       const candidate = bullish ? {bottom:left.high, top:c.low} : {bottom:c.high, top:left.low};
       if (candidate.bottom >= candidate.top) continue;
@@ -874,7 +888,8 @@ export function evaluateSbtStudySignals(params: {
         let runStart = k - 2;
         while (runStart > Math.max(0, box.sourceCandleIdx - 3)) {
           const prevBar = candles[runStart - 1];
-          if (!(bullish ? prevBar.close < prevBar.open : prevBar.close > prevBar.open)) break;
+          if (!areContiguousStudyEvidenceBars(prevBar, candles[runStart]) ||
+              !(bullish ? prevBar.close < prevBar.open : prevBar.close > prevBar.open)) break;
           runStart -= 1;
         }
         const obSlice = candles.slice(runStart, k - 1);

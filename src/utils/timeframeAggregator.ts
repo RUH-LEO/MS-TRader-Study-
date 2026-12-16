@@ -56,6 +56,16 @@ export function getCloseBoundaryTimeMs(closeTimeMs: number): number {
   return closeTimeMs + 1;
 }
 
+/** A documented gap before a complete native bar is not a gap inside that bar. */
+export function isCompleteStudyEvidenceBar(bar: LiveCandle): boolean {
+  return bar.isClosed && !bar.isPartial && (!bar.hasGap || (bar.gapBeforeMs ?? 0) > 0);
+}
+
+export function areContiguousStudyEvidenceBars(previous: LiveCandle, current: LiveCandle): boolean {
+  return isCompleteStudyEvidenceBar(previous) && isCompleteStudyEvidenceBar(current) &&
+    current.openTime === getCloseBoundaryTimeMs(previous.closeTime);
+}
+
 /**
  * Returns the UTC-aligned [bucketStart, bucketEndExclusive] for any timestamp and target timeframe.
  */
