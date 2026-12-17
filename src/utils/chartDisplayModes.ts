@@ -606,13 +606,14 @@ export type EffectiveOverlayStatus =
   | 'enabled'
   | 'hidden-by-layers'
   | 'no-trigger'
+  | 'waiting-for-close'
   | 'waiting-next-open'
   | 'waiting-for-anchors'
   | 'outside-viewport';
 
 export interface EffectiveOverlayDescriptor {
   status: EffectiveOverlayStatus;
-  label: 'off' | 'enabled' | 'historical' | 'history hidden' | 'limited history' | 'hidden by Layers' | 'waiting for anchors' | 'no current trigger' | 'waiting next open' | 'levels pending' | 'outside viewport';
+  label: 'off' | 'enabled' | 'historical' | 'history hidden' | 'limited history' | 'hidden by Layers' | 'waiting for anchors' | 'no current trigger' | 'waiting next open' | 'waiting for close' | 'levels pending' | 'outside viewport';
   detail: string;
 }
 
@@ -736,6 +737,7 @@ export function resolveEffectiveOverlayStates(params: {
   structure: TimeframeStructureResult | null | undefined;
   cutoff: number;
   lastCandleCloseTime?: number;
+  missingClose?: string;
   freshPlan?: StudyTradeSignal | null;
   viewport?: OverlayViewport;
 }): EffectiveOverlayStates {
@@ -829,6 +831,8 @@ export function resolveEffectiveOverlayStates(params: {
           ? `Hidden while Step 2 check mode (Parent only) is active on ${timeframe}.`
           : `Hidden by Layers (${timeframe} Model entries or Entry/SL/TP layer/source disabled).`,
       };
+    } else if (params.missingClose) {
+      entrySlTp = { status: 'waiting-for-close', label: 'waiting for close', detail: params.missingClose };
     } else if (freshPlan?.lifecycleState === 'waiting-next-open') {
       entrySlTp = {
         status: 'waiting-next-open', label: 'waiting next open',

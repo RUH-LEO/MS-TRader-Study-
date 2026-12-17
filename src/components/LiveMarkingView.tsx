@@ -89,7 +89,7 @@ import {
 import {
   DEFAULT_LIVE_STUDY_SETTINGS,
 } from '../utils/structureEngine';
-import { auditRecord, downloadStudyAudit, evaluateDeskStructure, historyLines, historyRevision, initialStudyBars, rememberStudyOrigin, studyWindow } from '../utils/studyHistory';
+import { auditRecord, downloadStudyAudit, evaluateDeskStructure, expectedStudyClose, historyLines, historyRevision, initialStudyBars, rememberStudyOrigin, studyWindow } from '../utils/studyHistory';
 import { latestReturnShift, returnView, returnName, returnPrice, returnSummary, returnGroupStatus } from '../utils/returnDisplay';
 import { explainEmptySetup } from '../utils/setupExplanation';
 import {
@@ -342,6 +342,22 @@ const utcCutoff = (n: number | null | undefined) => n != null && Number.isFinite
 
 const EMPTY_SIGNALS: StudyTradeSignal[] = [];
 
+// Update only the clock between feed messages, without recomputing the chart.
+function CloseCountdown({ due }: { due: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.ceil((due - now) / 1000);
+  if (seconds <= 0) return null;
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const label = hrs > 0 ? `${hrs}h ${String(mins).padStart(2, '0')}m`
+    : `${mins}m ${String(seconds % 60).padStart(2, '0')}s`;
+  return <span>Closes in {label}</span>;
+}
+
 function playSubtleChime(tone: 'bull' | 'bear' | 'neutral') {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -453,7 +469,6 @@ export function LiveMarkingPanel({
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [seriesError, setSeriesError] = useState<string | null>(null);
   const [cachedLoadedCount, setCachedLoadedCount] = useState(0);
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [syncingMatrix, setSyncingMatrix] = useState(false);
 
   const [wsStatus, setWsStatus] = useState<FeedConnectionStatus>('idle');
@@ -696,7 +711,6 @@ export function LiveMarkingPanel({
         if (!res.candles.length) throw new Error('No matching candles returned for this market and interval.');
         mergeHistoryPage(selectedCoin, selectedTimeframe, cap, res);
         setHasMoreHistory(res.hasMoreHistory);
-        setLastSyncedAt(Date.now());
         setLoadingSeries(false);
       } catch (err) {
         if (disposed || controller.signal.aborted) return;
@@ -874,7 +888,6 @@ export function LiveMarkingPanel({
           updateSeriesCandles(ctx.coin, ctx.tf, timeBasis,
             prev => mergeCandlesByOpenTime(prev, [incoming], nowMs), incoming.isClosed);
         }
-        setLastSyncedAt(nowMs);
       },
       onCandleHistoryRefill: (coin, sourceTf, reason) => {
         const ctx = activeContextRef.current;
@@ -897,7 +910,6 @@ export function LiveMarkingPanel({
             if (refillController.signal.aborted || activeContextRef.current !== ctx) return;
             if (!res.candles.length) return;
             mergeHistoryPage(ctx.coin, ctx.tf, ctx.capability, res);
-            setLastSyncedAt(Date.now());
           })
           .catch(() => {
             // Leave the close unconfirmed when the refill fails.
@@ -1078,7 +1090,7 @@ export function LiveMarkingPanel({
     ? replayEntrySeries(rawPrimaryCandles, primaryEvidenceSeries, replayCutoffMs, replayNextOpenPreview)
     : primaryEvidenceSeries, [rawPrimaryCandles, primaryEvidenceSeries, replayActive, replayCutoffMs, replayNextOpenPreview]);
   const effectivePrimaryCandles = useMemo(
-    () => primaryEvidenceSeries.filter((candle) => candle.isClosed && !candle.isPartial),
+    () => primaryEvidenceSeries.filter(isCompleteStudyEvidenceBar),
     [primaryEvidenceSeries],
   );
 
@@ -1095,13 +1107,23 @@ export function LiveMarkingPanel({
 
   // A clock boundary is a reason to request evidence, never to declare a close.
   const tail = rawPrimaryCandles.at(-1);
-  const pendingClose = tail && !tail.isClosed && !tail.hasConflict ? tail.closeTime : null;
+  const due = replayActive ? undefined : expectedStudyClose(selectedTimeframe, activeTimeBasis, effectivePrimaryCandles, tail);
+  const overdue = due != null && Date.now() >= due;
+  const missingClose = overdue ? `Waiting for the ${selectedTimeframe} close at ${utcCutoff(due)}` : undefined;
+  const setupPaused = overdue || (!replayActive && (loadingSeries || !!seriesError));
+  const [, refreshClock] = useState(0);
+  useEffect(() => {
+    if (due == null || overdue) return;
+    return scheduleCloseRefill(due - 1, () => refreshClock(n => n + 1));
+  }, [due, overdue]);
   useEffect(() => {
     const source = activeCapability.sourceTimeframe;
-    if (pendingClose == null || !source || wsStatus !== 'live') return;
-    return scheduleCloseRefill(pendingClose, () =>
-      wsClientRef.current?.requestCloseRefill(selectedCoin, source));
-  }, [pendingClose, activeCapability.sourceTimeframe, selectedCoin, selectedTimeframe, wsStatus]);
+    if (!overdue || !source || wsStatus !== 'live' || loadingSeries || tail?.hasConflict) return;
+    const request = () => wsClientRef.current?.requestCloseRefill(selectedCoin, source);
+    request();
+    const timer = window.setInterval(request, 15000);
+    return () => window.clearInterval(timer);
+  }, [overdue, due, activeCapability.sourceTimeframe, selectedCoin, selectedTimeframe, wsStatus, loadingSeries, tail?.hasConflict]);
 
   // Run Structure Engine cleanly across loaded TFs with shared metadata context
   const structuresByTf = useMemo(() => {
@@ -1228,7 +1250,7 @@ export function LiveMarkingPanel({
     return primarySignals.filter(signal => ids.has(signal.id));
   }, [primarySignals, rawPrimarySeries, selectedTimeframe, effectiveCutoff]);
   const freshPlan = useMemo(
-    () =>
+    () => setupPaused ? undefined :
       selectFreshStudyPlan(
         chartStudySignals,
         rawPrimarySeries,
@@ -1237,6 +1259,7 @@ export function LiveMarkingPanel({
         primaryStructure?.parentDirection,
       ),
     [
+      setupPaused,
       effectiveCutoff,
       chartStudySignals,
       primaryStructure,
@@ -1261,28 +1284,30 @@ export function LiveMarkingPanel({
   const manualReview = explicitReview ?? manualCandidates.find(c => c.signal.id === freshPlan?.id);
   const reviewingOtherPlan = manualReview != null && manualReview.signal.id !== freshPlan?.id;
   const setupExplanation = useMemo(() => !manualReview && overlays.showSignals && !overlays.step2CheckMode &&
-    !seriesError && !loadingSeries ? explainEmptySetup(primaryStructure, allCandidates, lastEffectiveCandle,
+    !missingClose && !seriesError && !loadingSeries ? explainEmptySetup(primaryStructure, allCandidates, lastEffectiveCandle,
       effectiveCutoff, studySettings.boxInvalidation) : null,
     [manualReview, overlays.showSignals, overlays.step2CheckMode, seriesError, primaryStructure, allCandidates,
-      lastEffectiveCandle, effectiveCutoff, loadingSeries, studySettings.boxInvalidation]);
+      lastEffectiveCandle, effectiveCutoff, loadingSeries, missingClose, studySettings.boxInvalidation]);
   const studyStatus = useMemo(() => manualStudyEvidenceStatus({
-    loading:loadingSeries, dataAvailable:rawPrimaryCandles.length > 0, dataError:seriesError,
+    loading:loadingSeries, dataAvailable:rawPrimaryCandles.length > 0, dataError:seriesError ?? missingClose,
     replay:replayActive, closed:effectivePrimaryCandles, continuity:continuityByTf[selectedTimeframe],
     structure:primaryStructure,
     candidates: allCandidates.filter(c => !c.isCurrent || c.signal.id === freshPlan?.id || !passesManualStudyFloor(c.signal)),
   }),[loadingSeries,rawPrimaryCandles,seriesError,replayActive,effectivePrimaryCandles,continuityByTf,selectedTimeframe,
-    primaryStructure,allCandidates,freshPlan]);
+    primaryStructure,allCandidates,freshPlan,missingClose]);
   const manualDirection = manualReview ? (manualReview.signal.direction === 'long' ? 'bullish' : 'bearish')
     : primaryStructure?.parentDirection;
   const linkedInput = useMemo<LinkedInput>(() => ({
     coin:selectedCoin, primary:selectedTimeframe, cutoff:effectiveCutoff, reload:reloadNonce,
-    sources:manualDetails ? LIVE_TIMEFRAMES : ['1h','4h','1d','1w',
+    sources:manualDetails ? LIVE_TIMEFRAMES : [
+      ...(followH1Parent ? ['1h' as const] : []),
       ...(overlays.showCrossTfOverlays ? overlays.crossTfSources : [])],
     capabilities:currentCapabilities, series:candlesBySeriesKey, windows:effectiveCandlesByTf,
     structures:structuresByTf, settings:studySettings, rules:studyState.rules,
-  }), [selectedCoin, selectedTimeframe, effectiveCutoff, reloadNonce, manualDetails, overlays.showCrossTfOverlays,
+  }), [selectedCoin, selectedTimeframe, effectiveCutoff, reloadNonce, manualDetails, followH1Parent, overlays.showCrossTfOverlays,
     overlays.crossTfSources, currentCapabilities, candlesBySeriesKey, effectiveCandlesByTf, structuresByTf, studySettings, studyState.rules]);
-  const loadLinked = manualDetails && !!lastEffectiveCandle && !overlays.step2CheckMode &&
+  // Following H1 or importing another timeframe requests that evidence even with the checklist collapsed.
+  const loadLinked = linkedInput.sources.length > 0 && !!lastEffectiveCandle && !overlays.step2CheckMode &&
     !!capabilitiesByCoin[selectedCoin] && !(replayActive && replayPlaying);
   const { snapshots, verified:linkedStructures, windows:linkedCandlesByTf, requests:linkedRequests, failures:linkedFailures } =
     useLinkedStudyHistory(linkedInput, loadLinked);
@@ -1349,10 +1374,11 @@ export function LiveMarkingPanel({
         structure: primaryStructure,
         cutoff: effectiveCutoff,
         lastCandleCloseTime: lastEffectiveCandle?.closeTime ?? 0,
+        missingClose,
         freshPlan: freshPlan ?? null,
         viewport,
       }),
-    [appearance, effectiveCutoff, freshPlan, lastEffectiveCandle, overlays, primaryStructure, selectedTimeframe, viewport],
+    [appearance, effectiveCutoff, freshPlan, lastEffectiveCandle, missingClose, overlays, primaryStructure, selectedTimeframe, viewport],
   );
 
   const resolvedSelectedMark = useMemo(
@@ -1370,7 +1396,7 @@ export function LiveMarkingPanel({
   const scenarioPause = showProjection && freshPlan ? planScenario(freshPlan, effectivePrimaryCandles).reason : null;
   const zoneCandle = lastReferenceCandle(effectivePrimaryCandles, effectiveCutoff);
   const visibleContextScenario = selectContextScenario({
-    showProjection,
+    showProjection: showProjection && !setupPaused,
     atLatest: viewport?.atLatest ?? false,
     step2CheckMode: overlays.step2CheckMode,
     currentPlan: freshPlan ?? null,
@@ -1383,15 +1409,21 @@ export function LiveMarkingPanel({
 
   // Emit non-blocking toast alerts + optional chime/browser alert on genuinely NEW live closed events (suppressed in Step 2 check mode)
   useEffect(() => {
-    if (overlays.step2CheckMode || replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0) {
+    if (overlays.step2CheckMode || replayActive || !primaryStructure || primaryStructure.closedCandleCount === 0 ||
+        primaryStructure.history?.limited) {
+      alertBaselineCoinTfRef.current = '';
+      return;
+    }
+    if (setupPaused) {
       return;
     }
     const coinTfKey = [selectedCoin,selectedTimeframe,activeTimeBasis,reloadNonce,primaryStructure?.history?.start,
       primaryStructure?.history?.settings,primaryStructure?.history?.limited].join('::');
     const candidateAlerts: LiveToastNotification[] = [];
 
-    const latestClosed = effectivePrimaryCandles.filter((c) => c.isClosed).slice(-1)[0];
-    const recentWindowStart = latestClosed ? latestClosed.openTime - 1 : 0;
+    const latestClosed = effectivePrimaryCandles.at(-1);
+    if (!latestClosed) return;
+    const boundary = getCloseBoundaryTimeMs(latestClosed.closeTime);
 
     for (const evt of primaryStructure.events) {
       if (evt.kind !== 'BOS' && evt.kind !== 'MSS' && evt.kind !== 'HANDOFF') continue;
@@ -1402,12 +1434,13 @@ export function LiveMarkingPanel({
         detail: `${evt.rule.ruleId} · ${evt.rule.lecture}`,
         ruleId: evt.rule.ruleId,
         tone: evt.direction === 'bullish' ? 'bull' : 'bear',
-        createdAt: evt.time,
+        createdAt: evt.confirmationTime ?? evt.time,
       });
     }
 
     for (const sig of primarySignals) {
       if (
+        sig.id !== freshPlan?.id ||
         !isSignalCurrentLifecycleState(sig.lifecycleState) ||
         requiresStopReview(sig) ||
         resolveSignalApprovalStatus(sig) === 'provisional' ||
@@ -1423,7 +1456,7 @@ export function LiveMarkingPanel({
         detail: `${sig.rule.ruleId} · R:R ${sig.riskReward}:1`,
         ruleId: sig.rule.ruleId,
         tone: sig.direction === 'long' ? 'bull' : 'bear',
-        createdAt: sig.time,
+        createdAt: sig.triggerConfirmedAt ?? sig.time,
       });
     }
 
@@ -1435,7 +1468,7 @@ export function LiveMarkingPanel({
     }
 
     const freshOnes = candidateAlerts.filter(
-      (a) => !seenLiveAlertIdsRef.current.has(a.id) && a.createdAt >= recentWindowStart,
+      (a) => !seenLiveAlertIdsRef.current.has(a.id) && a.createdAt === boundary,
     );
     for (const a of candidateAlerts) {
       seenLiveAlertIdsRef.current.add(a.id);
@@ -1462,6 +1495,8 @@ export function LiveMarkingPanel({
     chartSettings.browserAlerts,
     chartSettings.soundAlerts,
     effectivePrimaryCandles,
+    setupPaused,
+    freshPlan,
     overlays.step2CheckMode,
     primarySignals,
     primaryStructure,
@@ -1494,7 +1529,7 @@ export function LiveMarkingPanel({
     return list.slice(0, 80);
   }, [assetSearch, assets]);
 
-  const liveMid = allMids[selectedCoin] ?? activeAsset?.midPrice;
+  const liveMid = allMids[selectedCoin];
   const activeMidPrice = replayActive ? lastEffectiveCandle?.close : liveMid ?? lastEffectiveCandle?.close;
 
   const approvedCodebookCount = studyState.rules.filter(
@@ -1504,16 +1539,6 @@ export function LiveMarkingPanel({
   const liveStreamHealthy = wsStatus === 'live';
   const latestCandle = rawPrimaryCandles[rawPrimaryCandles.length - 1];
   const prices = chartPrices(replayActive, liveMid, latestCandle?.close, zoneCandle);
-  const nextCloseLabel = useMemo(() => {
-    if (!latestCandle || latestCandle.isClosed) return null;
-    const remainMs = Math.max(0, latestCandle.closeTime - Date.now());
-    const sec = Math.floor(remainMs / 1000);
-    const hrs = Math.floor(sec / 3600);
-    const mins = Math.floor((sec % 3600) / 60);
-    const remSec = sec % 60;
-    if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, '0')}m`;
-    return `${mins}m ${String(remSec).padStart(2, '0')}s`;
-  }, [latestCandle, lastSyncedAt]);
 
   const toggleCrossTfSource = (tf: LiveTimeframe) => {
     setOverlays((prev) => {
@@ -1716,6 +1741,11 @@ export function LiveMarkingPanel({
         </button>
         <label title="Hypothetical candles for eligible watches; otherwise a zone reference only. Never fed into the engine."><input type="checkbox" checked={showProjection} onChange={event=>setShowProjection(event.target.checked)}/>Projection / zone reference</label>
       </div>
+      {missingClose && !loadingSeries && (
+        <div role="status" data-testid="ms-late-close" className="text-xs text-amber-400">
+          {missingClose} · Current setup and projection paused. Last verified close {utcCutoff(viewLastClosedBoundary)}.
+        </div>
+      )}
       {(overlays.showFibs || overlays.showSignals || showProjection || panel.multiChart) && (
         <div
           className="desk-mode-status"
@@ -1732,7 +1762,7 @@ export function LiveMarkingPanel({
           {overlays.showFibs && (
             <span>
               Auto Fib ({selectedTimeframe}): <strong className="text-ink">{effectiveOverlayStates.autoFib.label}</strong>
-              {(overlays.showSignals || showProjection) && ' · '}
+              {(overlays.showSignals || (showProjection && !setupPaused)) && ' · '}
             </span>
           )}
           {!overlays.step2CheckMode && (overlays.showSignals || showProjection) ? (
@@ -1744,10 +1774,10 @@ export function LiveMarkingPanel({
                       ? requiresStopReview(freshPlan) ? 'Watch · Stop unverified'
                         : !Number.isFinite(freshPlan.tp1) ? 'Watch · ' + (freshPlan.tp1Label || 'TP1 pending') : 'enabled'
                       : effectiveOverlayStates.entrySlTp.label}
-                  </strong>{showProjection && ' · '}
+                  </strong>{showProjection && !setupPaused && ' · '}
                 </span>
               )}
-              {zoneReference ? (
+              {setupPaused ? null : zoneReference ? (
                 'Nearest visible area · ' + zoneReference.caption + ' · no entry'
               ) :
                 showProjection && viewport && !viewport.atLatest ? 'Projection paused · return to latest' :
@@ -2022,7 +2052,7 @@ export function LiveMarkingPanel({
                 watchlist.map((slot) => {
                   const isActive = slot.asset && slot.asset.coin === selectedCoin;
                   const slotPrice = !replayActive && slot.asset
-                    ? allMids[slot.asset.coin] ?? slot.asset.midPrice
+                    ? allMids[slot.asset.coin]
                     : undefined;
                   return (
                     <button
@@ -2099,7 +2129,7 @@ export function LiveMarkingPanel({
                       </div>
                     ) : (
                       filteredSearchAssets.map((a) => {
-                        const mid = replayActive ? undefined : allMids[a.coin] ?? a.midPrice;
+                        const mid = replayActive ? undefined : allMids[a.coin];
                         const selected = a.coin === selectedCoin;
                         return (
                           <button
@@ -2188,10 +2218,10 @@ export function LiveMarkingPanel({
                   </span>
                 </>
               )}
-              {nextCloseLabel && !replayActive && (
+              {due != null && !overdue && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>Closes in {nextCloseLabel}</span>
+                  <CloseCountdown key={due} due={due} />
                 </>
               )}
             </div>
@@ -2708,9 +2738,11 @@ export function LiveMarkingPanel({
         coinLabel={activeAsset?.displaySymbol ?? selectedCoin}
         appearance={appearance}
         importedFibs={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>linkedStructures[tf]?.autoFibs ?? []) : []}
-        importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources.filter(tf=>tf!==selectedTimeframe).flatMap(tf=>signalsByTf[tf] ?? []) : []}
+        importedPlans={overlays.showCrossTfOverlays ? overlays.crossTfSources
+          .filter(tf => tf !== selectedTimeframe && linkedStructures[tf] && linkedStructures[tf] === structuresByTf[tf])
+          .flatMap(tf => signalsByTf[tf] ?? []) : []}
         onEmptyDoubleClick={()=>void toggleFullscreen()}
-        showProjection={showProjection && !overlays.step2CheckMode}
+        showProjection={showProjection && !setupPaused && !overlays.step2CheckMode}
         compact={effectiveCompact} fitRequest={fitRequest} toolsRequest={toolsRequest}
         crosshairTime={panel.crosshairTime} onCrosshairTime={panel.onCrosshairTime}
         syncedAnchorTime={panel.syncedAnchorTime} onAnchorTimeChange={panel.onAnchorTimeChange}

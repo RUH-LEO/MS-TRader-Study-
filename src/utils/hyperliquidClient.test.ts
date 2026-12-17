@@ -23,6 +23,7 @@ import {
   getUtcBucketBounds,
   isCandleClosedAt,
   mergeCandlesByOpenTime,
+  TIMEFRAME_APPROX_MS,
 } from './timeframeAggregator';
 
 test('dynamic asset discovery parses perp, spot, and builder-dex markets with no hardcoded symbols', async () => {
@@ -119,7 +120,7 @@ test('capability probe marks missing 1M as aggregated from 1d and missing 1m cle
     const req = body.req as { interval: LiveTimeframe };
     if (native.has(req.interval)) {
       return [
-        { t: 1700000000000, T: 1700000299999, o: '100', h: '101', l: '99', c: '100.5', v: '10', n: 5 },
+        { t: 1700000000000, T: 1700000000000 + TIMEFRAME_APPROX_MS[req.interval] - 1, o: '100', h: '101', l: '99', c: '100.5', v: '10', n: 5 },
       ];
     }
     return [];

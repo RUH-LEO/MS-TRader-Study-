@@ -493,6 +493,8 @@ export interface CrossTfOverlayItem {
   category: 'point' | 'box' | 'event';
   label: string;
   time: number;
+  /** Source close when this mark became known, independent of its chart anchor. */
+  knownAt?: number;
   endTime?: number | null;
   price?: number;
   top?: number;

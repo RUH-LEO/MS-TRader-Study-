@@ -12,7 +12,7 @@ import type {
   WhyMarkTarget,
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, parentRegimeStart, pointKnownAt, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
 import { planScenario, type HypotheticalScenarioBar } from '../utils/studyScenario';
 export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
@@ -21,7 +21,7 @@ import {
   lastReferenceCandle, fibOverlap, overlapSource, zoneHistory,
 } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
-import { clamp } from './chartNavigation';
+import { barAtOrBefore, clamp } from './chartNavigation';
 import { placePriceRail } from './priceRail';
 
 interface Rect {
@@ -197,6 +197,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   const limited = s.structure?.history?.limited;
   const nativeFibs = limited ? [] : s.structure?.autoFibs ?? [];
   const frameCutoff = Math.min(last + 1, s.effectiveCutoff ?? Infinity);
+  // The desk can keep the latest snapshot loaded while the user pans backwards.
+  // Only a waiting plan may refer to a scheduled open with no bar yet.
+  const knownPlan = (plan: StudyTradeSignal) =>
+    (plan.triggerConfirmedAt ?? plan.time) <= frameCutoff &&
+    (plan.time <= last || plan.time === s.nextOpenTime ||
+      (plan.lifecycleState === 'waiting-next-open' && plan.time === frameCutoff));
   const currentFib = !check && overlays.showFibs && plane('fib')
     ? selectNativeAutoFib(nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, last, frameCutoff)
     : undefined;
@@ -347,6 +353,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     // When surrounded, draw beneath the opaque badge masks.
     line(...start, ...end, color, weight, 'solid');
   }
+  const isMobileWatch = (l: Label) =>
+    narrow && l.layer === 'signals' && l.target?.kind === 'signal' && l.id === s.currentPlan?.id;
   function paintLabel(l: Label, showCaption: boolean, railTop?: number): boolean {
     const st = appearance.layers[l.layer],
       textSize = clamp(st.textSize + s.fontOffset, 8, 24);
@@ -363,8 +371,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     let rect: Rect | undefined = railTop === undefined ? undefined : narrow
       ? { x1: 3, x2: 3 + w, y1: railTop, y2: railTop + h }
       : { x1: labelRight - 24 - w, x2: labelRight - 24, y1: railTop, y2: railTop + h };
-    const mobileWatch = narrow && l.layer === 'signals' && l.target?.kind === 'signal' && l.id === s.currentPlan?.id;
-    if (mobileWatch) rect = { x1: 3, x2: 3 + w, y1: 43, y2: 43 + h };
+    const mobileWatch = isMobileWatch(l);
+    if (mobileWatch && 45 + h < height) rect = { x1: 3, x2: 3 + w, y1: 45, y2: 45 + h };
     const shifts = l.edge
       ? narrow ? [0, -w * 0.3, -w * 0.6, -w] : [0]
       : l.id === 'scenario-caption'
@@ -486,7 +494,31 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     return true;
   }
 
-  const sortedBoxes = [...(s.structure?.boxes ?? [])].sort(
+  // Use the right edge of the decision bar. A close in a session gap would
+  // otherwise snap back to the left edge of the last bar before the gap.
+  const revealEdge = (time: number) => {
+    const index = barAtOrBefore(s.candles, time - 1);
+    return index < 0 ? 0 : timeToX(s.candles[index].openTime) + s.slot / 2;
+  };
+  // Native and imported areas share the same reveal boundary. Before that close
+  // the source candle only supplies a dotted guide, never a filled zone.
+  const queueArea = (key: ChartLayer, x1: number, x2: number, top: number, bottom: number,
+    direction: StructureBoxZone['direction'], revealTime: number) => {
+    const from = clamp(revealEdge(revealTime), x1, x2);
+    queue(key, () => {
+      const st = appearance.layers[key];
+      if (from > x1) {
+        line(x1, priceToY(top), from, priceToY(top), st.color, 1, 'dotted');
+        if (top !== bottom) line(x1, priceToY(bottom), from, priceToY(bottom), st.color, 1, 'dotted');
+      }
+      if (from < x2) {
+        if (top === bottom) line(from, priceToY(top), x2, priceToY(top), st.color, st.width, st.dash);
+        else borderBox(key, from, x2, top, bottom, direction);
+      }
+    });
+    return from;
+  };
+  const sortedBoxes = (s.structure?.boxes ?? []).filter(b => b.revealTime <= frameCutoff).sort(
     (a, b) => Number(a.status !== 'historical') - Number(b.status !== 'historical'),
   );
   const latestRegimeStart = parentRegimeStart(s.structure, frameCutoff) ?? -Infinity;
@@ -552,21 +584,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         : end;
     const y1 = priceToY(b.top),
       y2 = priceToY(b.bottom);
-    // Show the original bounds as guides until the close that revealed the area.
-    const knownX = b.revealTime <= first ? x1 : b.revealTime > last
-      ? scenarioStart : timeToX(b.revealTime) - s.slot / 2;
-    const from = clamp(knownX, x1, x2);
-    queue(key, () => {
-      const st = appearance.layers[key];
-      if (from > x1) {
-        line(x1, y1, from, y1, st.color, 1, 'dotted');
-        if (b.top !== b.bottom) line(x1, y2, from, y2, st.color, 1, 'dotted');
-      }
-      if (from < x2) {
-        if (b.top === b.bottom) line(from, y1, x2, y1, st.color, st.width, st.dash);
-        else borderBox(key, from, x2, b.top, b.bottom, b.direction);
-      }
-    });
+    const from = queueArea(key, x1, x2, b.top, b.bottom, b.direction, b.revealTime);
     const target: WhyMarkTarget = { kind: 'box', item: b };
     if (from < x2) pushZoneHits(b.id, from, x2, y1, y2, 1, target);
     if (from > x1) {
@@ -594,14 +612,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   if (!check) {
     if (plane('fvg')) {
-      const fvgList = s.structure?.fvgs ?? [];
+      const fvgList = (s.structure?.fvgs ?? []).filter(f => f.revealTime <= frameCutoff);
       const recentHistFvgIds = new Set(
         fvgList.filter((f) => f.status === 'historical').slice(-2).map((f) => f.id),
       );
       const visibleActiveFvgs = fvgList.filter(
         (f) =>
           f.status !== 'historical' &&
-          f.revealTime <= last + 1 &&
           f.startTime <= last &&
           (f.endTime === null || f.endTime >= first),
       );
@@ -615,7 +632,6 @@ export function renderChartMarks(s: Scene): ChartHit[] {
             ...visibleActiveFvgs.slice(-4).map((f) => f.id),
           ]);
       for (const fvg of fvgList) {
-        if (fvg.revealTime > last + 1) continue;
         if (fvg.status === 'historical' && !overlays.showHistoricalBoxes) continue;
         if (!overlays.showHistoricalBoxes && !focusedFvgIds.has(fvg.id)) continue;
         if (fvg.startTime > last || (fvg.endTime !== null && fvg.endTime < first)) continue;
@@ -653,15 +669,15 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
     if (plane('doubleReturn')) {
       const returns = s.structure?.courseReturnGroups
-        ? returnView(s.structure,last + 1,overlays.showHistoricalBoxes).flatMap(g =>
+        ? returnView(s.structure,frameCutoff,overlays.showHistoricalBoxes).flatMap(g =>
             g.areas.map(item => ({kind:'returnArea' as const,item})))
         : (s.structure?.courseDoubleReturns ?? []).map(item => ({kind:'doubleReturn' as const,item}));
       for (const target of returns) {
         const dz = target.item;
-        if (dz.revealTime > last + 1) continue;
+        if (dz.revealTime > frameCutoff) continue;
         if (dz.status === 'historical' && !overlays.showHistoricalBoxes) continue;
         if (dz.sourceCandleTime > last || (dz.endTime !== null && dz.endTime < first)) continue;
-        const x1 = dz.revealTime <= first ? 0 : dz.revealTime > last ? scenarioStart : timeToX(dz.revealTime) - s.slot / 2;
+        const x1 = revealEdge(dz.revealTime);
         const endRaw = dz.endTime == null || dz.endTime > last ? width : Math.min(width, timeToX(dz.endTime) + s.slot * 0.35);
         const x2 = endRaw;
         const y1 = priceToY(dz.top), y2 = priceToY(dz.bottom);
@@ -682,6 +698,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   const visibleMothers = (s.structure?.motherCandles ?? []).filter((mc) => {
     if (mc.status === 'cancelled' || check || !overlays.showMotherCandles || !plane('mother')) return false;
+    if (mc.resolvedAt != null && mc.resolvedAt > frameCutoff) return false;
     const resolutionBar = mc.evidence.at(-1);
     const endOpenTime = mc.decisionCandleTime ?? resolutionBar?.openTime ?? s.candles[s.candles.length - 1].openTime;
     return mc.openTime <= last && endOpenTime >= first;
@@ -831,7 +848,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   const pending = s.structure?.pendingMss;
   if (pending && !check && overlays.showMss && plane('mss') &&
-      visibleTime(pending.firstCloseCandleOpenTime) && pending.firstCloseTime <= (s.effectiveCutoff ?? last + 1)) {
+      visibleTime(pending.firstCloseCandleOpenTime) && pending.firstCloseTime <= frameCutoff) {
     const bearish = pending.direction === 'bearish';
     addLabel({
       id: 'mss-pending', layer: 'mss', edge: true, high: !bearish, up: !bearish,
@@ -841,7 +858,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   // BOS records may use the close boundary, which is one millisecond beyond the last bar.
   const visibleEvents = (s.structure?.events ?? []).filter((e) =>
-    !check && e.time >= first && e.time <= frameCutoff && (e.confirmationTime ?? e.time) <= frameCutoff);
+    !check && (e.candleOpenTime ?? e.time) >= first && e.time <= frameCutoff && (e.confirmationTime ?? e.time) <= frameCutoff);
   const recentBreak = visibleEvents.filter(e => (e.kind === 'MSS' && overlays.showMss && plane('mss')) ||
     (e.kind === 'BOS' && overlays.showBos && plane('bos'))).at(-1);
   const latestRegimeAnchorEvent = visibleEvents
@@ -884,7 +901,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       (key === 'local' && !overlays.showLocalAE)
     )
       continue;
-    const x = e.time > last ? clamp(scenarioStart, 0, width) : timeToX(e.time),
+    const anchorTime = e.candleOpenTime ?? e.time;
+    const x = anchorTime > last ? clamp(scenarioStart, 0, width) : timeToX(anchorTime),
       y = priceToY(e.price),
       st = appearance.layers[key];
     queue(key, () =>
@@ -929,7 +947,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       hits.push({ id: e.id, x1: x - 4, x2: x + 4, y1: y - 4, y2: y + 4, priority: 3, target });
     }
   }
-  const pts = (s.structure?.points ?? []).filter(
+  const knownPoints = (s.structure?.points ?? []).filter(p => pointKnownAt(p, s.structure?.lastClosedTime) <= frameCutoff);
+  const pts = knownPoints.filter(
     (p) =>
       (p.scope === 'parent' ? overlays.showParent123 : !check && overlays.showLocalAE) &&
       plane(p.scope) &&
@@ -1034,7 +1053,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     for (const scope of ['parent', 'local'] as const) {
       const key = scope === 'parent' ? 'swingParent' : 'swingLocal';
       if (!plane(key)) continue;
-      const sourcePoints = (s.structure?.points ?? []).filter(
+      const sourcePoints = knownPoints.filter(
         (p) => p.scope === scope && p.status === 'confirmed' && visibleTime(p.extremeTime),
       );
       const swings = [...new Map(sourcePoints.map((p) => [p.extremeTime + '-' + p.price, p])).values()].sort(
@@ -1062,6 +1081,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   if (!check && overlays.showCrossTfOverlays && appearance.layers.imports.visible) {
     const clusters = new Map<string, CrossTfOverlayItem[]>();
     for (const item of s.imports) {
+      if ((item.knownAt ?? item.time) > frameCutoff) continue;
       if (!overlays.crossTfSources.includes(item.sourceTf) || !plane('imports', item.sourceTf)) continue;
       if (item.chartLayer && (!plane(item.chartLayer, item.sourceTf) || !enabledLayer(item.chartLayer)))
         continue;
@@ -1072,14 +1092,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           continue;
         const l = Math.max(0, timeToX(item.time)),
           r = item.endTime == null || item.endTime > last ? width : timeToX(item.endTime);
-        const top = item.top,
-          bottom = item.bottom;
-        queue(layer, () => {
-          if (top === bottom) {
-            const st = appearance.layers[layer];
-            line(l, priceToY(top), r, priceToY(top), st.color, st.width, st.dash);
-          } else borderBox(layer, l, r, top, bottom);
-        });
+        queueArea(layer, l, r, item.top, item.bottom, item.direction, item.knownAt ?? item.time);
       } else if (!visibleTime(item.time)) continue;
       const y = priceToY(item.price ?? item.top ?? NaN);
       if (!Number.isFinite(y) || y < 0 || y > height) continue;
@@ -1235,14 +1248,14 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           plane('imports', p.timeframe),
       ),
     ];
-    const signalInView = (time: number) => visibleTime(time) || time === s.nextOpenTime || (s.currentPlan?.lifecycleState === 'waiting-next-open' && time >= last);
+    const signalInView = (plan: StudyTradeSignal) => knownPlan(plan) && plan.time >= first;
     const cutoff = s.effectiveCutoff ?? s.nextOpenTime ?? last;
     const native = all.filter(plan => plan.timeframe === s.timeframe && plane('signals', plan.timeframe));
     const current = s.currentPlan !== undefined
       ? s.currentPlan
       : selectFreshStudyPlan(native, s.seriesCandles ?? s.candles, cutoff, parentRegimeStart(s.structure, cutoff), s.structure?.parentDirection);
     for (const sig of current ? [current] : []) {
-      if (!plane('signals', sig.timeframe) || !signalInView(sig.time)) continue;
+      if (!plane('signals', sig.timeframe) || !signalInView(sig)) continue;
       const candle = s.candles.find((c) => c.openTime <= sig.time && c.closeTime >= sig.time)
         ?? (sig.triggerCandleTime != null ? s.candles.find((c) => c.openTime === sig.triggerCandleTime) : undefined);
       const up = sig.direction === 'long';
@@ -1274,13 +1287,13 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         target: { kind: 'signal', item: sig },
       });
     }
-    const selected = native.find(plan => plan.id === s.selectedId && signalInView(plan.time));
+    const selected = native.find(plan => plan.id === s.selectedId && signalInView(plan));
     const comparison = selected ?? s.manualReviewPlan;
     const displayed = [current,comparison].filter((plan,idx,all): plan is StudyTradeSignal =>
       plan != null && all.findIndex(other=>other?.id === plan.id) === idx);
     for (const plan of displayed) {
       const currentLine = plan.id === current?.id;
-      if (!currentLine && !signalInView(plan.time) && plan.time > Math.min(cutoff,last)) continue;
+      if (!knownPlan(plan)) continue;
       if (!plane('signals', plan.timeframe)) continue;
       const start = Math.min(width - 1, Math.max(0, timeToX(plan.time)));
       for (const level of eligibleStudyPlanLines(plan)) {
@@ -1387,8 +1400,9 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
 
   if (!check) {
-    const areas = s.activeContextAreas ?? selectContextAreas(s.structure, s.seriesCandles ?? s.candles, last + 1);
+    const areas = s.activeContextAreas ?? selectContextAreas(s.structure, s.seriesCandles ?? s.candles, frameCutoff);
     for (const area of areas) {
+      if (area.revealTime > frameCutoff) continue;
       const key = area.kind === 'QML' ? 'qml' : 'breaker';
       if (!plane(key) || !enabledLayer(key) ||
           (area.scope === 'local' && (!plane('local') || !overlays.showLocalAE))) continue;
@@ -1408,7 +1422,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   }
   if (!check && s.contextScenario && !s.currentPlan && !s.projection) {
     const area = s.contextScenario;
-    const candle = lastReferenceCandle(s.seriesCandles ?? s.candles, s.effectiveCutoff);
+    const candle = area.revealTime > frameCutoff ? undefined : lastReferenceCandle(s.seriesCandles ?? s.candles, frameCutoff);
     const ref = describeZoneReference(area, candle, latestRegimeStart);
     if (ref) {
       const y = priceToY(ref.price);
@@ -1421,7 +1435,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         color: '#f8fafc', status: 'watch', text: ref.caption });
     }
   }
-  if (s.projection && !check) {
+  if (s.projection && !check && knownPlan(s.projection)) {
     const plan = s.projection;
     const candle = s.candles.at(-1)!;
     const { bars } = planScenario(plan, s.seriesCandles ?? s.candles);
@@ -1459,7 +1473,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
   }
   // Keep the most recent structural decision and its wick owners ahead of older history.
-  const markTime = (l: Label) => l.target?.kind === 'point' ? l.target.item.confirmTime ?? l.target.item.extremeTime
+  const markTime = (l: Label) => l.target?.kind === 'point' ? pointKnownAt(l.target.item, s.structure?.lastClosedTime)
     : l.target?.kind === 'event' ? l.target.item.confirmationTime ?? l.target.item.time : 0;
   const labelPriority = (l: Label) => {
     if (l.latest) return -1;
@@ -1477,6 +1491,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   };
   labels.sort(
     (a, b) =>
+      Number(isMobileWatch(b)) - Number(isMobileWatch(a)) ||
       Number(!!b.latest) - Number(!!a.latest) ||
       Number(b.id === s.selectedId) - Number(a.id === s.selectedId) ||
       labelPriority(a) - labelPriority(b) ||
@@ -1491,7 +1506,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   const orderedRail = !check ? labels.filter(label => label.edge &&
     (['entry', 'sl', 'tp1', 'tp2'].includes(label.layer) || (label.layer === 'fib' && label.tf != null))) : [];
   const railHeights = orderedRail.map(label => clamp(appearance.layers[label.layer].textSize + s.fontOffset, 8, 24) + 6);
-  const railStart = narrow ? (s.currentPlan && overlays.showSignals ? 78 : 44) : 0;
+  const railStart = narrow ? (labels.some(isMobileWatch) ? 78 : 44) : 0;
   const rail = placePriceRail(orderedRail.map((label, index) => ({
     index, y: Math.max(0, label.y - railStart), height: railHeights[index],
   })), height - railStart, narrow ? Math.max(8, Math.floor(height / 35)) : Infinity);

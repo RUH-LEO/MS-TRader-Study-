@@ -107,8 +107,8 @@ export function model6Evidence(structures:Input<TimeframeStructureResult>,
       const opposing=(['4h','1d'] as const).flatMap(t=>{
         const s=structures[t];
         if(!s || s.instrument!==owner.instrument || s.feed!==owner.feed || s.history?.limited || s.lastClosedTime==null ||
-          s.lastClosedTime>cutoff)return [];
-        return s.boxes.filter(b=>b.scope==='parent' && b.direction!==f.direction && b.revealTime<=cutoff &&
+          s.lastClosedTime>cutoff || cutoff-s.lastClosedTime>=(t==='4h'?4:24)*hour)return [];
+        return s.boxes.filter(b=>b.sourceTf===t && b.scope==='parent' && b.direction!==f.direction && b.revealTime<=cutoff &&
           b.status!=='historical' && (b.invalidatedAt==null || b.invalidatedAt>cutoff) && (up?b.bottom>ref:b.top<ref));
       }).sort((a,b)=>up?a.bottom-b.bottom:b.top-a.top)[0];
       if(opposing)watch.opposing=opposing.sourceTf+' '+opposing.kind+' '+bounds(opposing);

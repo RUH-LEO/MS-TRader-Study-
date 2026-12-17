@@ -97,6 +97,29 @@ function isBearish(c: LiveCandle): boolean {
   return c.close < c.open;
 }
 
+// Subtracting decimal OHLC prices can put an exactly 2× wick just over the
+// threshold. Scale the roundoff allowance to the quoted prices, not a tick size.
+function exceedsWickLimit(c: LiveCandle, tip: number, wick: number, multiple: number): boolean {
+  const body = Math.abs(c.close - c.open);
+  if (body === 0) return false;
+  const scale = Math.max(Math.abs(c.open), Math.abs(c.close), Math.abs(tip));
+  return wick - body * multiple > Number.EPSILON * scale * (1 + Math.abs(multiple));
+}
+
+// Unlike the strict wick filter, the optional oversized body preset includes 2×.
+function hasOversizedBody(c: LiveCandle, prior: readonly LiveCandle[]): boolean {
+  if (!prior.length || !isCompleteStudyEvidenceBar(c)) return false;
+  let total = 0;
+  let scale = Math.max(Math.abs(c.open), Math.abs(c.close));
+  for (const bar of prior) {
+    if (!isCompleteStudyEvidenceBar(bar)) return false;
+    total += Math.abs(bar.open - bar.close);
+    scale = Math.max(scale, Math.abs(bar.open), Math.abs(bar.close));
+  }
+  const body = Math.abs(c.open - c.close);
+  return total > 0 && body > 0 && body - 2 * (total / prior.length) >= -3 * Number.EPSILON * scale;
+}
+
 /**
  * L17 (09:09-09:22): A wick strictly > 2x its own candle body (body === 0 NOT applied)
  * is ignored for MARKED PRICES ONLY (effective high = max(O,C), effective low = min(O,C)).
@@ -106,10 +129,8 @@ export function isUpperWickFiltered(
   settings: LiveStudySettings = DEFAULT_LIVE_STUDY_SETTINGS,
 ): boolean {
   if (!settings.wickFilterEnabled) return false;
-  const body = Math.abs(c.close - c.open);
-  if (body === 0) return false;
   const upperWick = c.high - Math.max(c.open, c.close);
-  return upperWick > body * settings.wickMaxMultipleOfBody;
+  return exceedsWickLimit(c, c.high, upperWick, settings.wickMaxMultipleOfBody);
 }
 
 export function isLowerWickFiltered(
@@ -117,10 +138,8 @@ export function isLowerWickFiltered(
   settings: LiveStudySettings = DEFAULT_LIVE_STUDY_SETTINGS,
 ): boolean {
   if (!settings.wickFilterEnabled) return false;
-  const body = Math.abs(c.close - c.open);
-  if (body === 0) return false;
   const lowerWick = Math.min(c.open, c.close) - c.low;
-  return lowerWick > body * settings.wickMaxMultipleOfBody;
+  return exceedsWickLimit(c, c.low, lowerWick, settings.wickMaxMultipleOfBody);
 }
 
 export function getEffectiveHigh(
@@ -189,8 +208,15 @@ function findExtremeIndex(
 ): number {
   const start = Math.max(0, fromIdx);
   const end = Math.min(candles.length - 1, toIdx);
-  let best = start;
-  for (let i = start + 1; i <= end; i += 1) {
+  // Most ranges include a verified decision candle. An intervening B or D
+  // search excludes the break candle and can have no reliable source (-1).
+  let best = -1;
+  for (let i = start; i <= end; i += 1) {
+    if (!isCompleteStudyEvidenceBar(candles[i])) continue;
+    if (best === -1) {
+      best = i;
+      continue;
+    }
     if (mode === 'high') {
       if (getEffectiveHigh(candles[i], settings) >= getEffectiveHigh(candles[best], settings)) {
         best = i;
@@ -868,10 +894,8 @@ export function evaluateTimeframeStructure(
     const bBounds = computeStructureBoxBounds(bCandle, 'BRK', dir, settings);
     const ordinaryBreakerBounds = { bottom: bBounds.bottom, top: bBounds.top };
     const priorBodies = closedCandles.slice(Math.max(0, bIdx - 20), bIdx);
-    const averageBody = priorBodies.reduce((sum, bar) => sum + Math.abs(bar.close - bar.open), 0) / 20;
     const narrowBreaker = settings.oversizedZoneOverride !== false &&
-      priorBodies.length === 20 && averageBody > 0 &&
-      Math.abs(bCandle.close - bCandle.open) >= 2 * averageBody &&
+      priorBodies.length === 20 && hasOversizedBody(bCandle, priorBodies) &&
       (dir === 'bullish' ? bCandle.close < bCandle.open : bCandle.close > bCandle.open);
     if (narrowBreaker) {
       if (dir === 'bullish') bBounds.top = bCandle.close;
@@ -1032,6 +1056,7 @@ export function evaluateTimeframeStructure(
     if (lt?.phase === 'SEEK_D' && lt.parentSequenceId === sequenceId && lt.direction === event.direction &&
         lt.cIdx != null && i > lt.cIdx + 1 && breaksC(lt, curr)) {
       const d = resolveD(lt, i);
+      if (d < 0) return pending('Pending C/D return areas. Wave D evidence is incomplete.');
       const cPoint = lt.emittedPoints.find(p => p.pointKey === 'C');
       if (!cPoint) return pending('Pending C/D return areas. Wave C confirmation is missing.');
       // Priority requires an intact counter-wave from the parent P3. A missing
@@ -1065,18 +1090,16 @@ export function evaluateTimeframeStructure(
     const pair = boxes.filter(b => b.scope === 'parent' && b.direction === direction && b.revealIdx === p2ConfirmIdx);
     const brk = pair.find(b => b.kind === 'BRK' && b.sourceCandleIdx === p2Idx);
     const qml = pair.find(b => b.kind === 'QML' && b.sourceCandleIdx === p1Idx);
-    if (!p1 || !p2 || !brk || !qml || ![p1, p2, p3].every(p =>
-      isCompleteStudyEvidenceBar(closedCandles[p.extremeIdx]) && isCompleteStudyEvidenceBar(closedCandles[p.confirmIdx!]))) {
+    // Excluding an unverified wick from visible extrema cannot establish that
+    // the remaining selected sources were the true extrema of the whole leg.
+    if (!p1 || !p2 || !brk || !qml ||
+        !closedCandles.slice(p1.extremeIdx, p3.confirmIdx! + 1).every(isCompleteStudyEvidenceBar)) {
       return pending('Pending return areas. Complete source candles for P1, P2 and P3 are required.');
     }
 
     const p3C = closedCandles[p3.extremeIdx];
     const prior20 = closedCandles.slice(Math.max(0, p3.extremeIdx - 20), p3.extremeIdx);
-    const avgBody = prior20.length > 0
-      ? prior20.reduce((sum, b) => sum + Math.abs(b.close - b.open), 0) / prior20.length
-      : 0;
-    const p3Body = Math.abs(p3C.close - p3C.open);
-    const bigCandle = settings.oversizedZoneOverride !== false && prior20.length > 0 && avgBody > 0 && p3Body >= 2 * avgBody;
+    const bigCandle = settings.oversizedZoneOverride !== false && hasOversizedBody(p3C, prior20);
     const isTop = p3.direction === 'bullish';
     const bodyRef = bigCandle ? p3C.close : p3C.open;
     const wickRef = isTop ? getEffectiveHigh(p3C, settings) : getEffectiveLow(p3C, settings);
@@ -1105,8 +1128,8 @@ export function evaluateTimeframeStructure(
       rule: bigCandle
         ? makeRule(
             'L04-DBL-RETURN',
-            'Lecture 04 (14:29) · Study preset (2× 20-bar avg body)',
-            `${isTop ? 'Double Top' : 'Double Bottom'} return zone using close → wick override (optional 2× 20-bar research assumption; ordinary open → wick ${ordinaryBottom.toFixed(2)}–${ordinaryTop.toFixed(2)}).`,
+            `Lecture 04 (14:29) · Study preset (2× ${prior20.length}-bar avg body)`,
+            `${isTop ? 'Double Top' : 'Double Bottom'} return zone using close → wick override (optional 2× average of ${prior20.length} available prior bars, ordinary open → wick ${ordinaryBottom.toFixed(2)}–${ordinaryTop.toFixed(2)}).`,
             'study-setting',
             codebookRules,
             'Study',
@@ -1163,10 +1186,11 @@ export function evaluateTimeframeStructure(
     }
 
     const internalRetracement = () => {
+      if (i <= lt.rtTracker.anchorExtremeIdx) return null;
       const first = closedCandles[lt.rtTracker.anchorExtremeIdx + 1];
-      if (first && first.open === first.close) {
+      if (isCompleteStudyEvidenceBar(first) && first.open === first.close) {
         const clearsDoji = closedCandles.slice(lt.rtTracker.anchorExtremeIdx + 1, i + 1)
-          .some(bar => isBearLocal ? bar.close > first.high : bar.close < first.low);
+          .some(bar => isCompleteStudyEvidenceBar(bar) && (isBearLocal ? bar.close > first.high : bar.close < first.low));
         if (!clearsDoji) return null;
       }
       return stepRetracementTracker(closedCandles, i, lt.rtTracker, timeframe, settings, motherCandles, codebookRules, idPrefix);
@@ -1241,7 +1265,8 @@ export function evaluateTimeframeStructure(
           sequenceId: lt.parentSequenceId,
           pointKey: 'A',
           label: 'A',
-          price: aPrice,
+          rawPrice: aPrice,
+          price: isBearLocal ? getEffectiveLow(aC, settings) : getEffectiveHigh(aC, settings),
           extremeTime: aC.openTime,
           extremeIdx: aIdx,
           confirmTime: getCloseBoundaryTime(curr),
@@ -1270,6 +1295,11 @@ export function evaluateTimeframeStructure(
           isBearLocal ? 'high' : 'low',
           settings,
         );
+        // A later bar cannot stand in for the missing pullback before this break.
+        if (bIdx < 0) {
+          localTracker = null;
+          return;
+        }
         const bC = closedCandles[bIdx];
         const bPrice = isBearLocal ? bC.high : bC.low;
         lt.bIdx = bIdx;
@@ -1290,7 +1320,8 @@ export function evaluateTimeframeStructure(
           sequenceId: lt.parentSequenceId,
           pointKey: 'B',
           label: 'B',
-          price: bPrice,
+          rawPrice: bPrice,
+          price: isBearLocal ? getEffectiveHigh(bC, settings) : getEffectiveLow(bC, settings),
           extremeTime: bC.openTime,
           extremeIdx: bIdx,
           confirmTime: getCloseBoundaryTime(curr),
@@ -1430,6 +1461,10 @@ export function evaluateTimeframeStructure(
       }
       if (closedThroughC && i > lt.cIdx + 1) {
         const dIdx = resolveD(lt, i);
+        if (dIdx < 0) {
+          localTracker = null;
+          return;
+        }
         const dC = closedCandles[dIdx];
         const cC = closedCandles[lt.cIdx];
         const dPrice = isBearLocal ? dC.high : dC.low;
@@ -1582,6 +1617,7 @@ export function evaluateTimeframeStructure(
           sequenceId: lt.parentSequenceId,
           pointKey: 'E',
           label: 'E Done',
+          rawPrice: isBearLocal ? eC.low : eC.high,
           price: ePrice,
           extremeTime: eC.openTime,
           extremeIdx: eIdx,
@@ -1602,6 +1638,18 @@ export function evaluateTimeframeStructure(
 
   for (let i = 0; i < closedCandles.length; i += 1) {
     const curr = closedCandles[i];
+    // Keep disputed rows indexed for source audits, but never let their close
+    // confirm a structure, change an area's status or bridge a decision streak.
+    if (!isCompleteStudyEvidenceBar(curr)) {
+      mssFirstCloseIdx = null;
+      chochFirstCloseIdx = null;
+      for (const tracker of [bootBullRt, bootBearRt, activeRt, localTracker?.rtTracker, localTracker?.dRetracement]) {
+        if (!tracker) continue;
+        tracker.motherIdx = null;
+        tracker.motherStatus = 'active';
+      }
+      continue;
+    }
 
     // Update all active boxes first for invalidation & touch status
     updateAllActiveBoxesForCandle(curr, i);
@@ -2055,10 +2103,6 @@ export function evaluateTimeframeStructure(
     const checkChochOnProtectedP2 = () => {
       const mode = settings.chochDetector ?? 'unselected';
       if (mode === 'unselected' || chochEmittedForSeq || p2Price === null || p2Idx === null) return;
-      if (!isCompleteStudyEvidenceBar(curr)) {
-        chochFirstCloseIdx = null;
-        return;
-      }
       if (chochFirstCloseIdx !== null && !areContiguousStudyEvidenceBars(closedCandles[chochFirstCloseIdx], curr)) {
         chochFirstCloseIdx = null;
       }
@@ -2151,10 +2195,6 @@ export function evaluateTimeframeStructure(
     const checkMssOnProtectedP2 = (): boolean => {
       checkChochOnProtectedP2();
       if (p2Price === null || p2Idx === null) return false;
-      if (!isCompleteStudyEvidenceBar(curr)) {
-        mssFirstCloseIdx = null;
-        return false;
-      }
       if (mssFirstCloseIdx !== null && !areContiguousStudyEvidenceBars(closedCandles[mssFirstCloseIdx], curr)) {
         mssFirstCloseIdx = null;
       }
@@ -2762,7 +2802,7 @@ export function evaluateTimeframeStructure(
     const bearish = lt.direction === 'bearish';
     const idx = lt.dIdx ?? findExtremeIndex(closedCandles, localTracker.cIdx + 1, closedCandles.length - 1, bearish ? 'high' : 'low', settings);
     const candle = closedCandles[idx];
-    points.push({
+    if (candle) points.push({
       id: `${idPrefix}:local:D?:${lt.direction}:${candle.openTime}`, pointKey: 'D', label: 'D?', scope: 'local',
       sourceTf: timeframe, direction: lt.direction, sequenceId: lt.parentSequenceId, extremeIdx: idx,
       extremeTime: candle.openTime, rawPrice: bearish ? candle.high : candle.low,
@@ -2787,7 +2827,8 @@ export function evaluateTimeframeStructure(
       sequenceId: lt.parentSequenceId,
       pointKey: 'E?',
       label: 'E?',
-      price: isBearLocal ? eCand.low : eCand.high,
+      rawPrice: isBearLocal ? eCand.low : eCand.high,
+      price: isBearLocal ? getEffectiveLow(eCand, settings) : getEffectiveHigh(eCand, settings),
       extremeTime: eCand.openTime,
       extremeIdx: lt.bestExtremeIdx,
       confirmTime: null,
@@ -2950,7 +2991,7 @@ export function evaluateTimeframeStructure(
 
     for (let j = i + 1; j < closedCandles.length; j += 1) {
       const bar = closedCandles[j];
-      if (!bar.isClosed) continue;
+      if (!isCompleteStudyEvidenceBar(bar)) continue;
       if (fvg.status === 'active' && bar.low <= top && bar.high >= bottom) {
         fvg.status = 'tested';
         fvg.touchedAt = getCloseBoundaryTime(bar);

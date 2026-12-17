@@ -14,6 +14,16 @@ export function nextStudyClose(tf: LiveTimeframe, last: number, basis?: TimeBasi
   return last + TIMEFRAME_APPROX_MS[tf];
 }
 
+// Use the feed's actual interval when available. A later bar after a gap must
+// never extend the lifetime of the last verified close.
+export function expectedStudyClose(tf: LiveTimeframe, basis: TimeBasis, closed: readonly LiveCandle[], tail?: LiveCandle) {
+  const last = closed.at(-1);
+  if (!last) return tail && !tail.isClosed ? getCloseBoundaryTimeMs(tail.closeTime) : undefined;
+  const through = getCloseBoundaryTimeMs(last.closeTime);
+  if (tail && tail.openTime === through && !tail.hasConflict) return getCloseBoundaryTimeMs(tail.closeTime);
+  return nextStudyClose(tf, through, basis, { start: closed[0].openTime, count: closed.length });
+}
+
 // A new series starts at the same UTC checkpoint regardless of cache depth.
 function initialReference(open: number, tf: LiveTimeframe) {
   // Use one H4 cycle across the quarter, retaining the preceding quarter

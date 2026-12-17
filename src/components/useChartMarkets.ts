@@ -3,6 +3,7 @@ import {
   discoverHyperliquidAssets,
   postHyperliquidInfo,
   probeTimeframeCapabilities,
+  refreshMarketMids,
   type AssetDiscoveryResult,
 } from '../utils/hyperliquidClient';
 import type { LiveTimeframe, TimeframeCapability } from '../types/liveMarking';
@@ -55,30 +56,33 @@ export function useChartMarkets(coins: string[]) {
     }
     return () => controller.abort();
   }, [coinKey, hasDiscovery, refresh]);
+  const dexNames = discovery?.builderDexNames;
+  const watchlist = discovery?.watchlist;
   useEffect(() => {
-    const controller = new AbortController();
-    const timer = window.setInterval(async () => {
-      try {
-        const raw = (await postHyperliquidInfo({ type: 'allMids' }, controller.signal)) as Record<
-          string,
-          unknown
-        >;
-        const mids = Object.fromEntries(
-          Object.entries(raw)
-            .map(([k, v]) => [k, Number(v)])
-            .filter(([, v]) => Number.isFinite(v)),
-        );
-        if (!controller.signal.aborted)
-          setDiscovery((old) => (old ? { ...old, allMids: { ...old.allMids, ...mids } } : null));
-      } catch {
-        /* Retry on the next price update. */
-      }
-    }, 20000);
+    if (!dexNames || !watchlist) return;
+    const selected: string[] = JSON.parse(coinKey);
+    const visible = [...selected, ...watchlist.map(slot => slot.asset?.coin ?? '')];
+    let pending: AbortController | undefined;
+    const poll = async () => {
+      pending?.abort();
+      const controller = new AbortController();
+      pending = controller;
+      // Settle even a hanging market before the next refresh. Keep successful
+      // quotes from the same poll but never restore an old market or selection.
+      const timeout = window.setTimeout(() => controller.abort(), 12000);
+      const allMids = await refreshMarketMids(visible, dexNames, postHyperliquidInfo, controller.signal);
+      window.clearTimeout(timeout);
+      if (pending === controller)
+        setDiscovery(old => old?.builderDexNames === dexNames ? { ...old, allMids } : old);
+    };
+    void poll();
+    const timer = window.setInterval(poll, 20000);
     return () => {
       clearInterval(timer);
-      controller.abort();
+      pending?.abort();
+      pending = undefined;
     };
-  }, []);
+  }, [coinKey, dexNames, watchlist]);
   return {
     assets: discovery?.assets ?? [],
     watchlist: discovery?.watchlist ?? [],

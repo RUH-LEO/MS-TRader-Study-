@@ -6,6 +6,7 @@ import type {
   LiveTimeframe,
   StructureBoxZone,
   StructureDirection,
+  StructurePointMark,
   StudyApprovalStatus,
   StudySignalLifecycleState,
   StudyStopEvidence,
@@ -14,7 +15,7 @@ import type {
   TimeframeCapability,
   TimeframeStructureResult,
 } from '../types/liveMarking';
-import { areContiguousStudyEvidenceBars } from './timeframeAggregator';
+import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs } from './timeframeAggregator';
 import { model6Evidence } from './model6Evidence';
 
 function toEv(role: string, c: LiveCandle): CandleEvidence {
@@ -62,6 +63,14 @@ export function sliceCandlesForReplay(
   return out;
 }
 
+/** A developing wick can have later retracement evidence, in any array order. */
+export function pointKnownAt(point: StructurePointMark, lastClosedTime?: number | null): number {
+  if (point.confirmTime != null) return point.confirmTime;
+  const latest = point.evidence?.reduce((at, bar) => bar.isClosed && bar.closeTime != null
+    ? Math.max(at, getCloseBoundaryTimeMs(bar.closeTime)) : at, -Infinity);
+  return latest > point.extremeTime ? latest : lastClosedTime ?? Infinity;
+}
+
 /**
  * Collects source-tagged overlays from enabled cross-TF structures onto the receiving chart
  * without modifying the receiving chart's own Parent/Local structure.
@@ -92,6 +101,7 @@ export function buildCrossTfOverlays(
         chartLayer: box.kind === 'QML' ? 'qml' : 'breaker',
         label: `[${srcTf}] ${box.kind} ${box.sourcePointLabel}`,
         time: box.sourceCandleTime,
+        knownAt: box.revealTime,
         endTime: box.endTime,
         top: box.top,
         bottom: box.bottom,
@@ -129,7 +139,8 @@ export function buildCrossTfOverlays(
                 ? 'sweep'
                 : 'bos',
         label: `[${srcTf}] ${evt.label}`,
-        time: evt.time,
+        time: evt.candleOpenTime ?? evt.time,
+        knownAt: evt.confirmationTime ?? evt.time,
         price: evt.price,
         direction: evt.direction,
         status: 'confirmed',
@@ -151,6 +162,7 @@ export function buildCrossTfOverlays(
         chartLayer: pt.scope,
         label: `[${srcTf}] ${pt.scope === 'parent' ? 'P' : ''}${pt.label}`,
         time: pt.extremeTime,
+        knownAt: pointKnownAt(pt, res.lastClosedTime),
         price: pt.price,
         direction: pt.direction,
         status: pt.status,
@@ -195,14 +207,15 @@ export function evaluateModel6Context(
         ? { tf: '1h' as LiveTimeframe, res: h1 }
         : { tf: h4 || !h1 ? '4h' : '1h', res: h4 ?? h1 } as const;
 
-  const activeQml = driver.res?.boxes
-    .filter((b) => b.scope === 'parent' && b.kind === 'QML' && b.status !== 'historical')
-    .slice(-1)[0];
-  const activeBrk = driver.res?.boxes
-    .filter((b) => b.scope === 'parent' && b.kind === 'BRK' && b.status !== 'historical')
-    .slice(-1)[0];
-
   const dir = driver.res?.parentDirection ?? 'neutral';
+  const asOf = cutoff ?? driver.res?.lastClosedTime ?? Infinity;
+  const regime = parentRegimeStart(driver.res, asOf) ?? -Infinity;
+  const areas = driver.res?.boxes.filter(b => b.sourceTf === driver.tf && b.scope === 'parent' &&
+    b.direction === dir && b.revealTime >= regime && b.revealTime <= asOf &&
+    b.status !== 'historical' && (b.invalidatedAt == null || b.invalidatedAt > asOf))
+    .sort((a,b) => b.revealTime - a.revealTime);
+  const activeQml = areas?.find(b => b.kind === 'QML');
+  const activeBrk = areas?.find(b => b.kind === 'BRK');
   const h4CancelRuleLabel = 'Under L10 one H4 close beyond the area cancels its pending setup only before a qualifying M5 CHoCH. H4 MSS requires two consecutive closes beyond protected H4 P2.';
 
   return {
@@ -323,7 +336,7 @@ export function requiresStopReview(signal: Pick<StudyTradeSignal, 'stopEvidence'
 /** A provisional card can supply grey levels only when its required anchors are present. */
 export function eligibleStudyPlanLines(signal: StudyTradeSignal): PlanLine[] {
   if (
-    hasNoStudyEntry(signal) || signal.planStatus === 'invalid' ||
+    signal.lifecycleState === 'waiting-next-open' || hasNoStudyEntry(signal) || signal.planStatus === 'invalid' ||
     !Number.isFinite(signal.entryPrice) ||
     assessStudyPlan(signal.direction, signal.entryPrice, signal.stopLoss, signal.tp1).status === 'invalid'
   ) {
@@ -344,6 +357,10 @@ export interface SignalLifecycleEvaluation {
   resolvedCandleTime?: number;
   ambiguousOrderReason?: string;
   expectedNextOpenTime?: number;
+}
+
+function hasUsableOpen(c: LiveCandle) {
+  return !c.hasGap && !c.hasConflict && !(c.isClosed && c.isPartial) && Number.isFinite(c.open) && c.open > 0;
 }
 
 /**
@@ -398,8 +415,7 @@ export function evaluateSignalLifecycle(
   // Only the open is observable before the entry candle closes. Duplicate rows
   // with different opens or a stale plan price cannot establish an entry.
   const observedOpens = isNextOpen && signal.time <= cutoff
-    ? new Set(candles.filter(c => c.openTime === signal.time && !c.hasGap && !c.hasConflict &&
-        !(c.isClosed && c.isPartial) && Number.isFinite(c.open) && c.open > 0).map(c => c.open))
+    ? new Set(candles.filter(c => c.openTime === signal.time && hasUsableOpen(c)).map(c => c.open))
     : new Set<number>();
   const entryBarOpened = observedOpens.size === 1;
   if (observedOpens.size > 1 || (entryBarOpened && Number.isFinite(signal.entryPrice) && !observedOpens.has(signal.entryPrice))) {
@@ -631,6 +647,34 @@ export function isSignalCurrentLifecycleState(state: StudySignalLifecycleState |
   return state === 'active' || state === 'waiting-next-open';
 }
 
+function pendingPlanReason(entry: number, stop: number, target: number, targetLabel: string, review?: string) {
+  const pending = [];
+  if (review) pending.push('Stop needs review', review);
+  if (!Number.isFinite(entry)) pending.push('Waiting Next Open · no fill price yet');
+  if (!Number.isFinite(stop)) pending.push('SL pending · qualifying PD array required');
+  if (!Number.isFinite(target)) pending.push(targetLabel);
+  return pending.join(' · ');
+}
+
+/** Rewind an existing record to its trigger without copying facts learned from the next open. */
+export function waitingStudySnapshot(signal: StudyTradeSignal): StudyTradeSignal {
+  let entryZone = signal.entryZone;
+  if (signal.model === 'M7' || signal.model === 'M8') {
+    const recovery = signal.evidence?.find(e => e.openTime === signal.triggerCandleTime && e.isClosed);
+    const ref = recovery?.close ?? signal.stopLoss;
+    entryZone = [Math.min(signal.stopLoss, ref), Math.max(signal.stopLoss, ref)];
+  }
+  return {
+    ...signal, entryPrice: NaN, entryZone, riskReward: null, lifecycleState: 'waiting-next-open',
+    lifecycleReason: undefined, resolvedAt: undefined, resolvedCandleTime: undefined,
+    ambiguousOrderReason: undefined, expectedNextOpenTime: undefined,
+    stopEvidence: signal.stopEvidence && { ...signal.stopEvidence, distance: null },
+    planStatus: 'watch',
+    planReason: pendingPlanReason(NaN, signal.stopLoss, signal.tp1, signal.tp1Label, signal.stopEvidence?.reviewReason),
+    notes: signal.notes?.replace(' · next candle open', ' · waiting next open (no fill yet)'),
+  };
+}
+
 /** Current watch candidate at the chart cutoff. Reached, stopped, spent, blocked, or ambiguous plans stay in history only. */
 export function selectFreshStudyPlan(
   signals: readonly StudyTradeSignal[],
@@ -639,7 +683,11 @@ export function selectFreshStudyPlan(
   regimeStart?: number,
   activeDirection?: StructureDirection | 'neutral',
 ): StudyTradeSignal | undefined {
-  const sorted = [...signals].sort((a, b) =>
+  // Rank simultaneous candidates using the same evidence that will be displayed.
+  if (!signals.length) return;
+  const observed = new Set(candles.filter(c => c.openTime <= cutoff && hasUsableOpen(c)).map(c => c.openTime));
+  const sorted = signals.map(signal => signal.entryTiming === 'next-open' && !observed.has(signal.time)
+    ? waitingStudySnapshot(signal) : signal).sort((a, b) =>
     b.time - a.time ||
     Number(b.lifecycleState === 'waiting-next-open') - Number(a.lifecycleState === 'waiting-next-open') ||
     Number(Number.isFinite(b.tp1)) - Number(Number.isFinite(a.tp1)) ||
@@ -789,6 +837,11 @@ function isZoneAvailable(box: StructureBoxZone, i: number) {
   return box.revealIdx < i && (box.endIdx == null || i < box.endIdx);
 }
 
+function isZoneAvailableAtOpen(box: StructureBoxZone, i: number, bar: LiveCandle) {
+  return box.revealIdx < i && (box.endIdx == null || box.endIdx > i ||
+    (box.endIdx === i && box.invalidatedAt === bar.closeTime + 1));
+}
+
 // buildAutoFibs marks extensions historical at the end of the series. Recreate
 // their eligibility at the signal close so later events cannot rewrite TP2.
 function targetExtensionAt(structure: TimeframeStructureResult, trigger: number, asOf: number) {
@@ -930,21 +983,19 @@ export function evaluateSbtStudySignals(params: {
         } : undefined;
     let reason = geometry.reason;
     if (geometry.status !== 'invalid') {
-      const pending = [];
-      if (!Number.isFinite(resolvedEntry)) pending.push('Waiting Next Open · no fill price yet');
-      if (!Number.isFinite(stopAnchor)) pending.push('SL pending · qualifying PD array required');
-      if (!Number.isFinite(target)) pending.push(targetLabel);
-      if (pending.length) reason = pending.join(' · ');
-      else if (!stopEvidence?.reviewReason && geometry.ratio !== null && distance != null && Math.abs(target - resolvedEntry) < 2 * distance) reason = 'Below lecture minimum 1:2 · provisional study only';
-      if (stopEvidence?.reviewReason) reason = 'Stop needs review · ' + stopEvidence.reviewReason +
-        (pending.length ? ' · ' + pending.join(' · ') : '');
+      const pending = pendingPlanReason(resolvedEntry, stop, target, targetLabel, stopEvidence?.reviewReason);
+      if (pending) reason = pending;
+      else if (geometry.ratio !== null && distance != null && Math.abs(target - resolvedEntry) < 2 * distance) reason = 'Below lecture minimum 1:2 · provisional study only';
     }
-    const fib = Number.isFinite(target) && geometry.status !== 'invalid'
-      ? targetExtensionAt(primary, trigger, confirmationTime) : undefined;
+    // Keep trigger-time anchors even if a later open invalidates the plan.
+    // validatedStudyTp2 withholds invalid geometry from the display.
+    const fib = Number.isFinite(target) && (nextOpen || geometry.status !== 'invalid')
+      ? targetExtensionAt(primary, nextOpen ? trigger : trigger - 1, knownAt) : undefined;
     const laterTarget = fib && fib.direction === contextDirection
       ? fib.levels.flatMap(level => {
           if (!isOrderedStudyTp2(direction, target, level.price)) return [];
-          const zone = primary.boxes.find(box => (box.kind === 'QML' || box.kind === 'BRK') && isZoneAvailable(box, trigger) &&
+          const zone = primary.boxes.find(box => (box.kind === 'QML' || box.kind === 'BRK') &&
+            (nextOpen ? isZoneAvailable(box, trigger) : isZoneAvailableAtOpen(box, trigger, triggerBar)) &&
             level.price >= box.bottom && level.price <= box.top);
           return zone ? [{fib, level, zone}] : [];
         }).sort((a, b) => Math.abs(a.level.price - target) - Math.abs(b.level.price - target))[0]
@@ -1060,8 +1111,7 @@ export function evaluateSbtStudySignals(params: {
       if (!isContiguousNextBar(candles[i-1], c) || !c.isClosed) break;
       // A closing invalidation is learned *after* a possible first touch.
       // Keep that candle for touch models only, with the original stop owner.
-      const atOpen = (b: StructureBoxZone) => b.revealIdx < i && (b.endIdx == null ||
-        b.endIdx > i || (b.endIdx === i && b.invalidatedAt === c.closeTime + 1));
+      const atOpen = (b: StructureBoxZone) => isZoneAvailableAtOpen(b, i, c);
       if (!atOpen(box)) break;
       if (!touches(c, box)) {
         // A prior wick may have entered a projecting part of a gap without
@@ -1200,7 +1250,8 @@ export function evaluateSbtStudySignals(params: {
       const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
       if (!c.isClosed || !isContiguousNextBar(prev, c)) break;
       if (!firstVisit && touches(c, zone)) firstVisit = c;
-      const priorBeyond = beyondCloses === 1;
+      // The first bar must actually sweep the level, even for a two-bar reclaim.
+      const priorBeyond = beyondCloses === 1 && !beyond(prev.open);
       const wick = beyondCloses === 0 && !beyond(c.open) && beyond(isLong ? c.low : c.high);
       beyondCloses = beyond(c.close) ? beyondCloses + 1 : 0;
       // M7 expires on two closes. M8 can still form a *new* sweep, but

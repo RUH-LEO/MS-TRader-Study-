@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -24,7 +24,6 @@ import { FolderImportModal, type ImportTargetMode } from './components/FolderImp
 import { GlossarySearchView } from './components/GlossarySearchView';
 import { HomeOverview } from './components/HomeOverview';
 import { LectureRail } from './components/LectureRail';
-import { ChartWorkspace } from './components/ChartWorkspace';
 import { MarketSessionsView } from './components/MarketSessionsView';
 import { MarkingCheckPanel } from './components/MarkingCheckPanel';
 import { MediaStage } from './components/MediaStage';
@@ -109,6 +108,15 @@ import {
   verifyLectureMediaAfterReload,
   verifyReferenceCollectionsAfterReload,
 } from './utils/studyLogic';
+
+// Keep the chart engine and its controls out of the initial course download.
+const ChartWorkspace = lazy(() => import('./components/ChartWorkspace')
+  .then(module => ({ default: module.ChartWorkspace }))
+  .catch(() => ({ default: () => (
+    <div role="alert" className="p-4">
+      Could not load Live Marking. Check your connection and <button className="underline" onClick={() => window.location.reload()}>reload the desk</button>.
+    </div>
+  ) })));
 
 const STORAGE_KEY = 'ms-trader-study-desk-v1';
 const THEME_STORAGE_KEY = 'ms-study.theme.v1';
@@ -2219,29 +2227,31 @@ export default function App() {
         )}
 
         {currentView === 'live-marking' && (
-          <ChartWorkspace
-            studyState={state}
-            onJumpToRule={(ruleId) => {
-              const targetRule = state.rules.find((r) => r.id === ruleId);
-              if (!targetRule) return;
-              const targetLec = state.lectures.find(
-                (l) => l.lectureNumber === targetRule.lectureNumber,
-              );
-              const firstCard = targetRule.relatedTopicCardId
-                ? targetLec?.topicCards.find((c) => c.id === targetRule.relatedTopicCardId)
-                : targetLec?.topicCards[0];
-              setState((prev) => ({
-                ...prev,
-                progress: {
-                  ...prev.progress,
-                  lastView: 'deep-study',
-                  lastLectureNumber: targetRule.lectureNumber,
-                  lastRuleId: targetRule.id,
-                  ...(firstCard ? { lastCardId: firstCard.id } : {}),
-                },
-              }));
-            }}
-          />
+          <Suspense fallback={<div role="status" className="p-4">Loading Live Marking…</div>}>
+            <ChartWorkspace
+              studyState={state}
+              onJumpToRule={(ruleId) => {
+                const targetRule = state.rules.find((r) => r.id === ruleId);
+                if (!targetRule) return;
+                const targetLec = state.lectures.find(
+                  (l) => l.lectureNumber === targetRule.lectureNumber,
+                );
+                const firstCard = targetRule.relatedTopicCardId
+                  ? targetLec?.topicCards.find((c) => c.id === targetRule.relatedTopicCardId)
+                  : targetLec?.topicCards[0];
+                setState((prev) => ({
+                  ...prev,
+                  progress: {
+                    ...prev.progress,
+                    lastView: 'deep-study',
+                    lastLectureNumber: targetRule.lectureNumber,
+                    lastRuleId: targetRule.id,
+                    ...(firstCard ? { lastCardId: firstCard.id } : {}),
+                  },
+                }));
+              }}
+            />
+          </Suspense>
         )}
 
         {currentView === 'market-sessions' && (

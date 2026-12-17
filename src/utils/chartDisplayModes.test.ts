@@ -529,6 +529,9 @@ test('resolveEffectiveOverlayStates resolves off, hidden by Layers, waiting for 
   assert.equal(waiting1m.autoFib.label, 'waiting for anchors');
   assert.equal(waiting1m.entrySlTp.status, 'no-trigger');
   assert.equal(waiting1m.entrySlTp.label, 'no current trigger');
+  const late = effective({appearance: baseAppearance, missingClose: 'Waiting for the 1h close'});
+  assert.equal(late.entrySlTp.status, 'waiting-for-close');
+  assert.equal(late.entrySlTp.detail, 'Waiting for the 1h close');
   const anchored = effective({appearance:baseAppearance, freshPlan:null});
   assert.equal(anchored.autoFib.status, 'enabled');
   assert.equal(anchored.entrySlTp.status, 'no-trigger');

@@ -155,12 +155,7 @@ export function parseDiscoveredAssets(input: {
   const seenCoin = new Set<string>();
   const mids = input.allMids ?? {};
 
-  const lookupMid = (coin: string): number | undefined => {
-    const raw = mids[coin];
-    if (raw === undefined) return undefined;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : undefined;
-  };
+  const lookupMid = (coin: string) => validMid(mids[coin]);
 
   // 1. Main Hyperliquid perpetuals
   for (const item of input.mainMeta?.universe ?? []) {
@@ -309,6 +304,42 @@ export function resolveDefaultWatchlist(
   ];
 }
 
+function validMid(raw: unknown) {
+  if (typeof raw !== 'number' && typeof raw !== 'string') return undefined;
+  const price = Number(raw);
+  return Number.isFinite(price) && price > 0 ? price : undefined;
+}
+
+function parseMids(raw: unknown, dex?: string): Record<string, number> {
+  const mids: Record<string, number> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return mids;
+  for (const [key, value] of Object.entries(raw)) {
+    const price = validMid(value);
+    if (!key || price == null) continue;
+    if (key.includes(':') && (!dex || !key.startsWith(dex + ':'))) continue;
+    const coin = dex && !key.includes(':') ? dex + ':' + key : key;
+    mids[coin] = price;
+  }
+  return mids;
+}
+
+// A fresh snapshot replaces old quotes, including when one market stops reporting.
+export async function refreshMarketMids(
+  coins: string[], builderDexNames: string[], fetchInfo: InfoFetchFn = postHyperliquidInfo,
+  signal?: AbortSignal,
+): Promise<Record<string, number>> {
+  const active = builderDexNames.filter(dex => coins.some(coin => coin.startsWith(dex + ':')));
+  const snapshots = await Promise.all([undefined, ...new Set(active)].map(async dex => {
+    try {
+      const raw = await fetchInfo(dex ? { type: 'allMids', dex } : { type: 'allMids' }, signal);
+      return parseMids(raw, dex);
+    } catch {
+      return {};
+    }
+  }));
+  return Object.assign({}, ...snapshots);
+}
+
 export interface AssetDiscoveryResult {
   assets: DiscoveredAsset[];
   watchlist: WatchlistSlot[];
@@ -345,9 +376,7 @@ export async function discoverHyperliquidAssets(
 
   // Query each discovered builder-deployed perp dex in parallel
   const builderDexMetas: Array<{ dexName: string; meta: HyperliquidMetaResponse }> = [];
-  const mergedMidsRaw: Record<string, string | number> = {
-    ...((mainMidsRaw as Record<string, string | number>) ?? {}),
-  };
+  const allMids = parseMids(mainMidsRaw);
 
   if (dexNames.length > 0) {
     const dexResults = await Promise.all(
@@ -367,7 +396,7 @@ export async function discoverHyperliquidAssets(
         });
       }
       if (item.midsRes && typeof item.midsRes === 'object') {
-        Object.assign(mergedMidsRaw, item.midsRes as Record<string, string | number>);
+        Object.assign(allMids, parseMids(item.midsRes, item.dexName));
       }
     }
   }
@@ -376,16 +405,8 @@ export async function discoverHyperliquidAssets(
     mainMeta: mainMetaRaw as HyperliquidMetaResponse,
     spotMeta: spotMetaRaw as HyperliquidSpotMetaResponse,
     builderDexMetas,
-    allMids: mergedMidsRaw,
+    allMids,
   });
-
-  const allMids: Record<string, number> = {};
-  for (const [k, v] of Object.entries(mergedMidsRaw)) {
-    const n = Number(v);
-    if (Number.isFinite(n)) {
-      allMids[k] = n;
-    }
-  }
 
   return {
     assets,
@@ -427,7 +448,7 @@ export async function probeTimeframeCapabilities(
           },
           signal,
         );
-        if (Array.isArray(res) && res.length > 0) {
+        if (Array.isArray(res) && res.some(row => parseSeriesRow(row, coin, tf, nowMs))) {
           nativeSupported.add(tf);
         }
       } catch {

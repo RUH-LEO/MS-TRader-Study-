@@ -3,7 +3,7 @@ import type { LiveCandle, LiveTimeframe, SeriesContinuityReport, StructurePointM
 import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs, getUtcBucketBounds, isCompleteStudyEvidenceBar, TIMEFRAME_APPROX_MS } from './timeframeAggregator';
 import { nextStudyClose, referenceStart } from './studyHistory';
 import { linkedHistoryIssue } from './linkedHistory';
-import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, requiresStopReview, validatedStudyTp2 } from './signalsAndOverlays';
+import { assessStudyPlan, evaluateSignalLifecycle, hasNoStudyEntry, isSignalCurrentLifecycleState, requiresStopReview, validatedStudyTp2, waitingStudySnapshot } from './signalsAndOverlays';
 
 const price = (value: number) => Number.isFinite(value) && value > 0 ? value : null;
 
@@ -28,11 +28,15 @@ export function manualStudyCandidates(
     const waiting = signal.entryTiming === 'next-open' && signal.triggerConfirmedAt != null && knownAt - 1 <= cutoff;
     return signal.timeframe === timeframe && (knownAt <= cutoff || waiting) && (signal.time <= cutoff || waiting);
   }).map(signal => {
-    const lifecycle = signal.lifecycleState && !isSignalCurrentLifecycleState(signal.lifecycleState) &&
+    // The trigger close and scheduled open share a boundary. A rejection at
+    // that instant requires the next bar to be present in this replay.
+    const needsOpen = signal.entryTiming === 'next-open' && signal.resolvedAt === signal.time;
+    const lifecycle = !needsOpen && signal.lifecycleState && !isSignalCurrentLifecycleState(signal.lifecycleState) &&
       signal.resolvedAt != null && signal.resolvedAt <= cutoff
       ? {state:signal.lifecycleState,reason:signal.lifecycleReason,resolvedAt:signal.resolvedAt,
           resolvedCandleTime:signal.resolvedCandleTime,expectedNextOpenTime:signal.expectedNextOpenTime,ambiguousOrderReason:signal.ambiguousOrderReason}
       : evaluateSignalLifecycle(signal,candles,cutoff);
+    if (lifecycle.state === 'waiting-next-open') signal = waitingStudySnapshot(signal);
     const isCurrent = isSignalCurrentLifecycleState(lifecycle.state);
     const rejectedBeforeEntry = hasNoStudyEntry({ time:signal.time, lifecycleState:lifecycle.state,
       expectedNextOpenTime:lifecycle.expectedNextOpenTime });
