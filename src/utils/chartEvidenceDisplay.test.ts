@@ -141,7 +141,17 @@ test('A3 H1 preference is effective only below H1 and survives returning to 15m'
 test('A5 labels quote sources separately and suppresses both live prices in replay', () => {
   const close = { close: 43949, isClosed: true } as LiveCandle;
   const live = display.chartPrices(false, 43933.5, 43982, close);
-  assert.deepEqual(live, { Mid: 43933.5, 'Chart feed': 43982, 'Last closed': 43949 });
-  assert.equal(display.chartPrices(false, 42000, 43000, close)['Last closed'], 43949);
-  assert.deepEqual(display.chartPrices(true, 43933.5, 43982, close), { Mid: undefined, 'Chart feed': undefined, 'Last closed': 43949 });
+  assert.deepEqual(live, { reference: 43933.5, feed: 43982, lastClosed: 43949 });
+  assert.equal(display.chartPrices(false, 42000, 43000, close).lastClosed, 43949);
+  assert.deepEqual(display.chartPrices(true, 43933.5, 43982, close), { reference: undefined, feed: undefined, lastClosed: 43949 });
+});
+
+test('a panned price axis uses its visible close, not the latest feed candle', () => {
+  const close = { close: 43949, isClosed: true } as LiveCandle;
+  assert.deepEqual(display.chartAxisPrice(false, true, close, 45000), {price:45000,label:'Feed candle'});
+  assert.deepEqual(display.chartAxisPrice(false, false, close, 45000), {price:43949,label:'View close'});
+  assert.deepEqual(display.chartAxisPrice(true, true, close, 45000), {price:43949,label:'Replay close'});
+  assert.deepEqual(display.chartAxisPrice(true, false, close, 45000), {price:43949,label:'View close'});
+  assert.deepEqual(display.chartAxisPrice(true,true,{...close,isClosed:false},45000),{price:43949,label:'Replay preview'});
+  assert.equal(display.chartAxisPrice(false,true,undefined,45000),undefined);
 });

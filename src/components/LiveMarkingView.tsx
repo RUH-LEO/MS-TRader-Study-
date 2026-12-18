@@ -72,6 +72,8 @@ import {
   DISPLAY_MODE_CONFIGS,
   canFollowH1,
   chartPrices,
+  MARKET_REFERENCE_LABEL,
+  MARKET_REFERENCE_DESCRIPTION,
   displayStructureText,
   importedStructureLabels,
   applyDisplayModeToAppearance,
@@ -1529,8 +1531,8 @@ export function LiveMarkingPanel({
     return list.slice(0, 80);
   }, [assetSearch, assets]);
 
-  const liveMid = allMids[selectedCoin];
-  const activeMidPrice = replayActive ? lastEffectiveCandle?.close : liveMid ?? lastEffectiveCandle?.close;
+  const liveReference = allMids[selectedCoin];
+  const activeReferencePrice = replayActive ? lastEffectiveCandle?.close : liveReference ?? lastEffectiveCandle?.close;
 
   const approvedCodebookCount = studyState.rules.filter(
     (r) => r.approvedForCodebook,
@@ -1538,7 +1540,7 @@ export function LiveMarkingPanel({
 
   const liveStreamHealthy = wsStatus === 'live';
   const latestCandle = rawPrimaryCandles[rawPrimaryCandles.length - 1];
-  const prices = chartPrices(replayActive, liveMid, latestCandle?.close, zoneCandle);
+  const prices = chartPrices(replayActive, liveReference, latestCandle?.close, zoneCandle);
 
   const toggleCrossTfSource = (tf: LiveTimeframe) => {
     setOverlays((prev) => {
@@ -1635,9 +1637,9 @@ export function LiveMarkingPanel({
         {effectiveCompact!=='chart' && <strong>Chart {panel.index+1} · {selectedCoin} {selectedTimeframe}</strong>}
         {effectiveCompact!=='full' && <span className="quote-readout" data-testid="ms-compact-evidence-clock">
           {effectiveCompact === 'chart' && <>{selectedCoin} {selectedTimeframe} · </>}
-          {prices.Mid != null && <>Mid {prices.Mid.toLocaleString()} · </>}
-          {prices['Chart feed'] != null && <>Chart feed {prices['Chart feed'].toLocaleString()} · </>}
-          {replayActive ? 'Replay · ' : ''}Last closed {prices['Last closed']?.toLocaleString() ?? '—'} · {utcCutoff(zoneCandle && getCloseBoundaryTimeMs(zoneCandle.closeTime))}
+          {prices.reference != null && <span title={MARKET_REFERENCE_DESCRIPTION}>{MARKET_REFERENCE_LABEL} {prices.reference.toLocaleString()} · </span>}
+          {prices.feed != null && <>Feed candle {prices.feed.toLocaleString()} · </>}
+          {replayActive ? 'Replay close' : 'Last closed'} {prices.lastClosed?.toLocaleString() ?? '—'} · {utcCutoff(zoneCandle && getCloseBoundaryTimeMs(zoneCandle.closeTime))}
         </span>}
         {effectiveCompact!=='chart' && <>
           <button onClick={()=>setMaximized(!maximized)} aria-pressed={maximized} title="Maximize chart (M)">{maximized?'Normal':'Maximize'}</button>
@@ -2078,7 +2080,7 @@ export function LiveMarkingPanel({
                             isActive ? 'text-teal' : 'text-ink-muted'
                           }`}
                         >
-                          Mid {slotPrice.toLocaleString('en-US', {
+                          <span title={MARKET_REFERENCE_DESCRIPTION}>{MARKET_REFERENCE_LABEL}</span> {slotPrice.toLocaleString('en-US', {
                             maximumFractionDigits: slotPrice >= 100 ? 2 : 3,
                           })}
                         </span>
@@ -2153,7 +2155,7 @@ export function LiveMarkingPanel({
                             </div>
                             <span className="shrink-0 font-mono text-[11px] text-ink-muted tabular-nums">
                               {mid !== undefined
-                                ? 'Mid ' + mid.toLocaleString('en-US', {
+                                ? MARKET_REFERENCE_LABEL + ' ' + mid.toLocaleString('en-US', {
                                     maximumFractionDigits: mid >= 100 ? 2 : 4,
                                   })
                                 : '—'}
@@ -2193,8 +2195,8 @@ export function LiveMarkingPanel({
                 }`}
                 aria-hidden="true"
               />
-              <span className="font-semibold text-ink">
-                WS:{' '}
+              <span className="font-semibold text-ink" title="Candle stream connection, separate from the market reference price.">
+                Chart stream:{' '}
                 {wsStatus === 'live'
                   ? 'Streaming'
                   : wsStatus === 'reconnecting'
@@ -2205,14 +2207,14 @@ export function LiveMarkingPanel({
                         ? 'Offline'
                         : 'Idle'}
               </span>
-              {activeMidPrice !== undefined && (
+              {activeReferencePrice !== undefined && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-ink">
-                    {replayActive ? 'Replay close' : liveMid == null ? 'Last closed' : 'Mid'}{' '}
+                  <span className="text-ink" title={!replayActive && liveReference != null ? MARKET_REFERENCE_DESCRIPTION : undefined}>
+                    {replayActive ? 'Replay close' : liveReference == null ? 'Last closed' : MARKET_REFERENCE_LABEL}{' '}
                     <strong>
-                      {activeMidPrice.toLocaleString('en-US', {
-                        maximumFractionDigits: activeMidPrice >= 100 ? 2 : 4,
+                      {activeReferencePrice.toLocaleString('en-US', {
+                        maximumFractionDigits: activeReferencePrice >= 100 ? 2 : 4,
                       })}
                     </strong>
                   </span>
@@ -2731,8 +2733,8 @@ export function LiveMarkingPanel({
       {/* Main Interactive Candlestick & Structure Chart */}
       <LiveCandlestickChart
         showReturnSummary={teachingReturns.length > 0}
-        mid={prices.Mid}
-        quote={prices['Chart feed']}
+        mid={prices.reference}
+        quote={prices.feed}
         nextOpenTime={hasContiguousOpenBar ? previewOrFormingBar?.openTime : undefined}
         modeLabel={DISPLAY_MODE_CONFIGS.find(c => c.id === displayMode)?.label}
         coinLabel={activeAsset?.displaySymbol ?? selectedCoin}

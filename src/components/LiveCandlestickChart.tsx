@@ -6,6 +6,7 @@ import {
   resolveEffectiveOverlayStates, selectNativeAutoFib, resolveSelectedMarkAtCutoff, zoneHistory,
   classifyMarkForInspector, displayStructureText,
   visibleContextAreas, visibleImportedMarks, type OverlayViewport,
+  chartAxisPrice, MARKET_REFERENCE_LABEL, MARKET_REFERENCE_DESCRIPTION,
 } from '../utils/chartDisplayModes';
 import { getCloseBoundaryTimeMs } from '../utils/timeframeAggregator';
 import { planScenario } from '../utils/studyScenario';
@@ -338,7 +339,10 @@ export function LiveCandlestickChart({
     () => (manualRange ? { ...manualRange, maxVol: autoRange.maxVol } : autoRange),
     [autoRange, manualRange],
   );
-  const axisDigits = Math.max(...[priceRange.min, priceRange.max, quote ?? 0].map(p => formatPriceSmart(p).length));
+  const atLatest = endIdx === total;
+  const axisReading = useMemo(() => chartAxisPrice(replayActive, atLatest, visibleCandles.at(-1), quote),
+    [replayActive, atLatest, visibleCandles, quote]);
+  const axisDigits = Math.max(...[priceRange.min, priceRange.max, axisReading?.price ?? 0].map(p => formatPriceSmart(p).length));
   const rightAxisWidth = Math.min(size.width * 0.33, Math.max(72,
     Math.ceil(axisDigits * FONT_PX_BY_SCALE[settings.labelScale] * 0.65 + 14)));
   const bottomAxisHeight = 28;
@@ -359,7 +363,6 @@ export function LiveCandlestickChart({
   }, [candles, currentPlan, resolvedCutoff, signals, structure]);
   const firstViewOpen = visibleCandles[0]?.openTime;
   const lastViewClose = visibleCandles.at(-1)?.closeTime;
-  const atLatest = endIdx === total;
   useEffect(() => {
     onOverlayViewportChange?.(firstViewOpen == null || lastViewClose == null
       ? null
@@ -466,7 +469,7 @@ export function LiveCandlestickChart({
     // Grid & right scale
     ctx.font = `500 ${fontPx}px "JetBrains Mono", ui-monospace, monospace`;
     ctx.lineWidth = 1;
-    const axisClose = !replayActive && Number.isFinite(quote) ? quote : visibleCandles.at(-1)?.close;
+    const axisClose = axisReading?.price;
     const axisTagY = axisClose == null ? -100 : priceToY(axisClose);
     const gridRows = 6;
     for (let i = 0; i <= gridRows; i += 1) {
@@ -679,9 +682,8 @@ export function LiveCandlestickChart({
 
     // Current latest close price dashed line & right-scale pill
     const latest = visibleCandles[visibleCandles.length - 1];
-    if (latest) {
-      const quotePrice = !replayActive && Number.isFinite(quote) ? quote! : latest.close;
-      const yLast = priceToY(quotePrice);
+    if (latest && axisReading) {
+      const yLast = priceToY(axisReading.price);
       const isBull = latest.close >= latest.open;
       const lineColor = isBull ? appearance.candleUp : appearance.candleDown;
 
@@ -694,11 +696,9 @@ export function LiveCandlestickChart({
       ctx.font = `600 ${fontPx}px "JetBrains Mono", monospace`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(formatPriceSmart(quotePrice), plotWidth + 6, tagY + 6, Math.max(1, rightAxisWidth - 10));
+      ctx.fillText(formatPriceSmart(axisReading.price), plotWidth + 6, tagY + 6, Math.max(1, rightAxisWidth - 10));
       ctx.font = '600 10px ui-monospace, monospace';
-      const source = !replayActive && Number.isFinite(quote) ? 'Chart feed'
-        : endIdx !== total ? 'View close' : latest.isClosed ? 'Last closed' : 'Forming';
-      ctx.fillText(source, plotWidth + 6, tagY - 7, Math.max(1, rightAxisWidth - 10));
+      ctx.fillText(axisReading.label, plotWidth + 6, tagY - 7, Math.max(1, rightAxisWidth - 10));
     }
 
     if (!hoverPos && crosshairTime != null && crosshairTime >= firstVisTime && crosshairTime <= lastVisTime) {
@@ -783,7 +783,7 @@ export function LiveCandlestickChart({
     size.width,
     structure,
     timeframe,
-    quote,
+    axisReading,
     nextOpenTime,
     resolvedCutoff,
     canonicalCurrentPlan,
@@ -1143,8 +1143,9 @@ export function LiveCandlestickChart({
             </>
           )}
           {!replayActive && Number.isFinite(mid) && (
-            <span className={isLightCanvas ? 'text-sky-800' : 'text-sky-300'} data-testid="ms-chart-mid-price">
-              Mid {formatPriceSmart(mid!)}
+            <span className={isLightCanvas ? 'text-sky-800' : 'text-sky-300'} data-testid="ms-chart-mid-price"
+              title={MARKET_REFERENCE_DESCRIPTION}>
+              {MARKET_REFERENCE_LABEL} {formatPriceSmart(mid!)}
             </span>
           )}
           {lastClosedReadout && (
@@ -1154,8 +1155,8 @@ export function LiveCandlestickChart({
           )}
           {!replayActive && Number.isFinite(quote) && (
             <span className={isLightCanvas ? 'text-teal-800' : 'text-teal-300'} data-testid="ms-chart-feed-price"
-              title="Price on the chart axis from the latest feed candle, separate from the market midpoint">
-              Chart feed {formatPriceSmart(quote!)}
+              title="Latest feed candle price, separate from the venue reference. A panned chart shows its visible candle on the axis.">
+              Feed candle {formatPriceSmart(quote!)}
             </span>
           )}
           {compact === 'full' && readoutCandle && (
@@ -1295,10 +1296,10 @@ export function LiveCandlestickChart({
               const header = [
                 [coinLabel, timeframe, replayActive ? 'Replay' : 'Chart', mode].join(' · '),
                 `${closedCount} closed · ${utc(lastClosedReadout && getCloseBoundaryTimeMs(lastClosedReadout.closeTime))}`,
-                ...(replayActive ? ['Pinned ' + utc(effectiveCutoff)] : [
-                  [mid == null ? '' : 'Mid ' + formatPriceSmart(mid), quote == null ? '' : 'Chart feed ' + formatPriceSmart(quote),
+                ...(replayActive ? ['Pinned ' + utc(effectiveCutoff)] : atLatest ? [
+                  [mid == null ? '' : MARKET_REFERENCE_LABEL + ' ' + formatPriceSmart(mid), quote == null ? '' : 'Feed candle ' + formatPriceSmart(quote),
                     lastClosedReadout == null ? '' : 'Last closed ' + formatPriceSmart(lastClosedReadout.close)].filter(Boolean).join(' · '),
-                ]),
+                ] : axisReading ? [axisReading.label + ' ' + formatPriceSmart(axisReading.price)] : []),
                 ...(projection ? ['Illustrative scenario · no order'] : []),
                 ...historyLines(structure),
                 ...(showReturnSummary && resolvedCutoff != null ? returnExport(structure,resolvedCutoff,lastClosedReadout?.close,overlays.showHistoricalBoxes) : []),

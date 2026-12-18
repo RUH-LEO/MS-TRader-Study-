@@ -673,12 +673,24 @@ export function canFollowH1(tf: LiveTimeframe) {
   return LIVE_TIMEFRAMES.indexOf(tf) < LIVE_TIMEFRAMES.indexOf('1h');
 }
 
-export function chartPrices(replay: boolean, mid?: number, feed?: number, lastClosed?: LiveCandle) {
+/** allMids is a venue reference, not a timestamped two-sided quote. */
+export const MARKET_REFERENCE_LABEL = 'Ref price';
+export const MARKET_REFERENCE_DESCRIPTION = 'Hyperliquid reference price: book midpoint or last trade if the book is empty. Not a bid/ask quote or fill.';
+
+export function chartPrices(replay: boolean, reference?: number, feed?: number, lastClosed?: LiveCandle) {
   return {
-    Mid: !replay && Number.isFinite(mid) ? mid : undefined,
-    'Chart feed': !replay && Number.isFinite(feed) ? feed : undefined,
-    'Last closed': lastClosed?.close,
+    reference: !replay && Number.isFinite(reference) ? reference : undefined,
+    feed: !replay && Number.isFinite(feed) ? feed : undefined,
+    lastClosed: lastClosed?.close,
   };
+}
+
+export function chartAxisPrice(replay: boolean, atLatest: boolean, visible: LiveCandle | undefined, feed?: number) {
+  if (!visible) return undefined;
+  if (!atLatest) return { price: visible.close, label: visible.isClosed ? 'View close' : 'View forming' };
+  if (replay) return { price: visible.close, label: visible.isClosed ? 'Replay close' : 'Replay preview' };
+  if (feed !== undefined && Number.isFinite(feed)) return { price: feed, label: 'Feed candle' };
+  return { price: visible.close, label: visible.isClosed ? 'Last closed' : 'Forming' };
 }
 
 export function zoneHistory(area: StructureBoxZone, cycleStart = -Infinity) {
