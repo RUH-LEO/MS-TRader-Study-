@@ -1285,6 +1285,15 @@ export function LiveMarkingPanel({
     ? manualCandidates.find(candidate => candidate.signal.id === manualChoice.id) : undefined;
   const manualReview = explicitReview ?? manualCandidates.find(c => c.signal.id === freshPlan?.id);
   const reviewingOtherPlan = manualReview != null && manualReview.signal.id !== freshPlan?.id;
+  const recentHistory = manualCandidates.find(candidate => !candidate.isCurrent);
+  const reviewLatestHistory = () => {
+    if (!recentHistory) return;
+    setSelectedMark(null);
+    setManualChoice({scope:viewportSeries,id:recentHistory.signal.id});
+  };
+  const lastConfirmedMss = primaryStructure?.events.filter(event =>
+    event.kind === 'MSS' && event.scope === 'parent' &&
+    (event.confirmationTime ?? event.time) <= effectiveCutoff).at(-1);
   const setupExplanation = useMemo(() => !manualReview && overlays.showSignals && !overlays.step2CheckMode &&
     !missingClose && !seriesError && !loadingSeries ? explainEmptySetup(primaryStructure, allCandidates, lastEffectiveCandle,
       effectiveCutoff, studySettings.boxInvalidation) : null,
@@ -1675,7 +1684,12 @@ export function LiveMarkingPanel({
           data-effective-state={effectiveOverlayStates.autoFib.status}
           title={effectiveOverlayStates.autoFib.detail}
           onClick={() => {
-            const turningOn = overlays.step2CheckMode || !overlays.showFibs;
+            if (effectiveOverlayStates.autoFib.status === 'hidden-by-layers' && appearance.fibKinds?.length === 0) {
+              setActiveDrawer('layers');
+              return;
+            }
+            const turningOn = overlays.step2CheckMode || !overlays.showFibs ||
+              effectiveOverlayStates.autoFib.status === 'hidden-by-layers';
             setOverlays((previous) => ({
               ...previous,
               step2CheckMode: false,
@@ -1746,6 +1760,7 @@ export function LiveMarkingPanel({
       {missingClose && !loadingSeries && (
         <div role="status" data-testid="ms-late-close" className="text-xs text-amber-400">
           {missingClose} · Current setup and projection paused. Last verified close {utcCutoff(viewLastClosedBoundary)}.
+          <button type="button" className="ml-2 underline" onClick={() => setReloadNonce(n => n + 1)}>Retry candle history</button>
         </div>
       )}
       {(overlays.showFibs || overlays.showSignals || showProjection || panel.multiChart) && (
@@ -1810,7 +1825,7 @@ export function LiveMarkingPanel({
                 setSelectedMark(null);
                 setManualChoice(event.target.value ? {scope:viewportSeries,id:event.target.value} : null);
               }}>
-              <option value="">Automatic · latest study</option>
+              <option value="">Automatic · current setup only</option>
               {manualCandidates.map(candidate => <option key={candidate.signal.id} value={candidate.signal.id}>
                 {candidate.signal.model} {candidate.signal.direction.toUpperCase()} · {!candidate.isCurrent ? 'History' : candidate.signal.id !== freshPlan?.id ? 'Review' : candidate.signal.lifecycleState === 'waiting-next-open' ? 'Waiting next open' : 'Watch'} · {utcCutoff(candidate.signal.triggerConfirmedAt ?? candidate.signal.time)}
               </option>)}
@@ -1839,7 +1854,7 @@ export function LiveMarkingPanel({
           {manualReview ? <div data-testid="ms-manual-study-levels" className="flex flex-wrap gap-x-3 gap-y-0.5 py-0.5">
             <strong>{manualReview.signal.model} {manualReview.signal.direction.toUpperCase()} · {manualReview.isCurrent
               ? reviewingOtherPlan ? 'Review only' : manualReview.signal.lifecycleState === 'waiting-next-open' ? 'Waiting next open' : 'Watch · no order'
-              : 'History · ' + manualReview.signal.lifecycleState}</strong>
+              : 'Historical review · ' + manualReview.signal.lifecycleState + ' · not a current setup'}</strong>
             {manualReview.rows.map(row => <span key={row.label} data-level={row.label}>
               {row.label} <b>{row.price == null ? row.note : row.price.toLocaleString(undefined,{maximumSignificantDigits:9})}</b>
               {row.ratio == null ? '' : ' · '+row.ratio.toFixed(2)+'R'}
@@ -1848,8 +1863,13 @@ export function LiveMarkingPanel({
               Stop unverified · {manualReview.signal.stopEvidence?.reviewReason}
             </strong>}
             {manualReview.signal.stopEvidence && <span>Stop source · {stopSummary(manualReview.signal)}</span>}
+            {reviewingOtherPlan && <button type="button" className="underline" onClick={() => {setManualChoice(null);setSelectedMark(null);}}>Back to current</button>}
           </div> : <div data-testid="ms-manual-study-empty" data-study-status={studyStatus.code}>
             {studyStatus.label}. Zone scenarios are study only.
+            {recentHistory && <button type="button" onClick={reviewLatestHistory} data-testid="ms-review-last-setup"
+              className="ml-2 rounded border border-ivory-line bg-surface px-2 py-0.5">
+                Review last setup · {recentHistory.signal.model} {recentHistory.signal.direction.toUpperCase()} · {recentHistory.signal.lifecycleState}
+              </button>}
             {setupExplanation && <details data-testid="ms-setup-reason" className="mt-0.5 text-xs break-words">
               <summary className="cursor-pointer text-ink">
                 <strong>Why no setup?</strong> · {setupExplanation.review ? 'Review' : 'Latest'} · {setupExplanation.label}
@@ -1909,6 +1929,16 @@ export function LiveMarkingPanel({
       </div>}
       {effectiveCompact==='slim' && showTfStrip && <div className="desk-bar">{LIVE_TIMEFRAMES.map(tf=><button key={tf} aria-pressed={selectedTimeframe===tf} onClick={()=>setSelectedTimeframe(tf)}>{tf}</button>)}</div>}
       {/* Non-blocking Live Toast Alerts Stack */}
+      {primaryStructure && !primaryStructure.pendingMss && !overlays.step2CheckMode && overlays.showMss &&
+        appearance.layers.mss.visible && appearance.layers.mss.sources.includes(selectedTimeframe) && (
+        <div className="text-xs text-muted" data-testid="ms-last-confirmed-mss">
+          {lastConfirmedMss ? <button type="button" className="underline decoration-dotted"
+            title="Inspect the confirmed parent market-structure shift"
+            onClick={() => setSelectedMark({kind:'event',item:lastConfirmedMss})}>
+              {selectedTimeframe} last confirmed MSS · {lastConfirmedMss.direction} · {utcCutoff(lastConfirmedMss.confirmationTime ?? lastConfirmedMss.time)}
+            </button> : selectedTimeframe + ' MSS · none confirmed in loaded history'}
+        </div>
+      )}
       {primaryStructure?.pendingMss && !overlays.step2CheckMode && overlays.showMss &&
         appearance.layers.mss.visible && appearance.layers.mss.sources.includes(selectedTimeframe) && (
         <div className="desk-mode-status font-semibold text-amber" data-testid="ms-pending-mss">
@@ -2766,7 +2796,7 @@ export function LiveMarkingPanel({
         selectedMarkId={getSelectedMarkId(resolvedSelectedMark)}
         effectiveCutoff={effectiveCutoff}
         currentPlan={freshPlan ?? null}
-        manualReviewPlan={manualReview?.isCurrent ? manualReview.signal : null}
+        manualReviewPlan={manualReview && (!manualReview.isCurrent || !setupPaused) ? manualReview.signal : null}
         activeContextAreas={contextAreas}
         continuityReport={continuityByTf[selectedTimeframe] ?? null}
         timeBasis={activeTimeBasis}

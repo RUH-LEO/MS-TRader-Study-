@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { LiveCandle, StudyTradeSignal, TimeframeStructureResult } from '../types/liveMarking';
-import { manualStudyCandidates, manualStudyEvidenceStatus, replayEntrySeries, replayEvidenceBars, replayViewBarIndex } from './manualStudyDisplay';
+import { historicalStudySegment, manualStudyCandidates, manualStudyEvidenceStatus, replayEntrySeries, replayEvidenceBars, replayViewBarIndex } from './manualStudyDisplay';
 
 function bar(openTime: number, closeTime: number, open = 100): LiveCandle {
   return {openTime, closeTime, open, high:open+10, low:open-5, close:open+1, volume:3, trades:2, isClosed:true};
@@ -71,4 +71,13 @@ test('rejected next opens stay inspectable without displaying an executed entry 
       assert.equal(row.rows[0].note,'No entry');
     }
   }
+});
+test('historical setup geometry requires an observed entry and outcome known by the cutoff', () => {
+  const resolved = {time:60,triggerConfirmedAt:60,resolvedAt:120,lifecycleState:'stopped',
+    entryPrice:100,entryTiming:'next-open'} as StudyTradeSignal;
+  assert.equal(historicalStudySegment(resolved,119),undefined);
+  assert.deepEqual(historicalStudySegment(resolved,120),{start:60,end:120});
+  assert.equal(historicalStudySegment({...resolved,lifecycleState:'active'},120),undefined);
+  assert.equal(historicalStudySegment({...resolved,entryPrice:NaN},120),undefined);
+  assert.equal(historicalStudySegment({...resolved,resolvedAt:59},120),undefined);
 });

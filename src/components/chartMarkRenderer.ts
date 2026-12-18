@@ -12,7 +12,7 @@ import type {
   WhyMarkTarget,
 } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { eligibleStudyPlanLines, parentRegimeStart, pointKnownAt, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
+import { eligibleStudyPlanLines, isSignalCurrentLifecycleState, parentRegimeStart, pointKnownAt, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
 import { planScenario, type HypotheticalScenarioBar } from '../utils/studyScenario';
 export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
 import { fibConfluence, fibLevels } from '../utils/autoFibs';
@@ -22,6 +22,7 @@ import {
 } from '../utils/chartDisplayModes';
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { barAtOrBefore, clamp } from './chartNavigation';
+import { historicalStudySegment } from '../utils/manualStudyDisplay';
 import { placePriceRail } from './priceRail';
 import { fibBandCaption } from '../utils/chartDisplayModes';
 
@@ -860,8 +861,10 @@ export function renderChartMarks(s: Scene): ChartHit[] {
   // BOS records may use the close boundary, which is one millisecond beyond the last bar.
   const visibleEvents = (s.structure?.events ?? []).filter((e) =>
     !check && (e.candleOpenTime ?? e.time) >= first && e.time <= frameCutoff && (e.confirmationTime ?? e.time) <= frameCutoff);
-  const recentBreak = visibleEvents.filter(e => (e.kind === 'MSS' && overlays.showMss && plane('mss')) ||
-    (e.kind === 'BOS' && overlays.showBos && plane('bos'))).at(-1);
+  const recentMss = visibleEvents.filter(e => e.kind === 'MSS' && overlays.showMss && plane('mss') &&
+    priceToY(e.price) >= 0 && priceToY(e.price) <= height).at(-1);
+  const recentBos = visibleEvents.filter(e => e.kind === 'BOS' && overlays.showBos && plane('bos') &&
+    priceToY(e.price) >= 0 && priceToY(e.price) <= height).at(-1);
   const latestRegimeAnchorEvent = visibleEvents
     .filter((e) => (e.confirmationTime ?? e.time) >= latestRegimeStart && (e.kind === 'MSS' || e.kind === 'HANDOFF'))
     .slice(-1);
@@ -921,11 +924,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     // Keep each wick clickable. A shared badge opens the individual times in the inspector.
     const group = e.kind === 'SWEEP' ? sweeps.get(sweepKey(e)) : undefined;
     const owner = group?.find(item => item.id === s.selectedId) ?? group?.at(-1);
-    if ((!owner || owner === e) && (overlays.showHistoricalBoxes || focusedEventIds.has(e.id) || e === recentBreak)) {
+    if ((!owner || owner === e) && (overlays.showHistoricalBoxes || focusedEventIds.has(e.id) || e === recentMss || e === recentBos)) {
       addLabel({
         id: e.id,
         layer: key,
-        latest: e === recentBreak,
+        latest: e === recentMss || e === recentBos,
         text: e.kind === 'CHoCH' && e.assumption
           ? `${displayPointLabels([e.label])} (${e.assumption})`
           : !check && (e.kind === 'FAILED_MSS' || e.kind === 'HANDOFF' || (e.kind === 'BOS' && e.scope === 'local'))
@@ -1276,14 +1279,18 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       });
     }
     const selected = native.find(plan => plan.id === s.selectedId && signalInView(plan));
-    const comparison = selected ?? s.manualReviewPlan;
+    const comparison = selected?.id === s.manualReviewPlan?.id ? s.manualReviewPlan : selected ?? s.manualReviewPlan;
     const displayed = [current,comparison].filter((plan,idx,all): plan is StudyTradeSignal =>
       plan != null && all.findIndex(other=>other?.id === plan.id) === idx);
     for (const plan of displayed) {
       const currentLine = plan.id === current?.id;
       if (!knownPlan(plan)) continue;
       if (!plane('signals', plan.timeframe)) continue;
+      const historical = plan.lifecycleState && !isSignalCurrentLifecycleState(plan.lifecycleState);
+      const reviewSpan = historical ? historicalStudySegment(plan, frameCutoff) : undefined;
+      if (historical && (!reviewSpan || reviewSpan.end < first)) continue;
       const start = Math.min(width - 1, Math.max(0, timeToX(plan.time)));
+      const end = reviewSpan ? Math.min(width, Math.max(start + 1, timeToX(reviewSpan.end))) : width;
       for (const level of eligibleStudyPlanLines(plan)) {
         if (!plane(level.key, plan.timeframe)) continue;
         const st = appearance.layers[level.key],
@@ -1293,12 +1300,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         const ratio = Math.abs(level.price - plan.entryPrice) / risk;
         const targetR = (level.key === 'tp1' || level.key === 'tp2') && risk > 0 && Number.isFinite(ratio) && !requiresStopReview(plan)
           ? ` · ${ratio.toFixed(2)}R` : '';
-        queue(level.key, () => line(start, y, width, y, currentLine ? color : '#94a3b8', st.width,
+        queue(level.key, () => line(start, y, end, y, currentLine ? color : '#94a3b8', st.width,
           currentLine ? st.dash : 'dashed'));
         addLabel({
           id: `${plan.id}-${level.key}`,
           layer: level.key,
-          text: narrow && (requiresStopReview(plan) || !Number.isFinite(plan.tp1)) ? `${currentLine ? '' : 'Review '}${level.key.toUpperCase()} ${s.formatPrice(level.price)}` :
+          text: historical ? `History ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${targetR}` : narrow && (requiresStopReview(plan) || !Number.isFinite(plan.tp1)) ? `${currentLine ? '' : 'Review '}${level.key.toUpperCase()} ${s.formatPrice(level.price)}` :
             `[${plan.timeframe}] ${level.key.toUpperCase()} ${s.formatPrice(level.price)}${targetR}${currentLine ? level.key === 'sl' && requiresStopReview(plan) ? ' · Stop unverified' : ' · Watch' : ' · Review ' + plan.model}`,
           x: width,
           y,
@@ -1533,7 +1540,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
       older.push(...(label.members ?? [label.target]));
     }
   }
-  if (older.length > 1) {
+  if (older.length > 0) {
     const members = [...new Map(older.map(m => [m.item.id, m])).values()];
     paintLabel({ id: 'older-marks', layer: olderLayer,
       text: `+${members.length} marks`, edge: true, x: labelRight, y: 7, members }, true);

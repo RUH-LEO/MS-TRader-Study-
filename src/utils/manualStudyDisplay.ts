@@ -66,6 +66,16 @@ export function manualStudyCandidates(
     (b.signal.triggerConfirmedAt ?? b.signal.time) - (a.signal.triggerConfirmedAt ?? a.signal.time));
 }
 
+/** A resolved review has finite endpoints and is never projected past its outcome. */
+export function historicalStudySegment(signal: StudyTradeSignal, cutoff: number) {
+  const end = signal.resolvedAt;
+  if (!signal.lifecycleState || isSignalCurrentLifecycleState(signal.lifecycleState) ||
+      end == null || !Number.isFinite(end) || end > cutoff || end < signal.time ||
+      (signal.triggerConfirmedAt ?? signal.time) > cutoff || !Number.isFinite(signal.entryPrice) ||
+      hasNoStudyEntry(signal)) return undefined;
+  return {start:signal.time, end};
+}
+
 /** Source records are reused as-is across charts; no new model confirmation is inferred from alignment alone. */
 export function manualStudyStructureLinks(
   timeframe: LiveTimeframe, structures: Partial<Record<LiveTimeframe, TimeframeStructureResult>>,

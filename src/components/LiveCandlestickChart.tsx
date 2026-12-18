@@ -1,3 +1,4 @@
+import { historicalStudySegment } from '../utils/manualStudyDisplay';
 import { eligibleStudyPlanLines, parentRegimeStart, selectContextAreas, selectFreshStudyPlan } from '../utils/signalsAndOverlays';
 import { returnName, returnPrice, returnExport } from '../utils/returnDisplay';
 import { historyLines } from '../utils/studyHistory';
@@ -1080,6 +1081,7 @@ export function LiveCandlestickChart({
     setScaleLocked(false);
     setManualRange({ min: safeFloor, max: max + margin });
   }
+  const reviewSpan = manualReviewPlan && historicalStudySegment(manualReviewPlan,resolvedCutoff ?? 0);
   const readoutCandle = hoveredCandle?.candle ?? visibleCandles[visibleCandles.length - 1] ?? null;
 
   const pctChange =
@@ -1269,6 +1271,20 @@ export function LiveCandlestickChart({
             <Maximize2 className="h-3 w-3" />
             <span>Fit</span>
           </button>
+          {reviewSpan && (
+            <button type="button" className={`rounded border px-2 py-1 text-[11px] ${chromeBtnClass}`}
+              data-testid="ms-jump-review"
+              title="Pan to the original setup and outcome without changing the replay cutoff"
+              onClick={() => {
+                const end = barAtOrBefore(candles, Math.max(reviewSpan.start,reviewSpan.end - 1));
+                if (end < 0) return;
+                const start = barAtOrBefore(candles, reviewSpan.start);
+                setVisibleBars(Math.max(28,Math.min(360,end - start + 16)));
+                setScaleLocked(false);
+                setManualRange(null);
+                pinEnd(Math.min(total,end + 7));
+              }}>Jump to historical setup</button>
+          )}
           {effectiveAnchorTime !== null && (
             <button
               type="button"

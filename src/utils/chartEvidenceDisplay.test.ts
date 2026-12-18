@@ -170,3 +170,15 @@ test('nearby visible QML reports chart context rather than a model trigger or li
   const ref = display.describeZoneReference(zone, candle)!;
   assert.match(ref.summary, /^Chart context only.*4h QML 23.95% above.*no entry$/);
 });
+test('a later BOS does not displace the latest MSS at narrow chart width', () => {
+  const events = Array.from({length:14},(_,i) => ({
+    id:'event-'+i, sourceTf:'5m', kind:i === 4 ? 'MSS' : 'BOS',
+    label:i === 4 ? 'MSS+' : 'BOS', scope:'parent', direction:'bullish',
+    price:108,time:cutoff-(16-i)*day,rule:{ruleId:'L04-MSS'}
+  } as StructureEventMark));
+  for (const width of [205,320,900]) {
+    const {hits,texts} = paint('5m',width,[],events);
+    assert.ok(texts.includes('MSS+') || hits.some(hit=>hit.members?.some(target=>target.item.id==='event-4')));
+    assert.ok(hits.some(hit => hit.id === 'event-13' && hit.priority===6));
+  }
+});
