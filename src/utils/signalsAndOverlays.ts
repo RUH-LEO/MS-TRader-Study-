@@ -15,7 +15,7 @@ import type {
   TimeframeCapability,
   TimeframeStructureResult,
 } from '../types/liveMarking';
-import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs } from './timeframeAggregator';
+import { areContiguousStudyEvidenceBars, getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
 import { model6Evidence } from './model6Evidence';
 
 function toEv(role: string, c: LiveCandle): CandleEvidence {
@@ -381,6 +381,25 @@ export function evaluateSignalLifecycle(
       reason: 'Blocked · entry timestamp differs from the scheduled next open (no fill)',
       expectedNextOpenTime: signal.triggerConfirmedAt,
     };
+  }
+  // M2 entries are scheduled for the open *after* the closed retest.
+  // An already-confirmed target hit on that retest cannot be scored as an
+  // entry or a later outcome. Targets first established on this candle
+  // are intentionally excluded: their earlier touch is not proved.
+  if (signal.model === 'M2' && isNextOpen && signal.tp1 > 0 && Number.isFinite(signal.tp1) &&
+      signal.triggerConfirmedAt != null && signal.triggerCandleTime != null &&
+      Number.isFinite(signal.tp1ConfirmedAt) && signal.tp1ConfirmedAt! <= signal.triggerCandleTime) {
+    const rows = candles.filter(bar => bar.openTime === signal.triggerCandleTime && bar.closeTime <= cutoff);
+    const trigger = rows[0];
+    if (trigger && getCloseBoundaryTimeMs(trigger.closeTime) === signal.triggerConfirmedAt &&
+        rows.every(bar => isCompleteStudyEvidenceBar(bar) && !bar.hasGap && bar.closeTime === trigger.closeTime &&
+          bar.open === trigger.open && bar.high === trigger.high && bar.low === trigger.low && bar.close === trigger.close) &&
+        (signal.direction === 'long' ? trigger.high >= signal.tp1 : trigger.low <= signal.tp1)) {
+      return {
+        state:'spent',reason:'Spent · TP1 reached on the retest before the scheduled entry (no fill)',
+        resolvedAt:signal.triggerConfirmedAt,resolvedCandleTime:trigger.openTime,expectedNextOpenTime:signal.time,
+      };
+    }
   }
   // Repeated identical rows are harmless. Conflicting observed rows cannot determine entry or outcome.
   const closedByOpen = new Map<number, { bar: LiveCandle; conflictKnownAt?: number }>();
@@ -925,7 +944,7 @@ export function evaluateSbtStudySignals(params: {
     model: StudyTradeSignal['model'], title: string, direction: 'long' | 'short',
     sourceId: string, trigger: number, entryIdx: number, entry: number, area: PriceArea,
     stopAnchor: number, target: number, targetLabel: string, evidence: CandleEvidence[], citation: string,
-    notes: string, stopOwner?: LiveCandle | StructureBoxZone, forcedTiming?: 'touch' | 'next-open',
+    notes: string, stopOwner?: LiveCandle | StructureBoxZone, forcedTiming?: 'touch' | 'next-open', tp1ConfirmedAt?: number,
   ) => {
     const triggerBar = candles[trigger];
     if (!triggerBar?.isClosed || triggerBar.isPartial) return;
@@ -967,6 +986,7 @@ export function evaluateSbtStudySignals(params: {
       const candle = third?.evidence.find(c => c.openTime === third.extremeTime && c.isClosed);
       if (third && candle && (direction === 'long' ? candle.close > reference : candle.close < reference)) {
         target = candle.close;
+        if (model === 'M2') tp1ConfirmedAt = third.confirmTime ?? undefined;
         targetLabel = 'H4 Point 3 close · aligned L10 area';
         evidence = [...evidence, {...candle, role:targetLabel + ' · ' + third.id}];
       }
@@ -1009,7 +1029,7 @@ export function evaluateSbtStudySignals(params: {
       triggerCandleTime: triggerBar.openTime, triggerConfirmedAt: confirmationTime,
       entryTiming: nextOpen ? 'next-open' : 'touch',
       entryPrice: resolvedEntry, entryZone: [area.bottom, area.top], stopLoss: stop, stopEvidence,
-      tp1: target, tp1Label: targetLabel,
+      tp1: target, tp1Label: targetLabel, tp1ConfirmedAt,
       tp2: laterTarget?.level.price ?? NaN,
       tp2Label: laterTarget
         ? `Later target · [${primaryTf}] FIB-06 ${laterTarget.level.ratio} · ${laterTarget.fib.id} overlaps ${laterTarget.zone.id}`
@@ -1027,6 +1047,11 @@ export function evaluateSbtStudySignals(params: {
     };
 
     const lifecycle = evaluateSignalLifecycle(draftSignal, rawCandles, seriesCutoff);
+    if (nextOpen && lifecycle.state === 'spent' && lifecycle.resolvedCandleTime === triggerBar.openTime) {
+      draftSignal.entryPrice = NaN;
+      if (draftSignal.stopEvidence) draftSignal.stopEvidence = { ...draftSignal.stopEvidence, distance:null };
+      draftSignal.notes = notes + ' · ' + targetLabel + ' · target reached before the scheduled open, no entry';
+    }
     draftSignal.lifecycleState = lifecycle.state;
     draftSignal.lifecycleReason = lifecycle.reason;
     draftSignal.resolvedAt = lifecycle.resolvedAt;
@@ -1199,7 +1224,8 @@ export function evaluateSbtStudySignals(params: {
         const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
         add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, nextEntry, box, stop, target, tpLabel,
           [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
-          'FTR zone test of ' + box.scope + ' QML closed on the qualifying side', stopBox, 'next-open');
+          'FTR zone test of ' + box.scope + ' QML closed on the qualifying side', stopBox, 'next-open',
+          targetBarForEv && Number.isFinite(target) ? third?.confirmTime ?? undefined : undefined);
       }
       if (!done.has('M3')) {
         // The first return belongs to the gap actually tested. A failed

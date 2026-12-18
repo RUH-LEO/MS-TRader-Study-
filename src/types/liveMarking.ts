@@ -470,6 +470,8 @@ export interface StudyTradeSignal {
   stopLoss: number;
   stopEvidence?: StudyStopEvidence;
   tp1: number;
+  /** UTC close boundary at which this exact TP1 anchor became known. */
+  tp1ConfirmedAt?: number;
   tp1Label: string;
   tp2: number;
   tp2Label: string;

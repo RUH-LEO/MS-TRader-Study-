@@ -41,6 +41,32 @@ test('M2 fixes the target and M3 keeps the exact reference pending across all ne
       assert.equal(signal.lifecycleState,'waiting-next-open','L07 permits an overlapping opposite candle');
       const failed = [...bars.slice(0,3),flip(bar(3,110,111,97,98)),bars[4]];
       assert.equal(probe(failed),undefined,'a close through the area cancels this FTR');
+      // The target is known when FTR retests. It may be reached on that
+      // candle, but the next-open model cannot have entered yet.
+      const early = [...bars.slice(0,4),flip(bar(4,110,116,105,108))];
+      const next = flip(bar(5,112,113,111,112.5));
+      for (const candles of [early,[...early,next],[...early,next,flip(bar(6,112,113,89,91))]]) {
+        const cutoff=candles.at(-1)!.closeTime;
+        const spent=probe(candles)!;
+        assert.equal(spent.tp1ConfirmedAt,early[4].openTime);
+        assert.equal(spent.lifecycleState,'spent');
+        assert.equal(spent.resolvedAt,early[4].closeTime+1);
+        assert.match(spent.lifecycleReason ?? '',/TP1 reached on the retest before the scheduled entry/);
+        assert.equal(Number.isNaN(spent.entryPrice),true);
+        assert.deepEqual(eligibleStudyPlanLines(spent),[]);
+        assert.equal(selectFreshStudyPlan([spent],candles,cutoff),undefined);
+        const [history]=manualStudyCandidates([spent],candles,tf,cutoff);
+        assert.equal(history.isCurrent,false);
+        assert.equal(history.rows[0].note,'No entry');
+        assert.equal(history.rows[2].ratio,null);
+      }
+      const spent=probe([...early,next])!;
+      assert.equal(manualStudyCandidates([spent],early.slice(0,4),tf,early[4].closeTime-1).length,0);
+      assert.notEqual(evaluateSignalLifecycle(spent,[...early.slice(0,4),{...early[4],isClosed:false}],early[4].closeTime).state,'spent');
+      assert.notEqual(evaluateSignalLifecycle({...spent,tp1ConfirmedAt:early[4].closeTime+1},early,early[4].closeTime).state,'spent',
+        'Do not retroactively label a target first confirmed at this retest close.');
+      assert.notEqual(evaluateSignalLifecycle(spent,[...early,{...early[4],hasConflict:true}],early[4].closeTime).state,'spent');
+
     }
     for (const open of [undefined,112,115,116]) {
       const candles=open==null?bars:[...bars,flip(bar(5,open,open+1,open,open+0.5))];
