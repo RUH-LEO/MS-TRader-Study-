@@ -144,7 +144,7 @@ export function buildAutoFibs(
       if (up ? shallow[1].price <= shallow[0].price : shallow[1].price >= shallow[0].price) continue;
       planning.push({ id: event.id + '-initial-shallow', kind: 'FIB-03', displayOnly: true, sourceTf,
         scope: 'parent', direction: event.direction, triggerTime: p3.confirmTime, confirmedTime: p3.confirmTime,
-        status: 'confirmed', historical: nextAt != null, anchors: shallow, levels: fibLevels(shallow, retracementRatios) });
+        status: 'confirmed', historical: nextAt != null, validUntil: nextAt, anchors: shallow, levels: fibLevels(shallow, retracementRatios) });
     }
   }
   return [...parentFibs, ...extensions, ...planning];

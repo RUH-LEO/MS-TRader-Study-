@@ -45,6 +45,13 @@ for (const direction of ['bullish', 'bearish'] as const) {
     assert.equal(select(time(4),'FIB-P3'),undefined);
     assert.equal(select(time(4),'FIB-P3',true)?.historical,true);
     assert.equal(select(time(4),'FIB-02',true),undefined);
+    const subsequentBar = b(5, 113, 124, 123);
+    const subsequentBos = { ...bos, id:'later-bos', candleIdx:5, time:subsequentBar.closeTime + 1 };
+    const full = buildAutoFibs([...candles,subsequentBar], [...first,p('3',3,4,118)], [bos,subsequentBos], '5m');
+    const panned = (at:number) => selectNativeAutoFib(full,'5m',DEFAULT_APPEARANCE,false,at-1,at);
+    assert.deepEqual(panned(time(4))?.anchors,select(time(4))?.anchors);
+    assert.equal(panned(time(4))?.historical,false);
+    assert.equal(panned(subsequentBos.time),undefined);
   });
 }
 
