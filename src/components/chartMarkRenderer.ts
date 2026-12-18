@@ -23,6 +23,7 @@ import {
 import type { ChartAppearance, ChartLayer, LinePattern } from './chartAppearance';
 import { barAtOrBefore, clamp } from './chartNavigation';
 import { placePriceRail } from './priceRail';
+import { fibBandCaption } from '../utils/chartDisplayModes';
 
 interface Rect {
   x1: number;
@@ -1152,7 +1153,6 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         addLabel({id:fib.id + '-anchor-' + index, layer:'fib',
           text:`${fib.historical ? 'Historical ' : ''}Fib ${index + 1} · ${s.formatPrice(anchor.price)}`, x, y, status:fib.status});
       }
-      const anchorInfo = anchors.map((a) => s.formatPrice(a.price)).join(' → ');
       if (appearance.fibBands && anchors.length === 2) {
         const bands = [
           { show: fib.kind === 'FIB-03' && appearance.fibShallowBand, color: appearance.fibShallowColor, ratios: [0.236, 0.382] },
@@ -1166,12 +1166,12 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           const top = Math.max(...levels.map(level => level.price));
           const contextOverlap = fibOverlap(fib, s.structure?.boxes ?? [], bottom, top, frameCutoff);
           addLabel({id:fib.id + '-reaction-' + band.ratios[0],layer:'fib',
-            text:contextOverlap ? 'Overlap · ' + overlapSource(contextOverlap)
-              : fib.historical ? 'Historical Fib retracement' : 'Fib retracement watch',
+            text: fib.status === 'developing' || fib.historical || !contextOverlap ? fibBandCaption(fib)
+              : 'Fib overlap · ' + overlapSource(contextOverlap),
             x:end,y:(a + b)/2,edge:true,status:fib.status});
           queue('fib', () => {
             ctx.save();
-            ctx.globalAlpha = st.fillOpacity;
+            ctx.globalAlpha = st.fillOpacity * (fib.status === 'developing' ? 0.55 : 1);
             ctx.fillStyle = band.color;
             ctx.fillRect(start, Math.min(a, b), end - start, Math.abs(b - a));
             ctx.restore();
@@ -1189,11 +1189,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         addLabel({
           id: fib.id + '-' + level.ratio,
           layer: 'fib',
-          text: fib.historical ? `Historical ${fib.kind} · ${level.ratio} · ${s.formatPrice(level.price)}` : labelRight < 360
-            ? `${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`
-            : labelRight < 520
-            ? `${fib.sourceTf} · ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`
-            : `[${fib.sourceTf}] ${fib.scope} ${fib.kind} ${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`,
+          text: `${fib.historical ? 'Hist. ' : ''}${level.ratio} · ${s.formatPrice(level.price)}${fib.status === 'developing' ? ' ?' : ''}`,
           x: end,
           y,
           edge: true,
@@ -1201,14 +1197,6 @@ export function renderChartMarks(s: Scene): ChartHit[] {
           tf: fib.sourceTf,
         });
       }
-      addLabel({
-        id: fib.id,
-        layer: 'fib',
-        text: `${fib.historical ? 'Historical · ' : ''}${fib.direction} · ${sourceDate(fib.triggerTime)} · ${anchorInfo}`,
-        x: start,
-        y: priceToY(anchors[0].price),
-        status: fib.status,
-      });
     }
     if (!paintedFibs) {
       const fibDisabledInLayers = !appearance.layers.fib.visible || !appearance.layers.fib.sources.includes(s.timeframe);
@@ -1501,7 +1489,7 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     if (front) s.drawCandles();
     for (const item of drawQueue) if (item.front === front) item.run();
   }
-  const compactCaptions = !check && (isDenseIntraday || width < 550);
+  const compactCaptions = !check && (isDenseIntraday || s.timeframe === '1w' || width < 550);
   const optionalCaptionLimit = Math.max(4, Math.floor(width / (compactCaptions ? 110 : 72)));
   const orderedRail = !check ? labels.filter(label => label.edge &&
     (['entry', 'sl', 'tp1', 'tp2'].includes(label.layer) || (label.layer === 'fib' && label.tf != null))) : [];
@@ -1533,9 +1521,11 @@ export function renderChartMarks(s: Scene): ChartHit[] {
         (olderThan != null && !label.edge &&
           ['parent', 'local', 'events', 'imports', 'qml', 'breaker'].includes(label.layer) &&
           label.x < timeToX(olderThan)));
+    const priorZone = zone != null && zone.revealTime < latestRegimeStart && !label.id.startsWith('context-');
     const fold = !check && !essential && overlays.showHistoricalBoxes &&
-      (label.target?.kind === 'event' ? ++eventCount > keepRecent
-        : label.target?.kind === 'point' ? ++pivotCount > keepRecent : false);
+      ((isDenseIntraday || s.timeframe === '1w') && priorZone && (zone.status === 'historical' || zone.status === 'tested') ||
+       (label.target?.kind === 'event' ? ++eventCount > keepRecent
+        : label.target?.kind === 'point' ? ++pivotCount > keepRecent : false));
     const painted = paintLabel(label, !fold && !quietHistory && (!optional || optionalCaptions < optionalCaptionLimit));
     if (painted && optional) optionalCaptions++;
     if (!check && !painted && label.target && label.target.kind !== 'signal') {

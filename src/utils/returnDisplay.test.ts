@@ -53,11 +53,11 @@ test('nearest return across groups identifies the earlier shift and ignores reti
   const current=group('new',shift,false);
   for (const a of current.areas) { a.bottom+=25; a.top+=25; }
   const result={...structure,courseReturnGroups:[old,current]};
-  assert.match(returnExport(result,expiry,100.5)[0],/nearest to last close P2 Breaker 100–101.*from bearish shift 2026-10-30/);
-  assert.match(returnExport(result,expiry,125.5)[0],/nearest to last close P2 Breaker 125–126/);
+  assert.match(returnExport(result,expiry,100.5)[0],/closest listed MSS return: P2 Breaker 100–101.*from bearish shift 2026-10-30/);
+  assert.match(returnExport(result,expiry,125.5)[0],/closest listed MSS return: P2 Breaker 125–126/);
   assert.doesNotMatch(returnExport(result,expiry,125.5)[0],/from bearish/);
   current.status='tested';
   current.areas[0].status='historical';
   assert.match(returnGroupStatus(current),/remaining areas untested/);
-  assert.doesNotMatch(returnExport(result,expiry,125.5,true)[0],/nearest to last close P2 Breaker 125/);
+  assert.doesNotMatch(returnExport(result,expiry,125.5,true)[0],/closest listed MSS return: P2 Breaker 125/);
 });

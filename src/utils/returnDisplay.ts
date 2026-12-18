@@ -50,7 +50,7 @@ export function returnSummary(group: CourseReturnGroup, close?: number, latestSh
   const retired = group.areas.filter(area => area.status === 'historical').length;
   return prefix + group.direction + ' shift ' + date + ' · ' + title +
     (group.status === 'historical' ? ' · retired' : retired ? ' · ' + retired + ' retired' : '') +
-    flag + (nearest && close != null ? ' · nearest to last close ' + returnName(nearest.area) + ' ' +
+    flag + (nearest && close != null ? ' · closest listed MSS return: ' + returnName(nearest.area) + ' ' +
     returnPrice(nearest.area) + ' · ' + nearest.area.status + origin : '');
 }
 

@@ -25,7 +25,7 @@ test('5m last close names the tested area, holds through quote updates and rolls
     status: 'tested', scope: 'parent' } as StructureBoxZone;
   const candle = { ...closed(43004, 90), closeTime: closeAt - 1, firstKnownTime: closeAt };
   const next = { ...closed(43347, 355), closeTime: closeAt + 299999, firstKnownTime: closeAt + 300000 };
-  const label = 'Last close 43,004 inside tested 5m breaker · 18:45 UTC · no entry';
+  const label = 'Chart context only · Last close 43,004 inside tested 5m breaker · 18:45 UTC · no entry';
   for (const other of [next, { ...next, close: 43243.5, isClosed: false },
     { ...candle, isPartial: true }, { ...candle, hasConflict: true }]) {
     const known = lastReferenceCandle([candle, other], closeAt);
@@ -40,7 +40,7 @@ test('5m last close names the tested area, holds through quote updates and rolls
   assert.equal(lastReferenceCandle([{ ...candle, hasGap: true, gapBeforeMs: 0 }], closeAt), undefined);
   const known = lastReferenceCandle([candle, next], closeAt + 300000);
   const qml = { ...breaker, kind: 'QML' as const, bottom: 43334, top: 43591 };
-  assert.equal(describeZoneReference(qml, known)?.summary, 'Last close 43,347 inside tested 5m QML · 18:50 UTC · no entry');
+  assert.equal(describeZoneReference(qml, known)?.summary, 'Chart context only · Last close 43,347 inside tested 5m QML · 18:50 UTC · no entry');
   assert.match(describeZoneReference({ ...qml, bottom: 43347, top: 43347 }, known)?.summary ?? '', /at tested 5m QML level/);
 });
 

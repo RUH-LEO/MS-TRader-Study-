@@ -1780,10 +1780,10 @@ export function LiveMarkingPanel({
                 </span>
               )}
               {setupPaused ? null : zoneReference ? (
-                'Nearest visible area · ' + zoneReference.caption + ' · no entry'
+                'Chart context only · ' + zoneReference.caption + ' · no entry'
               ) :
                 showProjection && viewport && !viewport.atLatest ? 'Projection paused · return to latest' :
-                showProjection && !freshPlan ? 'No matching structural QML or breaker' :
+                showProjection && !freshPlan ? 'No eligible chart-context QML or breaker' :
                 scenarioPause ? 'Scenario paused · ' + scenarioPause :
                 showProjection && freshPlan ? 'Hypothetical study · 10 bars' : null}
             </>
@@ -1942,7 +1942,7 @@ export function LiveMarkingPanel({
               {resolvedSelectedMark.item.touchedAt != null && ' · tested ' + utcCutoff(resolvedSelectedMark.item.touchedAt)}
               {resolvedSelectedMark.item.invalidatedAt != null && ' · retired ' + utcCutoff(resolvedSelectedMark.item.invalidatedAt)}
             </p>}
-            <p>Teaching areas only. Model triggers and structural references are evaluated separately.</p>
+            <p>Listed MSS returns are separate from the chart’s nearest context area. Neither is an entry trigger.</p>
           </div>
         </details>
       )}
@@ -1952,6 +1952,7 @@ export function LiveMarkingPanel({
             {primaryStructure.history.limited
               ? <strong className="text-amber">Limited history · provisional marks · Fib withheld</strong>
               : <>Calculation · {primaryStructure.history.count} bars from {utcCutoff(primaryStructure.history.start)}</>}
+            <span> · Wick filter {studySettings.wickFilterEnabled ? "on" : "off"}</span>
             {revisionNote && <span className="text-amber"> · {revisionNote}</span>}
           </summary>
           {historyLines(primaryStructure).map(line => <div key={line}>{line}</div>)}

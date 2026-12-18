@@ -1368,6 +1368,13 @@ export function LiveCandlestickChart({
         </div>
       </div>
 
+      {!overlays.step2CheckMode && appearance.swingMode !== 'off' &&
+        ((appearance.layers.swingParent.visible && appearance.layers.swingParent.sources.includes(timeframe)) ||
+         (appearance.layers.swingLocal.visible && appearance.layers.swingLocal.sources.includes(timeframe))) && (
+        <div data-testid="ms-structure-legend" className="shrink-0 border-b border-slate-500/25 px-3 py-1 text-[11px] leading-4">
+          S = parent swing · L = local swing · BUY/SELL on these marks shows swing lows/highs, not entries.
+        </div>
+      )}
       {fibState && (
         <div data-testid="ms-fib-source" className={`shrink-0 border-b px-3 py-1 text-xs leading-5 tabular-nums ${
           isLightCanvas ? 'border-slate-300 bg-sky-50 text-sky-950' : 'border-slate-700 bg-[#132233] text-sky-100'
@@ -1379,7 +1386,7 @@ export function LiveCandlestickChart({
           className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b px-3 py-1.5 text-xs leading-5 tabular-nums ${
             isLightCanvas ? 'border-teal-700/40 bg-teal-50 text-teal-950' : 'border-teal-300/30 bg-[#102c32] text-teal-100'
           }`}
-          title="Nearest visible area to the last completed candle. Measured to the closest edge."
+          title="Closest eligible visible QML or breaker to the last confirmed close. Separate from listed MSS return areas."
         >
           <strong>{reference.summary}</strong>
           <span>{reference.details}</span>

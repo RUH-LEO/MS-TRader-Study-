@@ -155,3 +155,18 @@ test('a panned price axis uses its visible close, not the latest feed candle', (
   assert.deepEqual(display.chartAxisPrice(true,true,{...close,isClosed:false},45000),{price:43949,label:'Replay preview'});
   assert.equal(display.chartAxisPrice(false,true,undefined,45000),undefined);
 });
+
+test('Fib explanation distinguishes an unconfirmed leg from an entry or a three-anchor extension', () => {
+  const developing = { ...fib(false), kind: 'FIB-03', status: 'developing', confirmedTime: null } as const;
+  assert.equal(display.fibBandCaption(developing), 'Preview \u00b7 anchor not confirmed');
+  assert.match(display.describeAutoFib(developing, settings, null, cutoff), /shallow continuation retracement.*anchor not confirmed/i);
+  assert.match(display.describeAutoFib(fib(false), settings, null, cutoff), /deep post-MSS retracement.*anchors confirmed/i);
+  assert.equal(display.autoFibPurpose({kind:'FIB-06'}), 'Three-anchor local handoff extension');
+});
+
+test('nearby visible QML reports chart context rather than a model trigger or listed MSS return', () => {
+  const candle = { close: 44509, closeTime: cutoff - 1, isClosed: true } as LiveCandle;
+  const zone = {...local, kind: 'QML', scope: 'parent', sourceTf: '4h', bottom: 55170, top: 57963, status: 'active'} as const;
+  const ref = display.describeZoneReference(zone, candle)!;
+  assert.match(ref.summary, /^Chart context only.*4h QML 23.95% above.*no entry$/);
+});

@@ -713,6 +713,19 @@ export function overlapSource(zone: StructureBoxZone) {
   return `${zone.sourceTf} ${zone.scope} ${zone.kind === 'BRK' ? 'breaker' : 'QML'} ${referencePrice.format(zone.bottom)}–${referencePrice.format(zone.top)}`;
 }
 
+export function autoFibPurpose(fib: Pick<AutoFib, 'kind'>) {
+  return fib.kind === 'FIB-02' ? 'Deep post-MSS retracement'
+    : fib.kind === 'FIB-03' ? 'Shallow continuation retracement'
+    : 'Three-anchor local handoff extension';
+}
+
+export function fibBandCaption(fib: Pick<AutoFib, 'kind' | 'status' | 'historical'>) {
+  const purpose = autoFibPurpose(fib);
+  return fib.historical ? 'Historical · ' + purpose
+    : fib.status === 'developing' ? 'Preview · anchor not confirmed'
+    : purpose;
+}
+
 export function describeAutoFib(fib: AutoFib, appearance: ChartAppearance,
   structure: Pick<TimeframeStructureResult, 'boxes' | 'parentDirection'> | null | undefined, cutoff: number) {
   const prior = structure?.parentDirection && structure.parentDirection !== 'neutral' && fib.direction !== structure.parentDirection;
@@ -723,14 +736,15 @@ export function describeAutoFib(fib: AutoFib, appearance: ChartAppearance,
     fib.historical ? 'Historical' : prior ? 'Prior cycle' : '',
     `${fib.sourceTf} ${fib.scope} ${fib.kind} · ${fib.direction} ${source} · ${date}${time}`,
     fib.anchors.map(a => referencePrice.format(a.price)).join(' → '),
-    fib.status === 'developing' ? 'developing' : '',
+    autoFibPurpose(fib),
+    fib.status === 'developing' ? 'Preview: anchor not confirmed' : 'Anchors confirmed',
   ];
   const ratios = fib.kind === 'FIB-02' && appearance.fibDeepBand ? [0.5, 0.618]
     : fib.kind === 'FIB-03' && appearance.fibShallowBand ? [0.236, 0.382] : [];
   if (appearance.fibBands && ratios.length && fib.anchors.length === 2) {
     const prices = fibLevels(fib.anchors, ratios).map(level => level.price);
     const zone = fibOverlap(fib, structure?.boxes ?? [], Math.min(...prices), Math.max(...prices), cutoff);
-    if (zone) parts.push('Overlap with ' + overlapSource(zone));
+    if (zone) parts.push((fib.status === 'developing' ? 'Provisional overlap with ' : 'Overlap with ') + overlapSource(zone));
   }
   return parts.filter(Boolean).join(' · ');
 }
@@ -946,7 +960,7 @@ export function describeZoneReference(area?: StructureBoxZone, candle?: LiveCand
     : `${referencePrice.format(area.bottom)}–${referencePrice.format(area.top)}`;
   return {
     price: ref.price,
-    summary: `Last close ${price} ${relation} · ${closeUtc} · no entry`,
+    summary: `Chart context only · Last close ${price} ${relation} · ${closeUtc} · no entry`,
     caption: location ? `Last close ${location} ${name}` : `${name} ${ref.distance} last close`,
     details: [area.scope, bounds, area.direction, zoneHistory(area, cycleStart)].filter(Boolean).join(' · '),
   };
