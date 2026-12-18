@@ -1,4 +1,5 @@
-import type { LiveTimeframe } from '../types/liveMarking';
+import { FIB_KINDS } from '../utils/autoFibs';
+import type { AutoFib, LiveTimeframe } from '../types/liveMarking';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 
 export const chartLayers = [
@@ -61,7 +62,9 @@ export interface ChartAppearance {
   fibShallowColor: string;
   fibDeepColor: string;
   fibExtend: boolean;
-  fibKinds?: ('FIB-02' | 'FIB-03' | 'FIB-06')[];
+  fibKinds?: AutoFib['kind'][];
+  fibSelection?: AutoFib['kind'] | 'auto';
+  fibPreferenceVersion?: number;
   candleUp: string;
   candleDown: string;
   background: string;
@@ -149,7 +152,9 @@ export const DEFAULT_APPEARANCE: ChartAppearance = {
   groupPivotLabels: false,
   zoneBars: 40,
   swingMode: 'off',
-  fibKinds: ['FIB-02', 'FIB-03', 'FIB-06'],
+  fibKinds: [...FIB_KINDS],
+  fibSelection: 'auto',
+  fibPreferenceVersion: 1,
   fibRatios: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1, 1.414, 1.618, 2],
   fibBands: true,
   fibShallowBand: true,

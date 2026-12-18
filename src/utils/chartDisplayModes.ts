@@ -16,7 +16,7 @@ import type {
 import type { StudyRule } from '../types/study';
 import { getCloseBoundaryTimeMs, isCompleteStudyEvidenceBar } from './timeframeAggregator';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
-import { fibLevels, selectFreshAutoFib } from './autoFibs';
+import { enabledFibKinds, fibLevels } from './autoFibs';
 import { eligibleStudyPlanLines, hasNoStudyEntry, requiresStopReview, resolveSignalApprovalStatus, validatedStudyTp2 } from './signalsAndOverlays';
 
 export interface DisplayModeConfig {
@@ -636,21 +636,22 @@ export function selectNativeAutoFib(
   lastClose: number,
   cutoff: number,
 ): AutoFib | undefined {
-  const kinds = appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
+  const kinds = enabledFibKinds(appearance.fibKinds);
+  const selection = appearance.fibSelection ?? 'auto';
   const eligible = fibs.filter((fib) =>
     fib.sourceTf === timeframe &&
-    (!fib.historical || showHistory) &&
-    kinds.includes(fib.kind) &&
+    (fib.validUntil == null || cutoff < fib.validUntil || showHistory) &&
+    (!fib.historical || showHistory || fib.validUntil != null && cutoff < fib.validUntil) &&
+    kinds.includes(fib.kind) && (selection === 'auto' || fib.kind === selection) &&
     fib.triggerTime <= cutoff &&
     (fib.confirmedTime == null || fib.confirmedTime <= cutoff) &&
     fib.anchors.length >= 2 &&
     fib.anchors.every((anchor) => anchor.time <= lastClose),
   );
-  return selectFreshAutoFib(eligible, cutoff) ??
-    eligible.reduce<AutoFib | undefined>(
-      (latest, fib) => (!latest || fib.triggerTime > latest.triggerTime ? fib : latest),
-      undefined,
-    );
+  const current = (fib: AutoFib) => !fib.historical || (fib.validUntil != null && cutoff < fib.validUntil);
+  return eligible.sort((a, b) => Number(current(b)) - Number(current(a)) ||
+    b.triggerTime - a.triggerTime || Number(b.kind === 'FIB-P3') - Number(a.kind === 'FIB-P3'))
+    .map(fib => fib.historical === !current(fib) ? fib : { ...fib, historical: !current(fib) })[0];
 }
 
 const utcDay = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -716,7 +717,7 @@ export function overlapSource(zone: StructureBoxZone) {
 export function autoFibPurpose(fib: Pick<AutoFib, 'kind'>) {
   return fib.kind === 'FIB-02' ? 'Deep post-MSS retracement'
     : fib.kind === 'FIB-03' ? 'Shallow continuation retracement'
-    : 'Three-anchor local handoff extension';
+    : fib.kind === 'FIB-P3' ? 'Possible P3 projection' : 'Three-anchor local handoff extension';
 }
 
 export function fibBandCaption(fib: Pick<AutoFib, 'kind' | 'status' | 'historical'>) {
@@ -729,7 +730,7 @@ export function fibBandCaption(fib: Pick<AutoFib, 'kind' | 'status' | 'historica
 export function describeAutoFib(fib: AutoFib, appearance: ChartAppearance,
   structure: Pick<TimeframeStructureResult, 'boxes' | 'parentDirection'> | null | undefined, cutoff: number) {
   const prior = structure?.parentDirection && structure.parentDirection !== 'neutral' && fib.direction !== structure.parentDirection;
-  const source = fib.kind === 'FIB-02' ? 'shift' : fib.kind === 'FIB-03' ? 'continuation' : 'extension';
+  const source = fib.kind === 'FIB-02' ? 'shift' : fib.kind === 'FIB-03' ? 'continuation' : fib.kind === 'FIB-P3' ? 'after BOS' : 'extension';
   const date = utcDay.format(fib.triggerTime);
   const time = ['1w', '1d', '1M'].includes(fib.sourceTf) ? '' : ' ' + new Date(fib.triggerTime).toISOString().slice(11, 16) + ' UTC';
   const parts = [
@@ -737,7 +738,7 @@ export function describeAutoFib(fib: AutoFib, appearance: ChartAppearance,
     `${fib.sourceTf} ${fib.scope} ${fib.kind} · ${fib.direction} ${source} · ${date}${time}`,
     fib.anchors.map(a => referencePrice.format(a.price)).join(' → '),
     autoFibPurpose(fib),
-    fib.status === 'developing' ? 'Preview: anchor not confirmed' : 'Anchors confirmed',
+    fib.kind === 'FIB-P3' ? 'P1/P2 confirmed · projected P3 is not a target' : fib.status === 'developing' ? 'Preview: anchor not confirmed' : 'Anchors confirmed',
   ];
   const ratios = fib.kind === 'FIB-02' && appearance.fibDeepBand ? [0.5, 0.618]
     : fib.kind === 'FIB-03' && appearance.fibShallowBand ? [0.236, 0.382] : [];
@@ -777,7 +778,9 @@ export function resolveEffectiveOverlayStates(params: {
       detail: 'Auto Fib is turned off in the Mode bar.',
     };
   } else {
-    const fibKinds = appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
+    const enabledKinds = enabledFibKinds(appearance.fibKinds);
+    const selection = appearance.fibSelection ?? 'auto';
+    const fibKinds = selection === 'auto' ? enabledKinds : enabledKinds.filter(kind => kind === selection);
     const fibLayerBlocked =
       overlays.step2CheckMode ||
       !appearance.layers.fib.visible ||
@@ -812,7 +815,7 @@ export function resolveEffectiveOverlayStates(params: {
       } else if (frameFib) {
         autoFib = {
           status: 'enabled',
-          label: frameFib.historical ? 'historical' : 'enabled',
+          label: frameFib.historical ? 'historical' : frameFib.status === 'developing' ? 'levels pending' : 'enabled',
           detail: describeAutoFib(frameFib, appearance, structure, Math.min(cutoff, (viewport?.lastClose ?? cutoff) + 1)),
         };
       } else if (structure?.history?.limited) {
@@ -830,7 +833,7 @@ export function resolveEffectiveOverlayStates(params: {
         autoFib = {
           status: 'waiting-for-anchors',
           label: 'waiting for anchors',
-          detail: `Waiting for confirmed ${timeframe} 3·1 roll, MSS, or A–E handoff anchors.`,
+          detail: selection !== 'auto' ? 'No ' + autoFibPurpose({kind:selection}) + ' at this cutoff.' : `Waiting for confirmed ${timeframe} 3·1 roll, MSS, or A–E handoff anchors.`,
         };
       }
     }

@@ -1,3 +1,4 @@
+import { enabledFibKinds, FIB_KINDS } from '../utils/autoFibs';
 import { useState } from 'react';
 import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import {
@@ -331,20 +332,20 @@ export function ChartStyleEditor({
           </label>
         </div>
         <div className="desk-bar">
-          {(['FIB-02', 'FIB-03', 'FIB-06'] as const).map((k) => (
+          {FIB_KINDS.map((k) => (
             <label key={k}>
               <input
                 type="checkbox"
-                checked={value.fibKinds?.includes(k) ?? true}
+                checked={enabledFibKinds(value.fibKinds).includes(k)}
                 onChange={(e) => {
-                  const kinds = value.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06'];
+                  const kinds = enabledFibKinds(value.fibKinds);
                   onChange({
                     ...value,
                     fibKinds: e.target.checked ? [...kinds, k] : kinds.filter((a) => a !== k),
                   });
                 }}
               />
-              {k}
+              {k === 'FIB-P3' ? 'Possible P3' : k === 'FIB-02' ? 'Deep post-MSS' : k === 'FIB-03' ? 'Shallow continuation' : 'Three-anchor extension'}
             </label>
           ))}
         </div>

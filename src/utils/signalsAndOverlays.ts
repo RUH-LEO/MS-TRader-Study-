@@ -845,7 +845,7 @@ function isZoneAvailableAtOpen(box: StructureBoxZone, i: number, bar: LiveCandle
 // buildAutoFibs marks extensions historical at the end of the series. Recreate
 // their eligibility at the signal close so later events cannot rewrite TP2.
 function targetExtensionAt(structure: TimeframeStructureResult, trigger: number, asOf: number) {
-  const fibs = structure.autoFibs ?? [];
+  const fibs = (structure.autoFibs ?? []).filter(fib => !fib.displayOnly);
   const extension = fibs.reduce<(typeof fibs)[number] | undefined>((latest, fib) =>
     fib.kind === 'FIB-06' && fib.triggerTime <= asOf &&
     (!latest || fib.triggerTime >= latest.triggerTime) ? fib : latest, undefined);

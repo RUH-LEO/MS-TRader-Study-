@@ -80,6 +80,7 @@ import {
   applyDisplayModeToOverlays,
   getCoreStructureOverlays,
   resolveEffectiveOverlayStates,
+  autoFibPurpose,
   type OverlayViewport,
   resolveInitialDisplayMode,
   describeZoneReference,
@@ -93,6 +94,7 @@ import {
 } from '../utils/structureEngine';
 import { auditRecord, downloadStudyAudit, evaluateDeskStructure, expectedStudyClose, historyLines, historyRevision, initialStudyBars, rememberStudyOrigin, studyWindow } from '../utils/studyHistory';
 import { latestReturnShift, returnView, returnName, returnPrice, returnSummary, returnGroupStatus } from '../utils/returnDisplay';
+import { enabledFibKinds, FIB_KINDS } from '../utils/autoFibs';
 import { explainEmptySetup } from '../utils/setupExplanation';
 import {
   aggregateCandlesUtc,
@@ -437,7 +439,10 @@ export function LiveMarkingPanel({
     if (isFreshUserPanel) {
       return { ...applyDisplayModeToAppearance('teacher-marking', DEFAULT_APPEARANCE), ...themeCanvas };
     }
-    return readPanelPreference(panel.index,'appearance',{ ...DEFAULT_APPEARANCE, ...themeCanvas });
+    const saved = readPanelPreference<ChartAppearance>(panel.index,'appearance',{ ...DEFAULT_APPEARANCE, fibPreferenceVersion: 0, ...themeCanvas });
+    return { ...saved, fibPreferenceVersion: 1, fibSelection: saved.fibSelection ?? 'auto',
+      fibKinds: saved.fibPreferenceVersion === 0 && saved.fibKinds?.length === 3 && !saved.fibKinds.includes('FIB-P3')
+        ? [...FIB_KINDS] : saved.fibKinds };
   });
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -1719,6 +1724,23 @@ export function LiveMarkingPanel({
             </span>
           )}
         </button>
+        {overlays.showFibs && !overlays.step2CheckMode && <label className="ms-fib-picker">
+          <span>Fib type</span>
+          <select aria-label="Fibonacci measurement" value={appearance.fibSelection ?? 'auto'}
+            onChange={event => {
+              const selection = event.target.value as NonNullable<ChartAppearance['fibSelection']>;
+              setAppearance(prev => {
+                const kinds = enabledFibKinds(prev.fibKinds);
+                return { ...prev, fibSelection: selection,
+                  fibKinds: selection === 'auto' || kinds.includes(selection) ? [...kinds] : [...kinds, selection],
+                  layers: { ...prev.layers, fib: { ...prev.layers.fib, visible: true,
+                    sources: [...new Set([...prev.layers.fib.sources, selectedTimeframe])] } } };
+              });
+            }}>
+            <option value="auto">Auto · by structure</option>
+            {FIB_KINDS.map(kind => <option key={kind} value={kind}>{autoFibPurpose({kind})}</option>)}
+          </select>
+        </label>}
         <button
           type="button"
           aria-pressed={!overlays.step2CheckMode && overlays.showSignals}
@@ -1765,7 +1787,7 @@ export function LiveMarkingPanel({
       )}
       {(overlays.showFibs || overlays.showSignals || showProjection || panel.multiChart) && (
         <div
-          className="desk-mode-status"
+          className="desk-mode-status ms-readout"
           title={
             effectiveOverlayStates.entrySlTp.status === 'enabled' && freshPlan
               ? `${freshPlan.model} ${freshPlan.direction.toUpperCase()} · ${freshPlan.lifecycleReason ?? freshPlan.planReason}`
@@ -1778,24 +1800,23 @@ export function LiveMarkingPanel({
         >
           {overlays.showFibs && (
             <span>
-              Auto Fib ({selectedTimeframe}): <strong className="text-ink">{effectiveOverlayStates.autoFib.label}</strong>
-              {(overlays.showSignals || (showProjection && !setupPaused)) && ' · '}
+              <strong className="ms-tag ms-tag-fib">Fib</strong> {effectiveOverlayStates.autoFib.label}
             </span>
           )}
           {!overlays.step2CheckMode && (overlays.showSignals || showProjection) ? (
             <>
               {overlays.showSignals && (
                 <span>
-                  Entry/SL/TP ({selectedTimeframe}): <strong className="text-ink">
+                  <strong className="ms-tag ms-tag-setup">Entry / SL / TP</strong> <span className="text-ink">
                     {freshPlan && effectiveOverlayStates.entrySlTp.status === 'enabled' && !showProjection
                       ? requiresStopReview(freshPlan) ? 'Watch · Stop unverified'
                         : !Number.isFinite(freshPlan.tp1) ? 'Watch · ' + (freshPlan.tp1Label || 'TP1 pending') : 'enabled'
                       : effectiveOverlayStates.entrySlTp.label}
-                  </strong>{showProjection && !setupPaused && ' · '}
+                  </span>
                 </span>
               )}
               {setupPaused ? null : zoneReference ? (
-                'Chart context only · ' + zoneReference.caption + ' · no entry'
+                <span><strong className="ms-tag ms-tag-context">Chart context</strong> {zoneReference.caption} · no entry</span>
               ) :
                 showProjection && viewport && !viewport.atLatest ? 'Projection paused · return to latest' :
                 showProjection && !freshPlan ? 'No eligible chart-context QML or breaker' :
@@ -1815,9 +1836,9 @@ export function LiveMarkingPanel({
         </div>
       )}
       {!overlays.step2CheckMode && overlays.showSignals && (
-        <section aria-label="Manual study setups" data-testid="ms-manual-study" className="desk-mode-status">
+        <section aria-label="Manual study setups" data-testid="ms-manual-study" className="desk-mode-status ms-evidence-group">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <strong>Manual study · {selectedTimeframe}</strong>
+            <strong className="ms-tag ms-tag-setup">Setup · {selectedTimeframe}</strong>
             {manualCandidates.length > 0 && <select aria-label="Choose manual study setup"
               className="max-w-full rounded border border-ivory-line bg-surface px-1 py-0.5 text-ink"
               value={explicitReview?.signal.id ?? ''}
@@ -1872,10 +1893,10 @@ export function LiveMarkingPanel({
               </button>}
             {setupExplanation && <details data-testid="ms-setup-reason" className="mt-0.5 text-xs break-words">
               <summary className="cursor-pointer text-ink">
-                <strong>Why no setup?</strong> · {setupExplanation.review ? 'Review' : 'Latest'} · {setupExplanation.label}
-                {setupExplanation.reason && ' · ' + setupExplanation.reason}
+                <strong className="ms-tag ms-tag-wait">Why no setup?</strong> <span>{setupExplanation.review ? 'Review' : 'Latest'} · {setupExplanation.label}</span>
               </summary>
               <div className="mt-1 space-y-0.5 border-l-2 border-ivory-line pl-2">
+                {setupExplanation.reason && <p className="text-ink">{setupExplanation.reason}</p>}
                 {setupExplanation.context.map(note=><p key={note}>{note}</p>)}
                 <p>Only completed candles confirm structure. Local swings, teaching areas and Fibonacci overlaps need a separate model trigger.</p>
               </div>
@@ -1931,18 +1952,18 @@ export function LiveMarkingPanel({
       {/* Non-blocking Live Toast Alerts Stack */}
       {primaryStructure && !primaryStructure.pendingMss && !overlays.step2CheckMode && overlays.showMss &&
         appearance.layers.mss.visible && appearance.layers.mss.sources.includes(selectedTimeframe) && (
-        <div className="text-xs text-muted" data-testid="ms-last-confirmed-mss">
+        <div className="ms-evidence-group text-xs text-muted" data-testid="ms-last-confirmed-mss">
           {lastConfirmedMss ? <button type="button" className="underline decoration-dotted"
             title="Inspect the confirmed parent market-structure shift"
             onClick={() => setSelectedMark({kind:'event',item:lastConfirmedMss})}>
-              {selectedTimeframe} last confirmed MSS · {lastConfirmedMss.direction} · {utcCutoff(lastConfirmedMss.confirmationTime ?? lastConfirmedMss.time)}
+              <strong className="ms-tag ms-tag-mss">Confirmed MSS</strong> {selectedTimeframe} · {lastConfirmedMss.direction} · {utcCutoff(lastConfirmedMss.confirmationTime ?? lastConfirmedMss.time)}
             </button> : selectedTimeframe + ' MSS · none confirmed in loaded history'}
         </div>
       )}
       {primaryStructure?.pendingMss && !overlays.step2CheckMode && overlays.showMss &&
         appearance.layers.mss.visible && appearance.layers.mss.sources.includes(selectedTimeframe) && (
-        <div className="desk-mode-status font-semibold text-amber" data-testid="ms-pending-mss">
-          {selectedTimeframe} · {primaryStructure.pendingMss.direction === 'bearish' ? 'Bearish' : 'Bullish'} MSS pending 1/2
+        <div className="desk-mode-status ms-evidence-group font-semibold text-amber" data-testid="ms-pending-mss">
+          <strong className="ms-tag ms-tag-wait">MSS pending 1/2</strong> {selectedTimeframe} · {primaryStructure.pendingMss.direction === 'bearish' ? 'Bearish' : 'Bullish'}
           {' · Protected P2 '}{primaryStructure.pendingMss.price.toLocaleString()}
           {' · First close '}{primaryStructure.pendingMss.closePrice.toLocaleString()}
           {' · '}{utcCutoff(primaryStructure.pendingMss.firstCloseTime)}
@@ -1950,9 +1971,9 @@ export function LiveMarkingPanel({
       )}
       {teachingReturns.length > 0 && (
         <details key={selectedCoin + selectedTimeframe + displayMode} data-testid="ms-return-areas"
-          className="min-w-0 text-xs text-ink" open={displayMode === 'teacher-marking'}>
+          className="ms-evidence-group min-w-0 text-xs text-ink" open={displayMode === 'teacher-marking'}>
           <summary className="cursor-pointer font-semibold">
-            Post-MSS study · {returnSummary(teachingReturns[0],lastEffectiveCandle?.close,latestReturnShift(primaryStructure,effectiveCutoff),teachingReturns)}
+            <strong className="ms-tag ms-tag-mss">Post-MSS study</strong>{' · '}{returnSummary(teachingReturns[0],lastEffectiveCandle?.close,latestReturnShift(primaryStructure,effectiveCutoff),teachingReturns)}
             {teachingReturns.length > 1 && ' · ' + teachingReturns.length + ' groups'}
           </summary>
           <div className="max-h-36 overflow-y-auto">
@@ -1977,11 +1998,11 @@ export function LiveMarkingPanel({
         </details>
       )}
       {primaryStructure?.history && (
-        <details data-testid="ms-history" className="min-w-0 text-xs text-muted">
+        <details data-testid="ms-history" className="ms-evidence-group min-w-0 text-xs text-muted">
           <summary className="cursor-pointer">
             {primaryStructure.history.limited
               ? <strong className="text-amber">Limited history · provisional marks · Fib withheld</strong>
-              : <>Calculation · {primaryStructure.history.count} bars from {utcCutoff(primaryStructure.history.start)}</>}
+              : <><strong className="ms-tag ms-tag-feed">Calculation</strong> {primaryStructure.history.count} bars from {utcCutoff(primaryStructure.history.start)}</>}
             <span> · Wick filter {studySettings.wickFilterEnabled ? "on" : "off"}</span>
             {revisionNote && <span className="text-amber"> · {revisionNote}</span>}
           </summary>

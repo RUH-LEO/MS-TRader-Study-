@@ -15,7 +15,7 @@ import { LIVE_TIMEFRAMES } from '../types/liveMarking';
 import { eligibleStudyPlanLines, isSignalCurrentLifecycleState, parentRegimeStart, pointKnownAt, selectContextAreas, selectFreshStudyPlan, requiresStopReview } from '../utils/signalsAndOverlays';
 import { planScenario, type HypotheticalScenarioBar } from '../utils/studyScenario';
 export { buildHypotheticalScenarioBars, type HypotheticalScenarioBar } from '../utils/studyScenario';
-import { fibConfluence, fibLevels } from '../utils/autoFibs';
+import { enabledFibKinds, fibConfluence, fibLevels } from '../utils/autoFibs';
 import {
   autoFibIntersectsViewport, selectNativeAutoFib, sweepKey, describeZoneReference, displayStructureText,
   lastReferenceCandle, fibOverlap, overlapSource, zoneHistory,
@@ -1203,7 +1203,8 @@ export function renderChartMarks(s: Scene): ChartHit[] {
     }
     if (!paintedFibs) {
       const fibDisabledInLayers = !appearance.layers.fib.visible || !appearance.layers.fib.sources.includes(s.timeframe);
-      const noFibKinds = (appearance.fibKinds ?? ['FIB-02', 'FIB-03', 'FIB-06']).length === 0;
+      const noFibKinds = !enabledFibKinds(appearance.fibKinds)
+        .some(kind => !appearance.fibSelection || appearance.fibSelection === 'auto' || kind === appearance.fibSelection);
       const seriesLast = s.seriesCandles?.at(-1)?.closeTime ?? last;
       const fullFib = selectNativeAutoFib(
         nativeFibs, s.timeframe, appearance, overlays.showHistoricalBoxes, seriesLast, Math.min(seriesLast + 1, s.effectiveCutoff ?? Infinity),

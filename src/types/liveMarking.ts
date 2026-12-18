@@ -338,7 +338,10 @@ export interface LocalWaveState {
 
 export interface AutoFib {
   id: string;
-  kind: 'FIB-02' | 'FIB-03' | 'FIB-06';
+  kind: 'FIB-02' | 'FIB-03' | 'FIB-06' | 'FIB-P3';
+  /** Visualization only; must not modify setup confluence or targets. */
+  displayOnly?: boolean;
+  validUntil?: number;
   sourceTf: LiveTimeframe;
   scope: StructureScope;
   direction: StructureDirection;

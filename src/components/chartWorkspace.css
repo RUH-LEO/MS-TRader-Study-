@@ -225,3 +225,34 @@
       env(safe-area-inset-left, 0);
   }
 }
+
+/* Separate setup state, context, and source evidence without relying on color alone. */
+.ms-readout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem .85rem;
+}
+.ms-fib-picker { max-width: 100%; }
+.ms-fib-picker select { min-width: 0; max-width: 100%; color: var(--color-ink); background: var(--color-surface); }
+.ms-evidence-group {
+  padding: .3rem .45rem;
+  border: 1px solid var(--color-ivory-line);
+  border-radius: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ms-tag {
+  display: inline-block;
+  margin-right: .25rem;
+  padding: .08rem .36rem;
+  border-radius: 4px;
+  color: var(--ms-tag-ink, var(--color-ink));
+  background: var(--ms-tag-fill, var(--color-surface));
+  font-weight: 650;
+}
+.ms-tag-mss, .ms-tag-context { --ms-tag-ink: var(--color-teal); --ms-tag-fill: var(--color-teal-soft); }
+.ms-tag-wait { --ms-tag-ink: var(--color-amber); --ms-tag-fill: var(--color-amber-soft); }
+.ms-tag-fib { --ms-tag-ink: #59429e; --ms-tag-fill: #eee8ff; }
+.ms-tag-setup { --ms-tag-ink: #215597; --ms-tag-fill: #e7effb; }
+.dark .ms-tag-fib { --ms-tag-ink: #d3c4ff; --ms-tag-fill: #2b2045; }
+.dark .ms-tag-setup { --ms-tag-ink: #b6d6ff; --ms-tag-fill: #182b47; }
