@@ -139,8 +139,10 @@ export function replayEntrySeries(
   if (!preview || !viewLast || viewLast.closeTime !== pinnedCutoff) return lifecycleBars;
   const boundary = getCloseBoundaryTimeMs(viewLast.closeTime);
   const next = raw.find(bar => bar.openTime === boundary);
-  if (!next || next.hasGap || next.hasConflict || next.isPartial || !Number.isFinite(next.open) ||
-      raw.some(bar => bar.openTime === boundary && (bar.open !== next.open || bar.hasGap || bar.hasConflict || bar.isPartial))) return lifecycleBars;
+  const verifiedPreviewOpen = (bar: LiveCandle) => !bar.hasGap && !bar.hasConflict && !bar.isPartial &&
+    bar.scheduledOpenObserved !== false && Number.isFinite(bar.open);
+  if (!next || !verifiedPreviewOpen(next) ||
+      raw.some(bar => bar.openTime === boundary && (bar.open !== next.open || !verifiedPreviewOpen(bar)))) return lifecycleBars;
   const { open, openTime, closeTime } = next;
   return [...lifecycleBars, {open, openTime, closeTime, high:open, low:open, close:open,
     volume:0, trades:0, isClosed:false, isPartial:true}];

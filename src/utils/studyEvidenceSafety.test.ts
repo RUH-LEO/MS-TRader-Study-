@@ -45,11 +45,14 @@ test('M2 fixes the target and M3 keeps the exact reference pending across all ne
       // candle, but the next-open model cannot have entered yet.
       const early = [...bars.slice(0,4),flip(bar(4,110,116,105,108))];
       const next = flip(bar(5,112,113,111,112.5));
-      for (const candles of [early,[...early,next],[...early,next,flip(bar(6,112,113,89,91))]]) {
+      for (const candles of [early,[...early,next],[...early,next,flip(bar(6,112,113,89,91))],
+        [...early,flip(bar(5,116,117,115,116.5))]]) {
         const cutoff=candles.at(-1)!.closeTime;
         const spent=probe(candles)!;
         assert.equal(spent.tp1ConfirmedAt,early[4].openTime);
         assert.equal(spent.lifecycleState,'spent');
+        assert.equal(spent.planStatus,'watch','a hypothetical later open cannot invalidate an already-retired setup');
+        assert.equal(spent.planReason,spent.lifecycleReason);
         assert.equal(spent.resolvedAt,early[4].closeTime+1);
         assert.match(spent.lifecycleReason ?? '',/TP1 reached on the retest before the scheduled entry/);
         assert.equal(Number.isNaN(spent.entryPrice),true);

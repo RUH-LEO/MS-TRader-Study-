@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { aggregateCandlesUtc, isCompleteStudyEvidenceBar, mergeCandlesByOpenTime } from './timeframeAggregator';
 import { parseHyperliquidCandle } from './hyperliquidClient';
 import { candleCacheSeriesKey } from './candleCacheDb';
+import { replayEntrySeries } from './manualStudyDisplay';
+import { evaluateSignalLifecycle } from './signalsAndOverlays';
+import type { StudyTradeSignal } from '../types/liveMarking';
 const minute = 60_000;
 const t = Date.UTC(2026, 10, 4);
 const bars = Array.from({length: 5}, (_, i) => ({
@@ -68,13 +71,17 @@ test('Missing or invalid activity is not a zero-trade observation, including aft
   }
   const legitimate = parseHyperliquidCandle(raw, now)!;
   const groups = aggregateCandlesUtc([legitimate, ...source.slice(1)], '5m', '1m', now);
-  assert.equal(aggregateCandlesUtc(groups, '15m', '5m', now)[0].open, 100);
+  assert.equal(groups[0].scheduledOpenObserved,false);
+  assert.equal(groups[1].scheduledOpenObserved,false);
+  const [nested] = aggregateCandlesUtc(groups, '15m', '5m', now);
+  assert.equal(nested.open,100);
+  assert.equal(nested.scheduledOpenObserved,false);
 });
 
 test('Only resampled cache keys move to a new version', () => {
   const prefix = 'hyperliquid::PAXG::5m::';
   assert.equal(candleCacheSeriesKey('PAXG', '5m'), prefix + 'provider-native');
-  assert.equal(candleCacheSeriesKey('PAXG', '5m', 'calendar-resampled'), prefix + 'calendar-resampled::v2');
+  assert.equal(candleCacheSeriesKey('PAXG', '5m', 'calendar-resampled'), prefix + 'calendar-resampled::v3');
 });
 test('overlapping or oversized 1m rows cannot close a 5m structure candle', () => {
   const aggregate = (input: typeof bars) => aggregateCandlesUtc(input, '5m', '1m', t + 6 * minute)[0];
@@ -127,4 +134,25 @@ test('aggregation distinguishes a documented earlier gap from an incomplete cons
     assert.equal(isCompleteStudyEvidenceBar(contested),false);
   }
   assert.equal(aggregateCandlesUtc([...bars,bars[2]],'5m','1m',now)[0].isClosed,true);
+});
+
+test('A later traded constituent cannot supply the scheduled aggregate next open', () => {
+  const prior = bars.map(c => ({...c,openTime:c.openTime-5*minute,closeTime:c.closeTime-5*minute}));
+  const delayed = [...prior, flat(0, 100), {...flat(1,105),volume:1,trades:1}, ...bars.slice(2)];
+  const immediate = delayed.map(c => c.openTime === t ? {...c,open:104,high:104,low:104,close:104,volume:1,trades:1} : c);
+  const aggregated = (rows: typeof delayed) => aggregateCandlesUtc(rows, '5m', '1m', t + 5*minute);
+  const late = aggregated(delayed);
+  const clean = aggregated(immediate);
+  assert.equal(late[1].open,105,'visual OHLC still uses the first traded constituent');
+  assert.equal(late[1].isClosed,true,'the full bucket remains closed structural evidence');
+  assert.equal(replayEntrySeries(late,late.slice(0,1),t-1,true).length,1);
+  assert.equal(replayEntrySeries(clean,clean.slice(0,1),t-1,true).at(-1)?.open,104);
+  const signal = {id:'aggregate-open', model:'M2', entryTiming:'next-open', direction:'long', time:t,
+    triggerConfirmedAt:t,entryPrice:late[1].open,stopLoss:90,tp1:130,tp2:NaN, planStatus:'watch'} as StudyTradeSignal;
+  assert.equal(evaluateSignalLifecycle(signal,late,t).state,'waiting-next-open');
+  const resolved = evaluateSignalLifecycle(signal,late,t+5*minute-1);
+  assert.equal(resolved.state,'blocked');
+  assert.equal(resolved.resolvedAt,t+5*minute);
+  assert.match(resolved.reason,/aggregate boundary/);
+  assert.equal(evaluateSignalLifecycle({...signal,entryPrice:104},clean,t).state,'active');
 });

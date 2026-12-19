@@ -250,6 +250,10 @@ export function aggregateCandlesUtc(
       ...(activityUnknown ? { activityUnknown: true } : {}),
       isClosed: closed,
       aggregatedFrom: sourceTf,
+      // OHLC may intentionally use a later traded child when the opening
+      // child only carries a prior price. It is not a scheduled entry open.
+      scheduledOpenObserved: first.openTime === bucket.start && !isCarryForward(first) &&
+        first.scheduledOpenObserved !== false && firstPrice === first,
       timeBasis: 'calendar-resampled',
       firstKnownTime: closed ? bucket.endExclusive : undefined,
       isPartial,

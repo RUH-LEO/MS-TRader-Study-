@@ -76,6 +76,8 @@ export interface LiveCandle {
   activityUnknown?: boolean;
   isClosed: boolean;
   aggregatedFrom?: LiveTimeframe;
+  /** False when the aggregate opening price was not observed in its opening constituent. */
+  scheduledOpenObserved?: boolean;
   timeBasis?: TimeBasis;
   firstKnownTime?: number;
   isPartial?: boolean;

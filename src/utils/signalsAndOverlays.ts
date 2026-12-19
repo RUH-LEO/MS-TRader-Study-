@@ -360,7 +360,8 @@ export interface SignalLifecycleEvaluation {
 }
 
 function hasUsableOpen(c: LiveCandle) {
-  return !c.hasGap && !c.hasConflict && !(c.isClosed && c.isPartial) && Number.isFinite(c.open) && c.open > 0;
+  return !c.hasGap && !c.hasConflict && !(c.isClosed && c.isPartial) &&
+    c.scheduledOpenObserved !== false && Number.isFinite(c.open) && c.open > 0;
 }
 
 /**
@@ -444,6 +445,15 @@ export function evaluateSignalLifecycle(
         ? 'Blocked · conflicting observed prices at the scheduled open (no entry)'
         : 'Blocked · plan price does not match the observed scheduled open (no entry)',
       resolvedAt:signal.time, resolvedCandleTime:signal.time, expectedNextOpenTime:signal.time,
+    };
+  }
+  const scheduledClosedBar = isNextOpen ? closedByOpen.get(signal.time)?.bar : undefined;
+  if (scheduledClosedBar?.scheduledOpenObserved === false) {
+    return {
+      state:'blocked',
+      reason:'Blocked · no observed price at the scheduled aggregate boundary (no entry)',
+      resolvedAt:getCloseBoundaryTimeMs(scheduledClosedBar.closeTime),
+      resolvedCandleTime:signal.time, expectedNextOpenTime:signal.time,
     };
   }
   const firstLaterClosedBar = candles.reduce<LiveCandle | undefined>((first,c) =>
@@ -951,7 +961,7 @@ export function evaluateSbtStudySignals(params: {
     const nextOpen = forcedTiming ? forcedTiming === 'next-open' : entryIdx > trigger;
     const rawNextBar = nextOpen ? candles[entryIdx] : triggerBar;
     const bar = nextOpen
-      ? isContiguousNextBar(triggerBar, rawNextBar)
+      ? isContiguousNextBar(triggerBar, rawNextBar) && hasUsableOpen(rawNextBar)
         ? rawNextBar
         : undefined
       : rawNextBar;
@@ -1049,6 +1059,8 @@ export function evaluateSbtStudySignals(params: {
     const lifecycle = evaluateSignalLifecycle(draftSignal, rawCandles, seriesCutoff);
     if (nextOpen && lifecycle.state === 'spent' && lifecycle.resolvedCandleTime === triggerBar.openTime) {
       draftSignal.entryPrice = NaN;
+      draftSignal.planStatus = 'watch';
+      draftSignal.planReason = lifecycle.reason;
       if (draftSignal.stopEvidence) draftSignal.stopEvidence = { ...draftSignal.stopEvidence, distance:null };
       draftSignal.notes = notes + ' · ' + targetLabel + ' · target reached before the scheduled open, no entry';
     }
@@ -1216,7 +1228,7 @@ export function evaluateSbtStudySignals(params: {
           (bullish ? c.close < box.bottom : c.close > box.top)) break;
       const {stopBox, stop} = stopAt(false);
       const rawNext = candles[i + 1];
-      const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
+      const next = isContiguousNextBar(c, rawNext) && hasUsableOpen(rawNext) ? rawNext : undefined;
       const nextEntry = next ? next.open : NaN;
       if (ftr && !done.has('M2') && (bullish ? c.close > box.top : c.close < box.bottom)) {
         done.add('M2');
@@ -1273,7 +1285,7 @@ export function evaluateSbtStudySignals(params: {
     let beyondCloses = 0;
     for (let i = formation.confirmIdx + 1; i < candles.length && i < until; i++) {
       const prev = candles[i - 1], c = candles[i], rawNext = candles[i + 1];
-      const next = isContiguousNextBar(c, rawNext) ? rawNext : undefined;
+      const next = isContiguousNextBar(c, rawNext) && hasUsableOpen(rawNext) ? rawNext : undefined;
       if (!c.isClosed || !isContiguousNextBar(prev, c)) break;
       if (!firstVisit && touches(c, zone)) firstVisit = c;
       // The first bar must actually sweep the level, even for a two-bar reclaim.

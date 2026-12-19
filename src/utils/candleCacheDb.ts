@@ -23,10 +23,10 @@ export function candleCacheSeriesKey(
   timeBasis: TimeBasis = 'provider-native',
   feed: string = DEFAULT_FEED,
 ): string {
-  // Keep old rows intact, but never mix carry-forward OHLC from earlier
-  // resampling with the trade-based bars produced by this version.
+  // Keep old rows intact; resampled bars must carry the current scheduled
+  // open provenance before they can support a next-open replay.
   const key = `${feed}::${coin}::${timeframe}::${timeBasis}`;
-  return timeBasis === 'calendar-resampled' ? key + '::v2' : key;
+  return timeBasis === 'calendar-resampled' ? key + '::v3' : key;
 }
 
 function openCandleDb(): Promise<IDBDatabase | null> {
