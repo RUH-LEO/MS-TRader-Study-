@@ -139,7 +139,9 @@ export function aggregateCandlesUtc(
       if (prior.closeTime !== c.closeTime || prior.open !== c.open || prior.high !== c.high ||
           prior.low !== c.low || prior.close !== c.close) disputed.add(c.openTime);
     }
-    deduped.set(c.openTime, c);
+    const keepUnobserved = prior && isCompleteStudyEvidenceBar(prior) &&
+      isCompleteStudyEvidenceBar(c) && prior.scheduledOpenObserved === false;
+    deduped.set(c.openTime, keepUnobserved ? {...c,scheduledOpenObserved:false} : c);
   }
   const sorted = Array.from(deduped.values()).sort((a, b) => a.openTime - b.openTime);
   const buckets = new Map<
@@ -388,6 +390,10 @@ export function mergeCandlesByOpenTime(
     map.set(c.openTime, {
       ...c,
       isClosed,
+      // Preserve the negative provenance of an identical closed copy. It
+      // does not invalidate OHLC for structural markings.
+      ...(isClosed && previous?.isClosed && previous.scheduledOpenObserved === false
+        ? {scheduledOpenObserved:false} : {}),
       firstKnownTime: isClosed ? getCloseBoundaryTimeMs(c.closeTime) : c.firstKnownTime ?? nowMs,
     });
   };

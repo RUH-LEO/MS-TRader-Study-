@@ -35,6 +35,19 @@ test('M2 fixes the target and M3 keeps the exact reference pending across all ne
         structuresByTf:{[tf]:structure},settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(p=>p.model==='M2');
       const sourceOnly = [flip(bar(0,103,107,98,101)),flip(bar(1,101,106,99,104)),...bars.slice(2)];
       assert.equal(probe(sourceOnly),undefined,'the P1 source cannot itself supply the FTR');
+      const wickOnly = [bars[0],flip(bar(1,111,113,106,109)),...bars.slice(2)];
+      assert.equal(probe(wickOnly),undefined,'a wick crossing Area 1 is not a pre-break FTR body');
+      const boundaryBody = [bars[0],flip(bar(1,111,113,106,107)),...bars.slice(2)];
+      assert.equal(probe(boundaryBody)?.evidence.find(e=>e.role==='Pre-break opposite candle')?.openTime,
+        bars[1].openTime,'the body touching the Area 1 edge counts');
+      const laterWick = [bars[0],bars[1],flip(bar(2,111,113,106,109)),
+        flip(bar(3,110,120,109,115)),flip(bar(4,115,117,108,110)),flip(bar(5,110,111,105,108))];
+      const shifted = {...structure, points:[point(0,3,'1',100),point(3,4,'3',120)],
+        boxes:[{...box,revealIdx:3,revealTime:4*step}]};
+      const preserved = evaluateSbtStudySignals({primaryTf:tf,candles:laterWick,
+        structuresByTf:{[tf]:shifted},settings:DEFAULT_LIVE_STUDY_SETTINGS}).find(p=>p.model==='M2');
+      assert.equal(preserved?.evidence.find(e=>e.role==='Pre-break opposite candle')?.openTime,
+        bars[1].openTime,'a later wick-only candle must not replace the earlier valid body');
       const partialOverlap = [bars[0],flip(bar(1,101,102,96,98)),...bars.slice(2)];
       const signal = probe(partialOverlap)!;
       assert.equal(signal.evidence.find(e=>e.role==='Pre-break opposite candle')?.openTime,bars[1].openTime);

@@ -434,9 +434,21 @@ export function evaluateSignalLifecycle(
   }
   // Only the open is observable before the entry candle closes. Duplicate rows
   // with different opens or a stale plan price cannot establish an entry.
-  const observedOpens = isNextOpen && signal.time <= cutoff
-    ? new Set(candles.filter(c => c.openTime === signal.time && hasUsableOpen(c)).map(c => c.open))
-    : new Set<number>();
+  const boundaryRows = isNextOpen && signal.time <= cutoff
+    ? candles.filter(c => c.openTime === signal.time) : [];
+  // A contradictory copy of the bucket cannot reinstate an unobserved
+  // opening price. Until its close is known, withhold the entry instead.
+  const unobservedBoundary = boundaryRows.filter(c => c.scheduledOpenObserved === false);
+  const closedUnobserved = unobservedBoundary.filter(c => isCompleteStudyEvidenceBar(c) && c.closeTime <= cutoff);
+  if (closedUnobserved.length) {
+    return {
+      state:'blocked',
+      reason:'Blocked · no observed price at the scheduled aggregate boundary (no entry)',
+      resolvedAt:getCloseBoundaryTimeMs(closedUnobserved.reduce((last,c) => Math.max(last,c.closeTime), -Infinity)),
+      resolvedCandleTime:signal.time, expectedNextOpenTime:signal.time,
+    };
+  }
+  const observedOpens = new Set(unobservedBoundary.length ? [] : boundaryRows.filter(hasUsableOpen).map(c => c.open));
   const entryBarOpened = observedOpens.size === 1;
   if (observedOpens.size > 1 || (entryBarOpened && Number.isFinite(signal.entryPrice) && !observedOpens.has(signal.entryPrice))) {
     return {
@@ -445,15 +457,6 @@ export function evaluateSignalLifecycle(
         ? 'Blocked · conflicting observed prices at the scheduled open (no entry)'
         : 'Blocked · plan price does not match the observed scheduled open (no entry)',
       resolvedAt:signal.time, resolvedCandleTime:signal.time, expectedNextOpenTime:signal.time,
-    };
-  }
-  const scheduledClosedBar = isNextOpen ? closedByOpen.get(signal.time)?.bar : undefined;
-  if (scheduledClosedBar?.scheduledOpenObserved === false) {
-    return {
-      state:'blocked',
-      reason:'Blocked · no observed price at the scheduled aggregate boundary (no entry)',
-      resolvedAt:getCloseBoundaryTimeMs(scheduledClosedBar.closeTime),
-      resolvedCandleTime:signal.time, expectedNextOpenTime:signal.time,
     };
   }
   const firstLaterClosedBar = candles.reduce<LiveCandle | undefined>((first,c) =>
@@ -1111,7 +1114,10 @@ export function evaluateSbtStudySignals(params: {
     for (let k = box.sourceCandleIdx + 1; continuousLeg && k <= box.revealIdx; k++) {
       const c = candles[k];
       const opposite = bullish ? c.close < c.open : c.close > c.open;
-      if (opposite && touches(c, box) && k < box.revealIdx) ftr = c;
+      // A wick-only contact can be chart context, not the pre-break FTR.
+      // Keep searching for a body contact inside this same causal leg.
+      if (opposite && k < box.revealIdx &&
+          Math.min(c.open,c.close) <= box.top && Math.max(c.open,c.close) >= box.bottom) ftr = c;
       if (k - 2 < box.sourceCandleIdx) continue;
       const left = candles[k - 2], middle = candles[k - 1];
       if (bullish ? middle.close <= middle.open : middle.close >= middle.open) continue;
@@ -1236,7 +1242,7 @@ export function evaluateSbtStudySignals(params: {
         const evidence = [toEv('Source zone', source), ...(targetBarForEv ? [toEv('P3 target source', targetBarForEv)] : [])];
         add('M2', 'Model 2 · Area 1 FTR test', direction, box.id, i, i + 1, nextEntry, box, stop, target, tpLabel,
           [...evidence, toEv('Pre-break opposite candle', ftr)], 'L07 01:26–09:30',
-          'FTR zone test of ' + box.scope + ' QML closed on the qualifying side', stopBox, 'next-open',
+          'Pre-break FTR body touches ' + box.scope + ' QML; retest closed on the qualifying side', stopBox, 'next-open',
           targetBarForEv && Number.isFinite(target) ? third?.confirmTime ?? undefined : undefined);
       }
       if (!done.has('M3')) {

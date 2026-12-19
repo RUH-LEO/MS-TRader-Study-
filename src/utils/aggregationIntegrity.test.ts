@@ -156,3 +156,30 @@ test('A later traded constituent cannot supply the scheduled aggregate next open
   assert.match(resolved.reason,/aggregate boundary/);
   assert.equal(evaluateSignalLifecycle({...signal,entryPrice:104},clean,t).state,'active');
 });
+
+
+test('conflicting open provenance stays blocked in either row order without losing closed OHLC', () => {
+  const prior = bars.map(c => ({...c,openTime:c.openTime-5*minute,closeTime:c.closeTime-5*minute}));
+  const sources = [...prior,{...flat(0,104),volume:1,trades:1},...bars.slice(1)];
+  const [before,clean] = aggregateCandlesUtc(sources,'5m','1m',t+5*minute);
+  assert.equal(clean.scheduledOpenObserved,true);
+  const unobserved = {...clean,scheduledOpenObserved:false};
+  const signal = {id:'disputed-boundary', model:'M2', entryTiming:'next-open', direction:'long', time:t,
+    triggerConfirmedAt:t,entryPrice:clean.open,stopLoss:90,tp1:130,tp2:NaN, planStatus:'watch'} as StudyTradeSignal;
+  for (const duplicates of [[clean,unobserved],[unobserved,clean]]) {
+    assert.equal(evaluateSignalLifecycle(signal,duplicates,t).state,'waiting-next-open');
+    const result = evaluateSignalLifecycle(signal,duplicates,clean.closeTime);
+    assert.equal(result.state,'blocked');
+    assert.equal(result.resolvedAt,clean.closeTime+1);
+    const merged = mergeCandlesByOpenTime([before],duplicates,clean.closeTime+1);
+    assert.equal(merged[1].scheduledOpenObserved,false);
+    assert.equal(isCompleteStudyEvidenceBar(merged[1]),true);
+    assert.deepEqual(evaluateSignalLifecycle(signal,merged,clean.closeTime),result);
+    assert.equal(replayEntrySeries([before,...duplicates],[before],t-1,true).length,1);
+    const following = {...clean,openTime:clean.closeTime+1,closeTime:clean.closeTime+5*minute};
+    const nested = aggregateCandlesUtc([...duplicates,following],'15m','5m',following.closeTime+1)
+      .find(row=>row.openTime===clean.openTime);
+    assert.equal(nested?.scheduledOpenObserved,false);
+  }
+  assert.equal(evaluateSignalLifecycle(signal,[clean,clean],t).state,'active');
+});
